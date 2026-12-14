@@ -14,20 +14,22 @@ Rust 版以 `statusline codex` 子命令运行，行为等同当前 `provider.py
 - 逐行读取 stdin，每行一个 JSON-RPC 请求，响应写一行并立即 flush。
 - 错误码与 Python 版一致：解析失败 -32700、不是对象或 method 不是字符串 -32600（id 为 null）、无 id 是通知不回复、未知方法 -32601、参数错误 -32602（消息以 `状态栏参数无效 ` 开头，后接缺失或类型错误的字段路径）、意外错误 -32603（用 `catch_unwind` 捕获 panic，进程继续服务）。
 - `params` 缺省为 `{}`；存在但不是对象时返回 -32602。
-- `resources/read` 的 `contents[0].text` 是状态树的 JSON 字符串。Python 版用 `json.dumps` 默认转义非 ASCII，Rust 版输出 UTF-8 原文，语义相同。
+- `resources/read` 的 `contents[0].text` 是状态树的 JSON 字符串。Python 版用 `json.dumps` 默认转义非 ASCII，Rust 版输出 UTF-8 原文，对象键按字母排序，语义相同。
+- -32602 的消息为 `状态栏参数无效 缺少 <路径>`、`状态栏参数无效 <路径> 类型错误`、`未知工具`、`未知资源` 或 `params 必须是对象`，路径相对状态快照，如 `thread.workspace.cwd`。
 
 ## 状态树（provider.py 的 `statusline`）
 
 - 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
 - `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
 - `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
-- git 与 gh 调用、按分钟和 5 分钟缓存（含失败结果）、`report` 去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。
+- git 与 gh 调用、按分钟和 5 分钟缓存（含失败结果）、`report` 去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存（Python 版抛出 KeyError，返回 -32602 且不缓存）。
 
 ## 平均值（`TurnRate`）
 
 - SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。查询语句与 Python 版相同。
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
-- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset；其他解析错误作为错误返回。
+- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset；其他解析错误作为错误返回。Python 版跳过不含 `"event_msg"` 等标记的行，Rust 版逐条解析，所以非 JSON 行也是格式错误，显示 `计时不可用`。读到末尾只剩空白时 offset 直接移到 `size`，没有新内容时不再打开文件。
+- 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理，显示 `计时不可用`。Python 版对其中个别情况抛出 TypeError 或 AttributeError，返回 -32602。
 - `consume` 的判断顺序与 Python 版逐行相同，包括 `content_token_count` 为 0、缺失、计时缺失、时长不足 1000 ms 的分支，消息按 item id 保持插入顺序。
 
 ## 实时速率（`Window`、`Observer`）
@@ -37,6 +39,14 @@ Rust 版以 `statusline codex` 子命令运行，行为等同当前 `provider.py
 - 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试最多 4 次、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
 - WebSocket 用 tungstenite 走 `UnixStream`，URL `ws://localhost/`，握手超时 2 秒，最大消息与帧 16 MiB，读缓冲 8 KiB。读超时通过 `set_read_timeout` 实现，`WouldBlock`/`TimedOut` 视为本次等待结束，tungstenite 会保留未读完的帧。退出时发送 close 并最多等 0.5 秒。
 - 连接不存在或被拒绝时不算错误，5 秒后重试并记录 `未连接共享 App Server`。
+- 消息先按原文（`RawValue`）取出 `id`、`method`、`params`、`result`、`error`，再只解析用到的字段，不为整条消息建立 `Value`。字段类型不符按格式错误断开连接。
+- 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；initialize 失败写出错误码。
+- 观察端线程结束时把 `note` 去重状态交回 `Observer`，下次连接沿用。
+
+## 测试
+
+- 单元测试在各模块的 `tests` 子模块中，覆盖 Python 单元测试的场景。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon 回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
+- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。
 
 ## 分词器
 

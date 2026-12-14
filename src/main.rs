@@ -3,22 +3,23 @@
 // 公共工具（数字格式、缓存、时间、超链接等）供 widget 组使用，组实现合入前部分函数尚无调用者
 #[allow(dead_code)]
 mod claude;
+mod codex;
 #[allow(dead_code)]
 mod sys;
+#[allow(dead_code)]
+mod tokenizer;
 
-fn main() {
+fn main() -> std::process::ExitCode {
     sys::tune_malloc();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "codex") {
+        return codex::run();
+    }
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    let code = if args.first().map(String::as_str) == Some("codex") {
-        // Codex 模式在 src/codex 合并后接入
-        eprintln!("statusline: codex 模式尚未接入");
-        2
-    } else if args.iter().any(|a| a == "--version") {
+    if args.iter().any(|a| a == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
-        0
-    } else {
-        // 渲染、--hook 与 --config 解析
-        claude::run(args)
-    };
+        return std::process::ExitCode::SUCCESS;
+    }
+    // 渲染、--hook 与 --config 解析
+    let code = claude::run(args);
     std::process::exit(code);
 }
