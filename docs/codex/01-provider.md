@@ -41,7 +41,8 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 连接不存在或被拒绝时不算错误，5 秒后重试并记录 `未连接共享 App Server`。
 - 消息先按原文（`RawValue`）取出 `id`、`method`、`params`、`result`、`error`，再只解析用到的字段，不为整条消息建立 `Value`。字段类型不符按格式错误断开连接。
 - 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；initialize 失败写出错误码。
-- 观察端线程结束时把 `note` 去重状态交回 `Observer`，下次连接沿用。
+- 去重日志只有一种实现（`Log`）：状态栏的各类问题与每个观察端各用一份。观察端的那份放在与线程共享的状态中，跨连接沿用。
+- 源码结构：`live/window.rs` 是速率窗口，`live/session.rs` 是观察端线程在一条连接上的协议状态机（订阅、重试、超时都是 `Session` 的字段），`live/protocol.rs` 是消息与错误类型，`live/mod.rs` 管理观察端线程的启动和状态栏读取。
 
 ## 测试
 

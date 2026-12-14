@@ -12,8 +12,8 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 // 会话还没有记录时暂停查询 SQLite 的时长。状态变化时立即重新查询。
 const LOOKUP_PAUSE: f64 = 10.0;
-// 与 live::MIN_SAMPLE 相同。
-pub(super) const MIN_MESSAGE_MS: i64 = 1000;
+// 与实时速率的最短样本相同。
+const MIN_MESSAGE_MS: i64 = (super::live::MIN_SAMPLE * 1000.0) as i64;
 const READ_BUFFER: usize = 8 * 1024;
 
 pub(super) enum Error {

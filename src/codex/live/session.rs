@@ -1,28 +1,21 @@
-// 实时速率：以 TUI 的身份连接共享 App Server，只读订阅当前会话，按最近 5 秒的消息增量估算生成速度。
-use std::borrow::Cow;
-use std::collections::VecDeque;
-use std::fmt;
+// 观察端线程：连接共享 App Server，在一条连接上订阅会话、处理事件，到期、出错或需要换连接时关闭。
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
-use super::now;
-use super::status::display;
+use super::Shared;
+use super::protocol::{Envelope, Error, Item, Params, RpcError, ThreadResult, parse, required, status_type, text};
+use crate::codex::now;
+use crate::codex::status::display;
 
-pub(super) const WINDOW: f64 = 5.0;
-pub(super) const PAUSE: f64 = 2.0;
-pub(super) const MIN_SAMPLE: f64 = 1.0;
 const RESUME_ATTEMPTS: u32 = 4;
 // 与 TUI 初始化连接时的 clientInfo.name 相同。版本取自状态栏快照的 app.cli_version。
 const CLIENT: &str = "codex-tui";
@@ -43,226 +36,8 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 // 处理完超过此大小的消息后关闭连接、立即重连，常驻内存不超过这个量级。
 const RECYCLE_AFTER: usize = 256 * 1024;
 const READ_BUFFER: usize = 8 * 1024;
-const STACK: usize = 256 * 1024;
 
-#[derive(Clone, Copy)]
-pub(super) struct Timing {
-    lease: f64,
-    reconnect: f64,
-    rpc_timeout: f64,
-    resume_retry: f64,
-}
-
-const TIMING: Timing = Timing { lease: 6.0, reconnect: 5.0, rpc_timeout: 3.0, resume_retry: 0.25 };
-
-#[derive(Default)]
-pub(super) struct Window {
-    parts: VecDeque<(f64, String)>,
-    first: Option<f64>,
-}
-
-impl Window {
-    fn trim(&mut self, now: f64) {
-        if self.parts.back().is_some_and(|(at, _)| now - at >= PAUSE) {
-            self.parts.clear();
-            self.first = None;
-        }
-        while self.parts.front().is_some_and(|(at, _)| *at <= now - WINDOW) {
-            self.parts.pop_front();
-        }
-    }
-
-    pub(super) fn add(&mut self, now: f64, delta: &str) {
-        if delta.is_empty() {
-            return;
-        }
-        self.trim(now);
-        self.first.get_or_insert(now);
-        self.parts.push_back((now, delta.to_owned()));
-    }
-
-    // 增量边界并非 token 边界。每次刷新只对窗口内的拼接文本分词一次。
-    pub(super) fn sample(&mut self, now: f64) -> Option<(String, f64)> {
-        self.trim(now);
-        let first = self.first.filter(|first| now - first >= MIN_SAMPLE)?;
-        Some((self.parts.iter().map(|(_, text)| text.as_str()).collect(), WINDOW.min(now - first)))
-    }
-
-    #[cfg(test)]
-    fn text(&self) -> String {
-        self.parts.iter().map(|(_, text)| text.as_str()).collect()
-    }
-}
-
-// f64 按位存入原子变量，供状态栏线程和观察端线程共享。
-struct Clock(AtomicU64);
-
-impl Clock {
-    fn new(value: f64) -> Self {
-        Clock(AtomicU64::new(value.to_bits()))
-    }
-
-    fn get(&self) -> f64 {
-        f64::from_bits(self.0.load(Ordering::Relaxed))
-    }
-
-    fn set(&self, value: f64) {
-        self.0.store(value.to_bits(), Ordering::Relaxed);
-    }
-}
-
-// 状态栏线程与观察端线程共享的状态。
-struct Shared {
-    thread_id: String,
-    timing: Timing,
-    deadline: Clock,
-    retry_at: Clock,
-    error: AtomicBool,
-    window: Mutex<Window>,
-}
-
-impl Shared {
-    fn window(&self) -> std::sync::MutexGuard<'_, Window> {
-        self.window.lock().expect("观察端窗口锁")
-    }
-
-    fn reset(&self) {
-        *self.window() = Window::default();
-    }
-
-    fn fail(&self, error: &Error, notes: &mut Notes) {
-        self.reset();
-        self.retry_at.set(now() + self.timing.reconnect);
-        self.error.store(true, Ordering::Relaxed);
-        notes.note(format!("连接中断 {error}"));
-    }
-}
-
-// 同一原因只记录一次，恢复正常后再出现时重新记录。不写入 RPC 正文或服务端返回的数据。
-#[derive(Default)]
-struct Notes {
-    last: Option<String>,
-    #[cfg(test)]
-    log: Vec<String>,
-}
-
-impl Notes {
-    fn note(&mut self, message: String) {
-        if self.last.as_ref() != Some(&message) {
-            eprintln!("状态栏实时速率 {message}");
-            #[cfg(test)]
-            self.log.push(message.clone());
-            self.last = Some(message);
-        }
-    }
-}
-
-pub(super) struct Observer {
-    shared: Arc<Shared>,
-    // 观察端线程结束时交回 Notes，下次连接沿用去重状态。
-    worker: Option<JoinHandle<Notes>>,
-    notes: Notes,
-}
-
-impl Observer {
-    pub(super) fn new(thread_id: String) -> Self {
-        Self::with_timing(thread_id, TIMING)
-    }
-
-    // 测试用：不启动观察端线程，可选地放入一段增量。
-    #[cfg(test)]
-    pub(super) fn hold(&self, delta: Option<(f64, &str)>) {
-        self.shared.retry_at.set(f64::INFINITY);
-        if let Some((at, text)) = delta {
-            self.shared.window().add(at, text);
-        }
-    }
-
-    fn with_timing(thread_id: String, timing: Timing) -> Self {
-        Observer {
-            shared: Arc::new(Shared {
-                thread_id,
-                timing,
-                deadline: Clock::new(0.0),
-                retry_at: Clock::new(0.0),
-                error: AtomicBool::new(false),
-                window: Mutex::default(),
-            }),
-            worker: None,
-            notes: Notes::default(),
-        }
-    }
-
-    pub(super) fn label(&mut self, socket: &Path, state: &str, version: &Value, now: f64) -> Option<String> {
-        let shared = &self.shared;
-        shared.deadline.set(now + shared.timing.lease);
-        let working = matches!(state, "working" | "thinking" | "waiting");
-        let alive = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
-        if !alive && now >= shared.retry_at.get() {
-            if let Some(worker) = self.worker.take() {
-                // 线程 panic 时信息已由默认 hook 写入 stderr，去重状态重新开始。
-                self.notes = worker.join().unwrap_or_default();
-            }
-            let (shared, socket, version) = (shared.clone(), socket.to_owned(), version.clone());
-            let mut notes = std::mem::take(&mut self.notes);
-            let worker = thread::Builder::new()
-                .name("observer".into())
-                .stack_size(STACK)
-                .spawn(move || {
-                    run(&shared, &socket, working, &version, &mut notes);
-                    notes
-                })
-                .expect("无法创建观察端线程");
-            self.worker = Some(worker);
-        }
-        if !working {
-            return None;
-        }
-        if self.shared.error.load(Ordering::Relaxed) {
-            return Some("实时速率不可用".into());
-        }
-        let (text, duration) = self.shared.window().sample(now)?;
-        Some(format!("~{:.1} tok/s", crate::tokenizer::count(&text) as f64 / duration))
-    }
-}
-
-#[derive(Debug)]
-enum Error {
-    Io(io::Error),
-    WebSocket(tungstenite::Error),
-    // 等待 App Server 响应超时。
-    Timeout,
-    // 协议不符，只写固定说明，不写服务端数据。
-    Format(&'static str),
-    // initialize 失败等需要写出原因的错误。
-    Protocol(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Error::Io(error) => write!(f, "IO {:?}", error.kind()),
-            Error::WebSocket(error) => write!(f, "WebSocket {error}"),
-            Error::Timeout => f.write_str("App Server RPC 超时"),
-            Error::Format(what) => write!(f, "格式错误 {what}"),
-            Error::Protocol(message) => f.write_str(message),
-        }
-    }
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Error::Io(error)
-    }
-}
-
-impl From<tungstenite::Error> for Error {
-    fn from(error: tungstenite::Error) -> Self {
-        Error::WebSocket(error)
-    }
-}
-
-fn run(shared: &Shared, socket: &Path, mut working: bool, version: &Value, notes: &mut Notes) {
+pub(super) fn run(shared: &Shared, socket: &Path, mut working: bool, version: &Value) {
     loop {
         let stream = match UnixStream::connect(socket) {
             Ok(stream) => stream,
@@ -270,17 +45,17 @@ fn run(shared: &Shared, socket: &Path, mut working: bool, version: &Value, notes
                 // 内嵌模式或 Daemon 未运行时没有共享连接，实时速率不适用，保留状态文字。
                 shared.retry_at.set(now() + shared.timing.reconnect);
                 shared.error.store(false, Ordering::Relaxed);
-                notes.note("未连接共享 App Server".into());
+                shared.note(Some("未连接共享 App Server".into()));
                 shared.reset();
                 return;
             }
-            Err(error) => return shared.fail(&error.into(), notes),
+            Err(error) => return shared.fail(&error.into()),
         };
         let ws = match handshake(stream) {
             Ok(ws) => ws,
-            Err(error) => return shared.fail(&error, notes),
+            Err(error) => return shared.fail(&error),
         };
-        match observe(shared, ws, working, version, notes) {
+        match observe(shared, ws, working, version) {
             // 换新连接后，原先已订阅的会话先只读确认再恢复订阅。
             Some(joined) if now() < shared.deadline.get() => working = joined,
             Some(_) => return shared.reset(),
@@ -313,121 +88,50 @@ enum End {
 
 // 一条连接上的完整会话：监听到租约到期、出错或需要换连接，然后关闭连接。
 // 需要换连接时返回是否已订阅会话，窗口保留；其他情况释放窗口并返回 None。
-fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &Value, notes: &mut Notes) -> Option<bool> {
-    let mut session = Session::new(shared, ws, notes);
-    let result = session.listen(working, version);
+fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &Value) -> Option<bool> {
+    let mut session = Session::new(shared, ws, working);
+    let result = session.listen(version);
     session.close();
     match result {
         Ok(End::Recycle) => return Some(session.joined),
         Ok(End::Expired) => shared.reset(),
-        Err(error) => shared.fail(&error, &mut *session.notes),
+        Err(error) => shared.fail(&error),
     }
     None
-}
-
-// 保留字段是否出现：null 也算出现。
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-struct Envelope<'a> {
-    #[serde(default, borrow, deserialize_with = "present")]
-    id: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
-    method: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
-    params: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
-    result: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "present")]
-    error: Option<&'a RawValue>,
-}
-
-// 通知参数中用到的字段，先按原文保留，用到时再解析。
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct Params<'a> {
-    #[serde(borrow)]
-    thread_id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    status: Option<&'a RawValue>,
-    #[serde(borrow)]
-    turn_id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    item_id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    delta: Option<&'a RawValue>,
-    #[serde(borrow)]
-    item: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct Typed<'a> {
-    #[serde(rename = "type", borrow, default, deserialize_with = "present")]
-    kind: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct Item<'a> {
-    #[serde(borrow, default, deserialize_with = "present")]
-    id: Option<&'a RawValue>,
-    #[serde(rename = "type", borrow, default, deserialize_with = "present")]
-    kind: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct ThreadResult<'a> {
-    #[serde(borrow)]
-    thread: Option<ThreadInfo<'a>>,
-}
-
-#[derive(Deserialize)]
-struct ThreadInfo<'a> {
-    #[serde(borrow, default, deserialize_with = "present")]
-    id: Option<&'a RawValue>,
-    #[serde(borrow, default, deserialize_with = "present")]
-    status: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct RpcError<'a> {
-    #[serde(borrow)]
-    code: Option<&'a RawValue>,
-}
-
-fn parse<'a, T: Deserialize<'a>>(raw: &'a RawValue, what: &'static str) -> Result<T, Error> {
-    serde_json::from_str(raw.get()).map_err(|_| Error::Format(what))
-}
-
-// 字符串取原文，其他类型视为不等于任何字符串。
-fn text<'a>(raw: Option<&'a RawValue>) -> Option<Cow<'a, str>> {
-    raw.and_then(|raw| serde_json::from_str::<Cow<'a, str>>(raw.get()).ok())
-}
-
-fn required<'a>(raw: Option<&'a RawValue>, what: &'static str) -> Result<Cow<'a, str>, Error> {
-    text(raw).ok_or(Error::Format(what))
-}
-
-fn status_type(raw: Option<&RawValue>, what: &'static str) -> Result<bool, Error> {
-    let typed: Typed = parse(raw.ok_or(Error::Format(what))?, what)?;
-    Ok(text(Some(typed.kind.ok_or(Error::Format(what))?)).as_deref() == Some("active"))
 }
 
 struct Session<'s> {
     shared: &'s Shared,
     ws: WebSocket<UnixStream>,
-    notes: &'s mut Notes,
+    // 连接建立时会话已在运行：先只读确认，再决定是否订阅。
+    working: bool,
     pending: Vec<(u64, &'static str, f64)>,
     sequence: u64,
+    // 已发送 thread/resume 且尚未退订。
     joined: bool,
+    // 会话最近一次报告的状态是否为 active。
+    active: bool,
+    // 本次 active 期间 thread/resume 失败的次数。
+    attempts: u32,
+    // 正在计入窗口的消息（turn id、item id）。
     item: Option<(String, String)>,
     resume_at: Option<f64>,
 }
 
 impl<'s> Session<'s> {
-    fn new(shared: &'s Shared, ws: WebSocket<UnixStream>, notes: &'s mut Notes) -> Self {
-        Session { shared, ws, notes, pending: Vec::new(), sequence: 0, joined: false, item: None, resume_at: None }
+    fn new(shared: &'s Shared, ws: WebSocket<UnixStream>, working: bool) -> Self {
+        Session {
+            shared,
+            ws,
+            working,
+            pending: Vec::new(),
+            sequence: 0,
+            joined: false,
+            active: false,
+            attempts: 0,
+            item: None,
+            resume_at: None,
+        }
     }
 
     fn send(&mut self, method: &'static str, params: Value) -> Result<(), Error> {
@@ -476,9 +180,7 @@ impl<'s> Session<'s> {
         }
     }
 
-    fn listen(&mut self, working: bool, version: &Value) -> Result<End, Error> {
-        let mut active = false;
-        let mut attempts = 0;
+    fn listen(&mut self, version: &Value) -> Result<End, Error> {
         self.send(
             "initialize",
             json!({"clientInfo": {"name": CLIENT, "version": version},
@@ -502,14 +204,14 @@ impl<'s> Session<'s> {
                 continue;
             };
             let large = message.len() > RECYCLE_AFTER;
-            self.handle(&message, working, &mut active, &mut attempts)?;
+            self.handle(&message)?;
             if large {
                 return Ok(End::Recycle);
             }
         }
     }
 
-    fn handle(&mut self, message: &Message, working: bool, active: &mut bool, attempts: &mut u32) -> Result<(), Error> {
+    fn handle(&mut self, message: &Message) -> Result<(), Error> {
         let body: &[u8] = match message {
             Message::Text(text) => text.as_bytes(),
             Message::Binary(bytes) => &bytes[..],
@@ -522,7 +224,7 @@ impl<'s> Session<'s> {
             if event.id.is_some() {
                 return Ok(());
             }
-            return self.notification(text(Some(method)).as_deref(), event.params, active, attempts);
+            return self.notification(text(Some(method)).as_deref(), event.params);
         }
 
         let id = event.id.ok_or(Error::Format("响应缺少 id"))?;
@@ -536,13 +238,13 @@ impl<'s> Session<'s> {
             if method == "initialize" {
                 return Err(Error::Protocol(format!("initialize 失败，错误码 {code}")));
             }
-            self.notes.note(format!("{method} 失败，错误码 {code}"));
+            self.shared.note(Some(format!("{method} 失败，错误码 {code}")));
             if method == "thread/resume" {
                 // 新会话的首轮可能还没有写出记录，会话仍在运行时稍后重试。
                 self.joined = false;
-                *attempts += 1;
-                if *active && *attempts < RESUME_ATTEMPTS {
-                    self.resume_at = Some(super::now() + self.shared.timing.resume_retry);
+                self.attempts += 1;
+                if self.active && self.attempts < RESUME_ATTEMPTS {
+                    self.resume_at = Some(now() + self.shared.timing.resume_retry);
                 }
             }
             return Ok(());
@@ -551,9 +253,9 @@ impl<'s> Session<'s> {
             "initialize" => {
                 self.ws.send(Message::text(r#"{"method":"initialized","params":{}}"#))?;
                 self.shared.error.store(false, Ordering::Relaxed);
-                self.notes.last = None;
+                self.shared.note(None);
                 // 中途打开或重连时先只读确认，不对空闲或已卸载的线程执行 resume。
-                if working {
+                if self.working {
                     let thread = self.shared.thread_id.clone();
                     self.send("thread/read", json!({"threadId": thread, "includeTurns": false}))?;
                 }
@@ -565,14 +267,14 @@ impl<'s> Session<'s> {
                     return Err(Error::Format("会话不匹配"));
                 }
                 if method == "thread/resume" {
-                    self.notes.last = None;
+                    self.shared.note(None);
                 }
                 let running = status_type(thread.status, "thread.status.type")?;
                 if method == "thread/read" && running {
-                    *active = true;
+                    self.active = true;
                     self.attach()?;
                 } else if method == "thread/resume" && !running {
-                    *active = false;
+                    self.active = false;
                     self.leave()?;
                 }
             }
@@ -581,13 +283,7 @@ impl<'s> Session<'s> {
         Ok(())
     }
 
-    fn notification(
-        &mut self,
-        method: Option<&str>,
-        params: Option<&RawValue>,
-        active: &mut bool,
-        attempts: &mut u32,
-    ) -> Result<(), Error> {
+    fn notification(&mut self, method: Option<&str>, params: Option<&RawValue>) -> Result<(), Error> {
         // 缺失、null 或空值（空对象、空数组、0、false、空串）都视为没有 threadId。
         let params: Params = match params {
             Some(raw) if !matches!(raw.get(), "null" | "{}" | "[]" | "0" | "false" | "\"\"") => parse(raw, "params")?,
@@ -597,9 +293,9 @@ impl<'s> Session<'s> {
             return Ok(());
         }
         if method == Some("thread/status/changed") {
-            *active = status_type(params.status, "status.type")?;
-            if *active {
-                *attempts = 0;
+            self.active = status_type(params.status, "status.type")?;
+            if self.active {
+                self.attempts = 0;
                 self.attach()?;
             } else {
                 self.leave()?;
@@ -671,10 +367,13 @@ impl<'s> Session<'s> {
 mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+    use std::thread;
     use std::time::Instant;
 
     use tungstenite::protocol::Role;
 
+    use super::super::{Observer, Timing};
     use super::*;
     use crate::codex::tests::temp_dir;
 
@@ -823,7 +522,6 @@ mod tests {
         seen: Seen,
         result: Result<End, Error>,
         joined: bool,
-        notes: Notes,
         shared: Arc<Shared>,
     }
 
@@ -835,14 +533,13 @@ mod tests {
         let daemon_shared = shared.clone();
         let handle = thread::spawn(move || daemon(daemon_shared, server, script));
         let ws = handshake(client).unwrap();
-        let mut notes = Notes::default();
-        let mut session = Session::new(&shared, ws, &mut notes);
-        let result = session.listen(working, &json!(version));
+        let mut session = Session::new(&shared, ws, working);
+        let result = session.listen(&json!(version));
         let joined = session.joined;
         session.close();
         drop(session);
         let seen = handle.join().unwrap();
-        Outcome { seen, result, joined, notes, shared }
+        Outcome { seen, result, joined, shared }
     }
 
     fn quick(script: Script, working: bool) -> Outcome {
@@ -850,10 +547,10 @@ mod tests {
     }
 
     // 不经网络直接驱动 consume 的会话。
-    fn offline(shared: &Shared, notes: &mut Notes, f: impl FnOnce(&mut Session)) {
+    fn offline(shared: &Shared, f: impl FnOnce(&mut Session)) {
         let (client, _server) = UnixStream::pair().unwrap();
         let ws = WebSocket::from_raw_socket(client, Role::Client, None);
-        let mut session = Session::new(shared, ws, notes);
+        let mut session = Session::new(shared, ws, false);
         session.joined = true;
         f(&mut session);
     }
@@ -864,80 +561,6 @@ mod tests {
         session.consume(Some(method), &params).unwrap();
     }
 
-    fn idle(observer: &Observer) {
-        observer.shared.retry_at.set(f64::INFINITY);
-    }
-
-    #[test]
-    fn window_five_seconds() {
-        let mut window = Window::default();
-        window.add(0.0, &" fast".repeat(50));
-        assert!(window.sample(0.99).is_none());
-        assert_eq!(window.sample(1.0).unwrap().1, 1.0);
-        for second in 1..6 {
-            window.add(second as f64, &" test".repeat(10));
-        }
-        let (text, duration) = window.sample(5.0).unwrap();
-        assert_eq!((text, duration), (" test".repeat(50), 5.0));
-        assert!(window.sample(7.0).is_none());
-    }
-
-    #[test]
-    fn window_pause_starts_new_sample() {
-        let mut window = Window::default();
-        window.add(0.0, "old");
-        window.add(2.01, "new");
-        assert!(window.sample(2.3).is_none());
-        assert_eq!(window.sample(3.1).unwrap().0, "new");
-    }
-
-    #[test]
-    fn window_ignores_empty_delta() {
-        let mut window = Window::default();
-        window.add(0.0, "");
-        assert!(window.first.is_none());
-    }
-
-    #[test]
-    fn tokenize_across_delta_boundaries() {
-        assert_eq!(crate::tokenizer::count(" test test test"), 3);
-        let mut observer = Observer::new("a".into());
-        idle(&observer);
-        observer.shared.window().add(100.0, " hel");
-        observer.shared.window().add(101.4, "lo");
-        let version = json!("1");
-        assert_eq!(observer.label(Path::new("/none"), "working", &version, 101.5).as_deref(), Some("~0.7 tok/s"));
-        assert_eq!(observer.label(Path::new("/none"), "ready", &version, 101.5), None);
-    }
-
-    #[test]
-    fn label_states() {
-        let mut observer = Observer::new("a".into());
-        idle(&observer);
-        let version = json!("1");
-        assert_eq!(observer.label(Path::new("/none"), "working", &version, now()), None);
-        observer.shared.error.store(true, Ordering::Relaxed);
-        assert_eq!(observer.label(Path::new("/none"), "thinking", &version, now()).as_deref(), Some("实时速率不可用"));
-        assert_eq!(observer.label(Path::new("/none"), "ready", &version, now()), None);
-        assert!(observer.worker.is_none());
-    }
-
-    #[test]
-    fn worker_started_after_retry_delay() {
-        let mut observer = Observer::new("a".into());
-        let version = json!("1.2");
-        observer.shared.retry_at.set(now() + 60.0);
-        observer.label(Path::new("/not-present"), "working", &version, now());
-        assert!(observer.worker.is_none());
-        observer.shared.retry_at.set(0.0);
-        let start = now();
-        observer.label(Path::new("/not-present"), "working", &version, start);
-        assert!((observer.shared.deadline.get() - start - TIMING.lease).abs() < 1e-9);
-        let notes = observer.worker.take().unwrap().join().unwrap();
-        assert_eq!(notes.log, ["未连接共享 App Server"]);
-        assert!(observer.shared.retry_at.get() > start);
-    }
-
     #[test]
     fn missing_daemon_keeps_state_label() {
         let temp = temp_dir("refused");
@@ -946,13 +569,12 @@ mod tests {
         std::fs::write(&refused, "").unwrap();
         for socket in [temp.join("missing.sock"), refused] {
             let mut observer = Observer::new("a".into());
-            let mut notes = Notes::default();
             for _ in 0..2 {
-                run(&observer.shared, &socket, true, &json!("1"), &mut notes);
+                run(&observer.shared, &socket, true, &json!("1"));
             }
             assert!(!observer.shared.error.load(Ordering::Relaxed));
             assert!(observer.shared.retry_at.get() > now());
-            assert_eq!(notes.log, ["未连接共享 App Server"]);
+            assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
             assert_eq!(observer.label(&socket, "working", &json!("1"), now()), None);
         }
     }
@@ -960,12 +582,11 @@ mod tests {
     #[test]
     fn connect_failure() {
         let observer = Observer::new("a".into());
-        let mut notes = Notes::default();
         for _ in 0..2 {
-            run(&observer.shared, Path::new("/etc/passwd/x"), true, &json!("1"), &mut notes);
+            run(&observer.shared, Path::new("/etc/passwd/x"), true, &json!("1"));
         }
         assert!(observer.shared.error.load(Ordering::Relaxed));
-        assert_eq!(notes.log, ["连接中断 IO NotADirectory"]);
+        assert_eq!(observer.shared.notes(), ["连接中断 IO NotADirectory"]);
     }
 
     #[test]
@@ -981,30 +602,28 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             daemon(shared, stream, Script::new(vec![], vec![("initialize", vec![failure(-1)])]))
         });
-        let mut notes = Notes::default();
-        run(&observer.shared, &socket, true, &json!("1"), &mut notes);
+        run(&observer.shared, &socket, true, &json!("1"));
         handle.join().unwrap();
         assert!(observer.shared.error.load(Ordering::Relaxed));
-        assert!(observer.shared.window().parts.is_empty());
-        assert_eq!(notes.log, ["连接中断 initialize 失败，错误码 -1"]);
+        assert!(observer.shared.window().text().is_empty());
+        assert_eq!(observer.shared.notes(), ["连接中断 initialize 失败，错误码 -1"]);
     }
 
     #[test]
     fn message_and_turn_isolation() {
         let observer = Observer::new("a".into());
-        let mut notes = Notes::default();
-        offline(&observer.shared, &mut notes, |session| {
+        offline(&observer.shared, |session| {
             consume(session, "item/started", json!({"turnId": "t", "item": {"id": "m", "type": "agentMessage"}}));
             for (key, value) in [("turnId", "other"), ("itemId", "other"), ("turnId", "t")] {
                 let mut chunk = json!({"turnId": "t", "itemId": "m", "delta": " text"});
                 chunk[key] = value.into();
                 consume(session, "item/agentMessage/delta", chunk);
             }
-            assert_eq!(session.shared.window().parts.len(), 1);
+            assert_eq!(session.shared.window().text(), " text");
             consume(session, "item/completed", json!({"turnId": "t", "item": {"id": "other"}}));
-            assert_eq!(session.shared.window().parts.len(), 1);
+            assert_eq!(session.shared.window().text(), " text");
             consume(session, "item/completed", json!({"turnId": "t", "item": {"id": "m"}}));
-            assert!(session.shared.window().parts.is_empty());
+            assert!(session.shared.window().text().is_empty());
             assert!(session.item.is_none());
         });
     }
@@ -1012,12 +631,11 @@ mod tests {
     #[test]
     fn joining_mid_message_starts_at_first_delta() {
         let observer = Observer::new("a".into());
-        let mut notes = Notes::default();
-        offline(&observer.shared, &mut notes, |session| {
+        offline(&observer.shared, |session| {
             consume(session, "item/agentMessage/delta", json!({"turnId": "t", "itemId": "m", "delta": "x"}));
             assert_eq!(session.item, Some(("t".into(), "m".into())));
             consume(session, "item/started", json!({"turnId": "t", "item": {"id": "c", "type": "commandExecution"}}));
-            assert_eq!(session.shared.window().parts.len(), 1);
+            assert_eq!(session.shared.window().text(), "x");
         });
     }
 
@@ -1063,7 +681,7 @@ mod tests {
         assert!(seen.windows.contains(&" three".into()));
         assert!(!seen.windows.contains(&" one two three".into()));
         assert!(!outcome.joined);
-        assert!(outcome.shared.window().parts.is_empty());
+        assert!(outcome.shared.window().text().is_empty());
     }
 
     #[test]
@@ -1099,7 +717,7 @@ mod tests {
         assert_eq!(methods.iter().filter(|m| **m == "thread/resume").count(), 2);
         assert_eq!(methods.last(), Some(&"thread/unsubscribe"));
         assert!(!outcome.shared.error.load(Ordering::Relaxed));
-        assert_eq!(outcome.notes.log, ["thread/resume 失败，错误码 -32600"]);
+        assert_eq!(outcome.shared.notes(), ["thread/resume 失败，错误码 -32600"]);
     }
 
     #[test]
@@ -1110,7 +728,7 @@ mod tests {
         let methods = outcome.seen.methods();
         assert_eq!(methods.iter().filter(|m| **m == "thread/resume").count(), RESUME_ATTEMPTS as usize);
         assert!(!methods.contains(&"thread/unsubscribe"));
-        assert_eq!(outcome.notes.log, ["thread/resume 失败，错误码 -32600"]);
+        assert_eq!(outcome.shared.notes(), ["thread/resume 失败，错误码 -32600"]);
     }
 
     #[test]
@@ -1146,7 +764,7 @@ mod tests {
         let outcome = quick(script, false);
         let methods = outcome.seen.methods();
         assert_eq!(&methods[methods.len() - 2..], ["thread/resume", "thread/unsubscribe"]);
-        assert_eq!(outcome.notes.log, ["thread/unsubscribe 失败，错误码 -1"]);
+        assert_eq!(outcome.shared.notes(), ["thread/unsubscribe 失败，错误码 -1"]);
         assert!(!outcome.joined);
     }
 
@@ -1155,7 +773,7 @@ mod tests {
         let script = Script::new(vec![], vec![("thread/read", vec![failure(-32600)])]);
         let outcome = quick(script, true);
         assert!(outcome.result.is_ok());
-        assert_eq!(outcome.notes.log, ["thread/read 失败，错误码 -32600"]);
+        assert_eq!(outcome.shared.notes(), ["thread/read 失败，错误码 -32600"]);
         assert!(!outcome.seen.methods().contains(&"thread/resume"));
     }
 
@@ -1221,13 +839,12 @@ mod tests {
             .stop(|sent, _| sent.iter().any(|m| m["method"] == "thread/resume"));
             (before, daemon(shared, second, script))
         });
-        let mut notes = Notes::default();
-        run(&observer.shared, &socket, false, &json!("1"), &mut notes);
+        run(&observer.shared, &socket, false, &json!("1"));
         let (before, after) = handle.join().unwrap();
         assert_eq!(before.methods(), ["initialize", "initialized", "thread/resume"]);
         assert_eq!(&after.methods()[..4], ["initialize", "initialized", "thread/read", "thread/resume"]);
         assert!(!observer.shared.error.load(Ordering::Relaxed));
-        assert!(notes.log.is_empty());
+        assert!(observer.shared.notes().is_empty());
     }
 
     #[test]

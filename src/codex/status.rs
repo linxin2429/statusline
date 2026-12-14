@@ -179,11 +179,11 @@ pub(super) fn statusline(state: &mut State, snapshot: &Value, now: f64) -> Resul
     let id = key(thread, "id", "thread.id")?.as_str().ok_or_else(|| wrong("thread.id"))?;
     let speed = match speed(state, snapshot, thread, id, now)? {
         Ok(speed) => {
-            state.report("读取 Codex 计时失败", None);
+            state.log.report("读取 Codex 计时失败", None);
             speed
         }
         Err(error) => {
-            state.report("读取 Codex 计时失败", Some(error));
+            state.log.report("读取 Codex 计时失败", Some(error));
             "计时不可用".to_owned()
         }
     };
@@ -197,13 +197,13 @@ pub(super) fn statusline(state: &mut State, snapshot: &Value, now: f64) -> Resul
             Some(head) => match std::fs::read_to_string(head) {
                 Ok(text) => Some(text.trim().to_owned()),
                 Err(error) => {
-                    state.report("状态栏分支读取失败", Some(error.to_string()));
+                    state.log.report("状态栏分支读取失败", Some(error.to_string()));
                     None
                 }
             },
         };
         if let Some(reference) = reference.filter(|r| !r.is_empty()) {
-            state.report("状态栏分支读取失败", None);
+            state.log.report("状态栏分支读取失败", None);
             let symbolic = reference.starts_with("ref: ");
             let branch: String = if symbolic {
                 reference.strip_prefix("ref: refs/heads/").unwrap_or(&reference).to_owned()
@@ -289,11 +289,11 @@ impl State {
         }
         let value = match git::repository(&self.git, Path::new(cwd)) {
             Ok(repository) => {
-                self.report("状态栏仓库信息查询失败", None);
+                self.log.report("状态栏仓库信息查询失败", None);
                 Some(repository)
             }
             Err(message) => {
-                self.report("状态栏仓库信息查询失败", Some(message));
+                self.log.report("状态栏仓库信息查询失败", Some(message));
                 None
             }
         };
@@ -309,7 +309,7 @@ impl State {
         let value = match git::pull_request(&self.gh, Path::new(cwd)) {
             Ok(value) => value,
             Err(message) => {
-                self.report("PR 查询失败", Some(message));
+                self.log.report("PR 查询失败", Some(message));
                 Some("PR 不可用".into())
             }
         };
@@ -434,7 +434,7 @@ mod tests {
         let mut fixture = fixture("ready", Some(("work", Some(PathBuf::from("/missing/HEAD")))), None);
         let texts = render(&mut fixture, &snapshot("ready", &["project-name", "git-branch"]));
         assert_eq!(texts, ["24.0 tok/s avg", "work"]);
-        assert!(fixture.state.log.iter().any(|line| line.starts_with("状态栏分支读取失败")));
+        assert!(fixture.state.log.lines.iter().any(|line| line.starts_with("状态栏分支读取失败")));
     }
 
     #[test]
@@ -451,7 +451,7 @@ mod tests {
             texts = texts_of(statusline(&mut state, &snapshot("ready", &ITEMS), NOW));
         }
         assert!(texts.contains(&"计时不可用".into()));
-        assert_eq!(state.log.iter().filter(|line| line.starts_with("读取 Codex 计时失败")).count(), 1);
+        assert_eq!(state.log.lines.iter().filter(|line| line.starts_with("读取 Codex 计时失败")).count(), 1);
         // 记录出现后恢复。
         std::fs::write(&rollout.path, [record(&task_started("one")), record(&message("m", Some(30), Some(0), Some(1500)))].concat())
             .unwrap();
@@ -487,7 +487,7 @@ mod tests {
         for snapshot in [with(base.clone(), "agent", json!({})), no_app] {
             assert!(render(&mut fixture, &snapshot).contains(&"计时不可用".into()));
         }
-        assert_eq!(fixture.state.log.len(), 2);
+        assert_eq!(fixture.state.log.lines.len(), 2);
 
         // 空值不计入模型名称，服务层级附在最后。
         let model = json!({"display_name": "GPT", "reasoning_level": "", "service_tier_display_name": "Fast"});

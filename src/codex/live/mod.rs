@@ -1,0 +1,197 @@
+// 实时速率：以 TUI 的身份连接共享 App Server，只读订阅当前会话，按最近 5 秒的消息增量估算生成速度。
+// window 是速率窗口，session 是观察端线程在一条连接上的协议状态机，protocol 是消息与错误类型。
+mod protocol;
+mod session;
+mod window;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+
+use serde_json::Value;
+
+use super::{Log, now};
+use protocol::Error;
+pub(super) use window::MIN_SAMPLE;
+use window::Window;
+
+const STACK: usize = 256 * 1024;
+const LOG_KIND: &str = "状态栏实时速率";
+
+#[derive(Clone, Copy)]
+struct Timing {
+    lease: f64,
+    reconnect: f64,
+    rpc_timeout: f64,
+    resume_retry: f64,
+}
+
+const TIMING: Timing = Timing { lease: 6.0, reconnect: 5.0, rpc_timeout: 3.0, resume_retry: 0.25 };
+
+// f64 按位存入原子变量，供状态栏线程和观察端线程共享。
+struct Clock(AtomicU64);
+
+impl Clock {
+    fn new(value: f64) -> Self {
+        Clock(AtomicU64::new(value.to_bits()))
+    }
+
+    fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, value: f64) {
+        self.0.store(value.to_bits(), Ordering::Relaxed);
+    }
+}
+
+// 状态栏线程与观察端线程共享的状态。
+struct Shared {
+    thread_id: String,
+    timing: Timing,
+    deadline: Clock,
+    retry_at: Clock,
+    error: AtomicBool,
+    window: Mutex<Window>,
+    // 去重日志跨连接沿用。不写入 RPC 正文或服务端返回的数据。
+    log: Mutex<Log>,
+}
+
+impl Shared {
+    fn window(&self) -> MutexGuard<'_, Window> {
+        self.window.lock().expect("观察端窗口锁")
+    }
+
+    fn reset(&self) {
+        *self.window() = Window::default();
+    }
+
+    // 日志状态在任何时刻都完整，持锁线程 panic 后照常使用。
+    fn note(&self, message: Option<String>) {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).report(LOG_KIND, message);
+    }
+
+    fn fail(&self, error: &Error) {
+        self.reset();
+        self.retry_at.set(now() + self.timing.reconnect);
+        self.error.store(true, Ordering::Relaxed);
+        self.note(Some(format!("连接中断 {error}")));
+    }
+
+    // 测试用：去掉类别前缀的日志。
+    #[cfg(test)]
+    fn notes(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        log.lines.iter().map(|line| line.strip_prefix(LOG_KIND).unwrap().trim_start().to_owned()).collect()
+    }
+}
+
+pub(super) struct Observer {
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Observer {
+    pub(super) fn new(thread_id: String) -> Self {
+        Self::with_timing(thread_id, TIMING)
+    }
+
+    // 测试用：不启动观察端线程，可选地放入一段增量。
+    #[cfg(test)]
+    pub(super) fn hold(&self, delta: Option<(f64, &str)>) {
+        self.shared.retry_at.set(f64::INFINITY);
+        if let Some((at, text)) = delta {
+            self.shared.window().add(at, text);
+        }
+    }
+
+    fn with_timing(thread_id: String, timing: Timing) -> Self {
+        Observer {
+            shared: Arc::new(Shared {
+                thread_id,
+                timing,
+                deadline: Clock::new(0.0),
+                retry_at: Clock::new(0.0),
+                error: AtomicBool::new(false),
+                window: Mutex::default(),
+                log: Mutex::default(),
+            }),
+            worker: None,
+        }
+    }
+
+    pub(super) fn label(&mut self, socket: &Path, state: &str, version: &Value, now: f64) -> Option<String> {
+        let shared = &self.shared;
+        shared.deadline.set(now + shared.timing.lease);
+        let working = matches!(state, "working" | "thinking" | "waiting");
+        let alive = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
+        if !alive && now >= shared.retry_at.get() {
+            // 线程 panic 时信息已由默认 hook 写入 stderr。
+            let (shared, socket, version) = (shared.clone(), socket.to_owned(), version.clone());
+            let worker = thread::Builder::new()
+                .name("observer".into())
+                .stack_size(STACK)
+                .spawn(move || session::run(&shared, &socket, working, &version))
+                .expect("无法创建观察端线程");
+            self.worker = Some(worker);
+        }
+        if !working {
+            return None;
+        }
+        if self.shared.error.load(Ordering::Relaxed) {
+            return Some("实时速率不可用".into());
+        }
+        let (text, duration) = self.shared.window().sample(now)?;
+        Some(format!("~{:.1} tok/s", crate::tokenizer::count(&text) as f64 / duration))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle(observer: &Observer) {
+        observer.shared.retry_at.set(f64::INFINITY);
+    }
+
+    #[test]
+    fn tokenize_across_delta_boundaries() {
+        assert_eq!(crate::tokenizer::count(" test test test"), 3);
+        let mut observer = Observer::new("a".into());
+        idle(&observer);
+        observer.shared.window().add(100.0, " hel");
+        observer.shared.window().add(101.4, "lo");
+        let version = serde_json::json!("1");
+        assert_eq!(observer.label(Path::new("/none"), "working", &version, 101.5).as_deref(), Some("~0.7 tok/s"));
+        assert_eq!(observer.label(Path::new("/none"), "ready", &version, 101.5), None);
+    }
+
+    #[test]
+    fn label_states() {
+        let mut observer = Observer::new("a".into());
+        idle(&observer);
+        let version = serde_json::json!("1");
+        assert_eq!(observer.label(Path::new("/none"), "working", &version, now()), None);
+        observer.shared.error.store(true, Ordering::Relaxed);
+        assert_eq!(observer.label(Path::new("/none"), "thinking", &version, now()).as_deref(), Some("实时速率不可用"));
+        assert_eq!(observer.label(Path::new("/none"), "ready", &version, now()), None);
+        assert!(observer.worker.is_none());
+    }
+
+    #[test]
+    fn worker_started_after_retry_delay() {
+        let mut observer = Observer::new("a".into());
+        let version = serde_json::json!("1.2");
+        observer.shared.retry_at.set(now() + 60.0);
+        observer.label(Path::new("/not-present"), "working", &version, now());
+        assert!(observer.worker.is_none());
+        observer.shared.retry_at.set(0.0);
+        let start = now();
+        observer.label(Path::new("/not-present"), "working", &version, start);
+        assert!((observer.shared.deadline.get() - start - TIMING.lease).abs() < 1e-9);
+        observer.worker.take().unwrap().join().unwrap();
+        assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
+        assert!(observer.shared.retry_at.get() > start);
+    }
+}
