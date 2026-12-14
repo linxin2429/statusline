@@ -27,5 +27,7 @@
 # transcript 组
 05-transcript-sessionclock-13	transcript 时间戳无法解析：原版用 Invalid Date 相减显示 NaNhr NaNm，本程序视为没有时长，显示 0分
 05-transcript-blocktimer-04	5 小时块缓存放在 $HOME/.cache/statusline/block/，不读取原版的 block-cache；没有 projects 数据时不沿用原版缓存的块起点（volatile 用例）
+06-usage-absolute-07	用例只预写原版 block-cache、没有 projects 数据，本程序算不出 5 小时块，显示 [加载中]；有 projects 数据时两者从 transcript 算出相同的块
+06-usage-timer-06	同 06-usage-absolute-07：只预写原版 block-cache，没有 projects 数据
 # usage 组：不内置 CLDR，欧洲等地区的本地化时区缩写显示为 GMT 偏移格式
 06-usage-absolute-04	es-ES 下 Europe/Madrid 原版显示 CET，本程序显示 GMT+1（非默认 locale 的时区缩写）
