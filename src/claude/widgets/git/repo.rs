@@ -7,11 +7,11 @@
 use super::remote::{RemoteInfo, parse_remote_url};
 use crate::claude::cache;
 use crate::claude::context::{RenderContext, RenderError};
+use crate::claude::fmt::{is_js_line_terminator, is_js_space};
 use crate::claude::paths;
-use crate::claude::widgets::common::{is_js_space, resolve_cwd};
+use crate::claude::widgets::common::resolve_cwd;
 use crate::sys;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -104,15 +104,6 @@ struct Persist {
     index: Stamp,
 }
 
-/// sha256 十六进制的前 16 位
-pub fn hash16(parts: &[&[u8]]) -> String {
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
 fn mtime(path: &Path) -> Stamp {
     fs::metadata(path).ok().map(|m| (m.mtime(), m.mtime_nsec()))
 }
@@ -126,10 +117,10 @@ fn read_git_file(path: &Path) -> Option<PathBuf> {
     }
     // `/^gitdir:\s*(.+)$/i`：冒号后的空白可以换行，路径本身必须在同一行
     let target = content[7..].trim_start_matches(is_js_space);
-    if target.is_empty() || target.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+    if target.is_empty() || target.contains(is_js_line_terminator) {
         return None;
     }
-    Some(paths::absolute(&path.parent()?.join(target)))
+    paths::absolute(&path.parent()?.join(target)).ok()
 }
 
 fn looks_like_git_dir(dir: &Path) -> bool {
@@ -188,7 +179,7 @@ impl Repo {
         let persist = match (&dir, &git_dir, cache_dir) {
             (Some(d), Some(g), Some(cache_dir)) if runnable => {
                 let key = cwd.clone().unwrap_or_else(|| d.to_string_lossy().into_owned());
-                let path = cache_dir.join(format!("git/{}.json", hash16(&[key.as_bytes()])));
+                let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
                 Some(Persist { path, key, head: mtime(&g.join("HEAD")), index: mtime(&g.join("index")) })
             }
             _ => None,
@@ -609,7 +600,6 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         );
         assert_eq!(parse_probe(Some("true\n/r\n.git")), Probe { inside: true, toplevel: Some("/r".into()), git_dir: Some(".git".into()) });
         assert_eq!(parse_probe(Some("false")), Probe::default());
-        assert_eq!(hash16(&[b"abc"]), "ba7816bf8f01cfea");
     }
 
     /// 持久缓存：TTL 内命中；HEAD 或 index 的 mtime 变化即整份失效；TTL 为 0 时不按时间过期
@@ -636,7 +626,7 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
             Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap().unwrap()
         };
         // 把缓存里的 sha 换成标记值：读到标记说明命中缓存
-        let path = cache_dir.join(format!("git/{}.json", hash16(&[cwd.as_bytes()])));
+        let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[cwd.as_bytes()])));
         let seed = || {
             let mut file: CacheFile = cache::load(&path).unwrap();
             file.entries.sha = Some(Timed { at: NOW_MS, v: Some("cached".into()) });
@@ -668,7 +658,7 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         let dir = crate::testing::TempDir::new("gitfile");
         fs::create_dir(dir.join("sub")).unwrap();
         dir.write(".git", "  GitDir:  ../store/g \n");
-        assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g"))));
+        assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g")).unwrap()));
         dir.write(".git", "gitdir: a\nextra");
         assert_eq!(discover_git_dir(&dir), None);
     }

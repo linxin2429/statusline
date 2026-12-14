@@ -3,25 +3,24 @@
 
 use super::REVIEW_REFRESH_FLAG;
 use super::remote::parse_remote_url;
-use super::repo::hash16;
+use crate::claude::fmt::{self, is_js_space};
 use crate::claude::status::number_value;
-use crate::claude::widgets::common::is_js_space;
 use crate::claude::{cache, paths};
 use crate::sys;
 use serde::Serialize;
 use serde_json::Value;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// 缓存超过 30 秒视为过期
-const CACHE_TTL_MS: f64 = 30_000.0;
+const CACHE_TTL_MS: i64 = 30_000;
 const CLI_TIMEOUT: Duration = Duration::from_millis(5000);
 /// 刷新锁超过 30 秒视为遗留，可以删除重建
-const LOCK_STALE_MS: f64 = 30_000.0;
+const LOCK_STALE_MS: i64 = 30_000;
 const TITLE_MAX_UNITS: usize = 30;
 const GH_METADATA_FIELDS: &str = "url,number,title,state,reviewDecision";
 const GH_CHECKS_FIELDS: &str = "url,number,title,state,reviewDecision,statusCheckRollup";
@@ -62,30 +61,25 @@ pub fn status_label<'a>(state: &'a str, review_decision: &str) -> &'a str {
 
 /// 标题按 UTF-16 码元截断为 29 个加 `…`（被截断的代理对变成 U+FFFD）
 pub fn truncate_title(title: &str) -> String {
-    let units: Vec<u16> = title.encode_utf16().collect();
-    if units.len() <= TITLE_MAX_UNITS {
+    if title.encode_utf16().count() <= TITLE_MAX_UNITS {
         return title.to_string();
     }
-    format!("{}…", String::from_utf16_lossy(&units[..TITLE_MAX_UNITS - 1]))
+    format!("{}…", fmt::utf16_truncate(title, (TITLE_MAX_UNITS - 1) as f64))
 }
 
 fn cache_dir() -> PathBuf {
-    paths::home_dir().join(".cache/ccstatusline/git-review")
+    paths::ccstatusline_cache_dir().join("git-review")
 }
 
 /// 缓存文件：`git-review-<sha256(cwd NUL ref) 前 16 位>.json`
 fn cache_path(cwd: &str, reference: &str) -> PathBuf {
-    cache_dir().join(format!("git-review-{}.json", hash16(&[cwd.as_bytes(), b"\0", reference.as_bytes()])))
+    cache_dir().join(format!("git-review-{}.json", cache::sha256_hex16(&[cwd.as_bytes(), b"\0", reference.as_bytes()])))
 }
 
 fn lock_path(cache_path: &Path) -> PathBuf {
     let mut s = cache_path.as_os_str().to_owned();
     s.push(".lock");
     PathBuf::from(s)
-}
-
-fn mtime_ms(m: &fs::Metadata) -> f64 {
-    m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
 }
 
 type Lookup = Result<Option<ReviewData>, String>;
@@ -156,7 +150,7 @@ fn read_cache(path: &Path, now_ms: i64) -> io::Result<Option<Cached>> {
         Err(e) => return Err(e),
     };
     let meta = file.metadata()?;
-    let stale = now_ms as f64 - mtime_ms(&meta) > CACHE_TTL_MS;
+    let stale = now_ms - cache::mtime_ms(&meta) > CACHE_TTL_MS;
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     let content = content.trim_matches(is_js_space);
@@ -188,7 +182,7 @@ pub fn get_cached(cwd: &str, reference: &str, include_checks: bool, now_ms: i64)
 
 /// 建刷新锁（O_EXCL），只有他人持锁时才跳过刷新。
 fn create_lock(cache_path: &Path, now_ms: i64) -> io::Result<Option<PathBuf>> {
-    DirBuilder::new().recursive(true).mode(0o700).create(cache_dir())?;
+    cache::ensure_private_dir(&cache_dir())?;
     let lock = lock_path(cache_path);
     for _ in 0..2 {
         match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock) {
@@ -201,7 +195,7 @@ fn create_lock(cache_path: &Path, now_ms: i64) -> io::Result<Option<PathBuf>> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        if now_ms as f64 - mtime_ms(&meta) <= LOCK_STALE_MS {
+        if now_ms - cache::mtime_ms(&meta) <= LOCK_STALE_MS {
             return Ok(None);
         }
         if let Err(e) = fs::remove_file(&lock)

@@ -2,8 +2,8 @@
 // 超时（到进程退出且 stdout EOF 为止）、1 MiB 输出上限、退出码与信号。stderr 丢弃。
 // 与原版不同，命令在独立进程组中运行，超时与超出上限时结束整个进程组，不留下孙进程。
 
-use super::{js_trim, utf16_truncate};
 use crate::claude::ansi;
+use crate::claude::fmt::{self, js_trim, utf16_truncate};
 use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
 use crate::claude::widgets::common::NODE_MAX_BUFFER;
@@ -87,32 +87,7 @@ fn write_key(out: &mut String, first: &mut bool, key: &str) {
     out.push(':');
 }
 
-/// JS `JSON.stringify` 的数字格式：最短往返表示，指数小于 -6 或不小于 21 时用科学计数法（`1e+21`）
-fn js_number(x: f64) -> String {
-    if x == 0.0 {
-        return "0".to_string();
-    }
-    let sci = format!("{:e}", x.abs());
-    let (mantissa, exp) = sci.split_once('e').expect("LowerExp 含 e");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let k = digits.len() as i32;
-    let n = exp.parse::<i32>().expect("指数") + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(-n as usize))
-    } else {
-        let e = n - 1;
-        let sign = if e < 0 { '-' } else { '+' };
-        let frac = if k == 1 { String::new() } else { format!(".{}", &digits[1..]) };
-        format!("{}{frac}e{sign}{}", &digits[..1], e.abs())
-    };
-    if x < 0.0 { format!("-{body}") } else { body }
-}
-
-/// 数字按 JS 格式输出（`1.0` → `1`），声明的子对象按 schema 顺序
+/// 数字按 JS `JSON.stringify` 的格式输出（`1.0` → `1`、`1e+21`），声明的子对象按 schema 顺序
 fn write_value(out: &mut String, value: &Value, children: &[Node]) {
     match value {
         Value::Object(map) if !children.is_empty() => write_object(out, map, children, false),
@@ -127,7 +102,7 @@ fn write_value(out: &mut String, value: &Value, children: &[Node]) {
             }
             out.push(']');
         }
-        Value::Number(n) => out.push_str(&js_number(n.as_f64().expect("JSON 数字"))),
+        Value::Number(n) => out.push_str(&fmt::num(n.as_f64().expect("JSON 数字"))),
         _ => out.push_str(&serde_json::to_string(value).expect("JSON 序列化")),
     }
 }
@@ -274,25 +249,6 @@ mod tests {
             stdin_json(&data(r#"{"model":"opus","context_window":{"current_usage":7}}"#)),
             r#"{"model":"opus","context_window":{"current_usage":7}}"#
         );
-    }
-
-    #[test]
-    fn js_numbers() {
-        let cases = [
-            (1e21, "1e+21"),
-            (1e-7, "1e-7"),
-            (-0.0, "0"),
-            (1e20, "100000000000000000000"),
-            (5e-324, "5e-324"),
-            (0.1, "0.1"),
-            (2.5, "2.5"),
-            (-1.25e-5, "-0.0000125"),
-            (1.5e300, "1.5e+300"),
-            (123.456, "123.456"),
-        ];
-        for (x, s) in cases {
-            assert_eq!(js_number(x), s);
-        }
     }
 
     fn run(json_item: &str) -> String {

@@ -4,7 +4,7 @@
 
 use super::entry::Ts;
 use super::jsonl;
-use crate::claude::cache::{self, fnv1a};
+use crate::claude::cache;
 use crate::claude::context::BlockMetrics;
 use crate::claude::paths;
 use serde::{Deserialize, Serialize};
@@ -77,9 +77,8 @@ impl Idle {
 
 /// getCachedBlockMetrics：缓存的块未结束时直接返回（lastActivity 为当前时刻），否则重新扫描并缓存结果
 pub fn cached_block_metrics(now: i64, cache_root: &Path) -> io::Result<Option<BlockMetrics>> {
-    let config_dir = paths::absolute(&paths::claude_config_dir());
-    let path = cache_root.join("block").join(format!("{:016x}.json", fnv1a(config_dir.as_os_str().as_bytes())));
-    block_with_cache(&config_dir, now, &path)
+    let config_dir = paths::claude_config_dir();
+    block_with_cache(config_dir, now, &cache::keyed_path(cache_root, "block", config_dir))
 }
 
 fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Result<Option<BlockMetrics>> {
@@ -105,11 +104,6 @@ fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Resul
         cache::store(cache_path, &BlockCache { config_dir: key.into_owned(), result });
     }
     Ok(block)
-}
-
-/// 修改时间（Unix 毫秒）
-fn mtime_ms(meta: &fs::Metadata) -> i64 {
-    meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
 }
 
 /// `<dir>/**/*.jsonl`：跳过以 `.` 开头的目录和文件，跟随符号链接（已访问的目录不重复进入）。
@@ -142,7 +136,7 @@ fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<Js
         } else if meta.is_file() && name.ends_with(b".jsonl") {
             let mut hash = DefaultHasher::new();
             (&path, meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()).hash(&mut hash);
-            out.push(Jsonl { path, mtime: mtime_ms(&meta), stamp: hash.finish() });
+            out.push(Jsonl { path, mtime: cache::mtime_ms(&meta), stamp: hash.finish() });
         }
     }
     Ok(())
@@ -335,7 +329,7 @@ mod tests {
     #[test]
     fn idle_state_expires_when_lookback_window_changes() {
         let now = 100 * 3_600_000;
-        let file = |path: &str, mtime| Jsonl { path: path.into(), mtime, stamp: fnv1a(path.as_bytes()) };
+        let file = |path: &str, mtime| Jsonl { path: path.into(), mtime, stamp: cache::fnv1a(path.as_bytes()) };
         let files = vec![file("a", now - 6 * 3_600_000), file("b", now - 15 * 3_600_000)];
         let idle = Idle::of(&files, now).unwrap();
         // a 在 4 小时后移出 10 小时窗口；b 已在 10 小时窗口外，5 小时后移出 20 小时窗口
