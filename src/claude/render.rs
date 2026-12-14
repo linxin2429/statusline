@@ -229,7 +229,6 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         let bg = bg_override.or(bg);
         colors.apply(text, fg, bg, settings.global_bold || bold, dim)
     };
-    let detected = ctx.terminal_width;
     let terminal_width = effective_terminal_width(ctx)?;
 
     let mut elements: Vec<Element> = Vec::new();
@@ -271,7 +270,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         let default_color = widgets::default_color(&item.widget_type);
         let content = if item.keeps_command_colors() {
             match item.max_width {
-                Some(mw) if mw > 0.0 && ansi::visible_width(text) as f64 > mw => ansi::truncate_styled(text, mw, false),
+                Some(mw) if mw > 0.0 => ansi::truncate_styled(text, mw, false).into_owned(),
                 _ => text.clone(),
             }
         } else {
@@ -334,7 +333,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         finals.push(format!("{}{}{}", piece(side_lead, omit_lead), elem.content, piece(side_trail, omit_trail)));
     }
 
-    let mut line = match terminal_width {
+    let line = match terminal_width {
         Some(tw) if has_flex && tw != 0 => {
             let mut parts: Vec<String> = vec![String::new()];
             for e in finals {
@@ -352,16 +351,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         }
         _ => finals.concat(),
     };
-    // `terminalWidth ?? detectedWidth`
-    let max_width = match terminal_width {
-        Some(w) => Some(w),
-        None => detected,
-    };
-    if let Some(mw) = max_width.filter(|w| *w > 0)
-        && ansi::visible_width(&line) as i64 > mw
-    {
-        line = ansi::truncate_styled(&line, mw as f64, true);
-    }
+    let mut line = fit_to_width(line, terminal_width);
     if let Some(stops) = gradient::parse_gradient_spec(settings.override_foreground_color.as_deref()) {
         line = gradient::apply_line_gradient(&line, &stops, colors.level);
     }
@@ -591,7 +581,7 @@ fn push_cap(out: &mut String, colors: &Colors, cap: &str, bg: Option<&str>) {
     }
     match bg {
         Some(bg) => {
-            out.push_str(&colors.ansi_code(colors::bg_to_fg(Some(bg)).as_deref(), false));
+            colors.push_code(out, colors::bg_to_fg(Some(bg)).as_deref(), false);
             out.push_str(cap);
             out.push_str("\x1b[39m");
         }
@@ -603,9 +593,7 @@ fn push_cap(out: &mut String, colors: &Colors, cap: &str, bg: Option<&str>) {
 fn push_element(out: &mut String, colors: &Colors, el: &PlElement, weight: Weight, followed: bool, gradient: Option<&mut LineGradient>) {
     let bg = truthy(&el.bg);
     if el.item.keeps_command_colors() {
-        if bg.is_some() {
-            out.push_str(&colors.ansi_code(bg, true));
-        }
+        colors.push_code(out, bg, true);
         out.push_str(&el.content);
         out.push_str("\x1b[0m");
         return;
@@ -621,18 +609,13 @@ fn push_element(out: &mut String, colors: &Colors, el: &PlElement, weight: Weigh
     } else {
         Cow::Borrowed(el.content.as_str())
     };
-    let fg = truthy(&el.fg);
-    if fg.is_some() && gradient.is_none() {
-        out.push_str(&colors.ansi_code(fg, false));
+    if gradient.is_none() {
+        colors.push_code(out, truthy(&el.fg), false);
     }
-    if bg.is_some() {
-        out.push_str(&colors.ansi_code(bg, true));
-    }
+    colors.push_code(out, bg, true);
     match gradient {
         Some(g) => {
-            let (painted, next_column) = gradient::apply_line_gradient_segment(&text, &g.stops, colors.level, g.column, g.width);
-            out.push_str(&painted);
-            g.column = next_column;
+            (g.column, _) = gradient::apply_line_gradient_segment(out, &text, &g.stops, colors.level, g.column, g.width);
         }
         None => out.push_str(&text),
     }
@@ -642,18 +625,22 @@ fn push_element(out: &mut String, colors: &Colors, el: &PlElement, weight: Weigh
 
 /// 分隔符：颜色取两侧元素的背景色（反色时互换），两侧背景相同时前景取元素前景
 fn push_separator(out: &mut String, colors: &Colors, separator: &str, invert: bool, el: &PlElement, next: &PlElement) {
-    let fg_code = |name: Option<&str>| colors.ansi_code(name, false);
     match (truthy(&el.bg), truthy(&next.bg)) {
         (Some(a), Some(b)) => {
             let (fg, bg) = if invert {
-                (if a == b { next.fg.clone() } else { colors::bg_to_fg(Some(b)) }, a)
+                (if a == b { next.fg.as_deref().map(Cow::Borrowed) } else { colors::bg_to_fg(Some(b)).map(Cow::Owned) }, a)
             } else {
-                (if a == b { el.fg.clone() } else { colors::bg_to_fg(Some(a)) }, b)
+                (if a == b { el.fg.as_deref().map(Cow::Borrowed) } else { colors::bg_to_fg(Some(a)).map(Cow::Owned) }, b)
             };
-            out.push_str(&format!("{}{}{separator}\x1b[39m\x1b[49m", fg_code(fg.as_deref()), colors.ansi_code(Some(bg), true)));
+            colors.push_code(out, fg.as_deref(), false);
+            colors.push_code(out, Some(bg), true);
+            out.push_str(separator);
+            out.push_str("\x1b[39m\x1b[49m");
         }
         (Some(bg), None) | (None, Some(bg)) => {
-            out.push_str(&format!("{}{separator}\x1b[39m", fg_code(colors::bg_to_fg(Some(bg)).as_deref())));
+            colors.push_code(out, colors::bg_to_fg(Some(bg)).as_deref(), false);
+            out.push_str(separator);
+            out.push_str("\x1b[39m");
         }
         (None, None) => out.push_str(separator),
     }
@@ -714,10 +701,16 @@ fn fit_powerline(mut line: String, total_flex: usize, terminal_width: Option<i64
             None => parts.join(" "),
         };
     }
-    if let Some(w) = tw
-        && ansi::visible_width(&line) as i64 > w
-    {
-        line = ansi::truncate_styled(&line, w as f64, true);
+    fit_to_width(line, terminal_width)
+}
+
+/// 终端宽度大于 0 且行超宽时带省略号截断
+fn fit_to_width(line: String, terminal_width: Option<i64>) -> String {
+    let Some(w) = terminal_width.filter(|w| *w > 0) else {
+        return line;
+    };
+    if let Cow::Owned(truncated) = ansi::truncate_styled(&line, w as f64, true) {
+        return truncated;
     }
     line
 }

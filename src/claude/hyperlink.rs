@@ -1,33 +1,51 @@
 // OSC 8 超链接与 URL 编码。
 
-fn strip_control_chars(value: &str) -> String {
-    value.chars().filter(|c| !matches!(*c as u32, 0..=31 | 127..=159)).collect()
+use super::ansi::{OSC8_PREFIX, ST};
+
+fn push_without_control_chars(out: &mut String, value: &str) {
+    out.extend(value.chars().filter(|c| !matches!(*c as u32, 0..=31 | 127..=159)));
 }
 
 /// OSC 8 超链接：url 与 text 中的 C0/C1 控制字符被删除
 pub fn render_osc8_link(url: &str, text: &str) -> String {
-    format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", strip_control_chars(url), strip_control_chars(text))
+    let mut out = String::with_capacity(2 * (OSC8_PREFIX.len() + ST.len()) + url.len() + text.len());
+    out.push_str(OSC8_PREFIX);
+    push_without_control_chars(&mut out, url);
+    out.push_str(ST);
+    push_without_control_chars(&mut out, text);
+    out.push_str(OSC8_PREFIX);
+    out.push_str(ST);
+    out
 }
 
-/// JS `encodeURIComponent`
-pub fn encode_uri_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+/// JS `encodeURIComponent`，结果追加到 `out`
+fn push_uri_component(out: &mut String, s: &str) {
     for c in s.chars() {
         if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')') {
             out.push(c);
         } else {
             let mut buf = [0u8; 4];
             for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
+                out.push('%');
+                out.push(HEX_DIGITS[usize::from(b >> 4)] as char);
+                out.push(HEX_DIGITS[usize::from(b & 0xF)] as char);
             }
         }
     }
-    out
 }
 
 /// 按 `/` 分段做 encodeURIComponent（git ref、文件路径用于 URL 路径）
 pub fn encode_path_segments(path: &str) -> String {
-    path.split('/').map(encode_uri_component).collect::<Vec<_>>().join("/")
+    let mut out = String::with_capacity(path.len());
+    for (i, segment) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        push_uri_component(&mut out, segment);
+    }
+    out
 }
 
 /// 在 IDE 中打开文件的 URL，mode 为 `vscode` 或 `cursor`
@@ -62,8 +80,11 @@ mod tests {
     #[test]
     fn links_and_encoding() {
         assert_eq!(render_osc8_link("http://x\x07", "a\x1b[35mb"), "\x1b]8;;http://x\x1b\\a[35mb\x1b]8;;\x1b\\");
-        assert_eq!(encode_uri_component("a b/中!"), "a%20b%2F%E4%B8%AD!");
+        let mut encoded = String::new();
+        push_uri_component(&mut encoded, "a b/中!\u{7f}~*'()");
+        assert_eq!(encoded, "a%20b%2F%E4%B8%AD!%7F~*'()");
         assert_eq!(encode_path_segments("feat/a b"), "feat/a%20b");
+        assert_eq!(encode_path_segments("/a#b//é/"), "/a%23b//%C3%A9/");
         assert_eq!(build_ide_file_url("/home/u/a b.rs", "vscode"), "vscode://file/home/u/a%20b.rs");
         assert_eq!(build_ide_file_url("C:\\x\\y", "cursor"), "cursor://file/C:/x/y");
         assert_eq!(build_ide_file_url("C:", "cursor"), "cursor://file/C:/");
