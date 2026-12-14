@@ -21,3 +21,5 @@
 10-gaps-10	stdin 含孤立代理项转义，serde_json 拒绝，整份输入无效
 10-gaps-11	stdin 含 1e400 与超过 128 层的嵌套，serde_json 拒绝，整份输入无效
 10-gaps-13	配置未知键含 1e400 与超过 128 层的嵌套，serde_json 拒绝，按无效配置处理
+# usage 组：不内置 CLDR，欧洲等地区的本地化时区缩写显示为 GMT 偏移格式
+06-usage-absolute-04	es-ES 下 Europe/Madrid 原版显示 CET，本程序显示 GMT+1（非默认 locale 的时区缩写）
