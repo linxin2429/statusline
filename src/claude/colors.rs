@@ -1,8 +1,9 @@
 // 颜色：颜色名（命名色、ansi256:N、hex:RRGGBB、gradient:…）到 SGR 序列、applyColors、powerline 主题表。
 
 use super::fmt;
-use super::gradient;
+use super::gradient::{self, Rgb};
 use super::settings::Dim;
+use std::fmt::Write as _;
 
 /// 颜色级别：colorLevel 0、1 → 16 色，2 → 256 色，3 → 真彩色
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,15 +23,37 @@ impl ColorLevel {
     }
 }
 
+/// 一个前景或背景色的 SGR 序列
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sgr {
+    /// 16 色：单个参数，前景/背景已含在代码中（30–37、90–97、40–47、100–107）
+    Basic(u8),
+    /// `38;5;n` / `48;5;n`
+    Ansi256 { background: bool, index: u8 },
+    /// `38;2;r;g;b` / `48;2;r;g;b`
+    Truecolor { background: bool, rgb: Rgb },
+}
+
+impl std::fmt::Display for Sgr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let layer = |background: bool| if background { 48 } else { 38 };
+        match *self {
+            Sgr::Basic(code) => write!(f, "\x1b[{code}m"),
+            Sgr::Ansi256 { background, index } => write!(f, "\x1b[{};5;{index}m", layer(background)),
+            Sgr::Truecolor { background, rgb: Rgb { r, g, b } } => write!(f, "\x1b[{};2;{r};{g};{b}m", layer(background)),
+        }
+    }
+}
+
 struct NamedColor {
     name: &'static str,
     ansi16: u8,
     ansi256: u8,
-    rgb: (u8, u8, u8),
+    rgb: Rgb,
 }
 
-const fn nc(name: &'static str, ansi16: u8, ansi256: u8, rgb: (u8, u8, u8)) -> NamedColor {
-    NamedColor { name, ansi16, ansi256, rgb }
+const fn nc(name: &'static str, ansi16: u8, ansi256: u8, (r, g, b): (u8, u8, u8)) -> NamedColor {
+    NamedColor { name, ansi16, ansi256, rgb: Rgb { r, g, b } }
 }
 
 // COLOR_MAP（`gray`/`grey` 不在表中，等于无色）
@@ -117,60 +140,50 @@ pub fn apply_parens_dim(text: &str, bold: bool) -> String {
 /// 一次渲染使用的颜色环境：chalk 的 level 等于 settings.colorLevel
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
-    pub chalk_level: u8,
+    /// chalk 的 level 不为 0：命名颜色与 chalk 样式生效
+    chalk_enabled: bool,
     pub level: ColorLevel,
 }
 
 impl Colors {
     pub fn new(color_level: u8) -> Self {
-        Colors { chalk_level: color_level, level: ColorLevel::from_setting(color_level) }
+        Colors { chalk_enabled: color_level != 0, level: ColorLevel::from_setting(color_level) }
     }
 
-    /// colors.ts `getColorAnsiCode(colorName, colorLevel, isBackground)`
-    pub fn ansi_code(&self, name: Option<&str>, is_background: bool) -> String {
-        let Some(name) = name.filter(|n| !n.is_empty()) else {
-            return String::new();
-        };
-        if gradient::is_gradient_spec(Some(name)) {
-            let Some(stops) = gradient::parse_gradient_spec(Some(name)) else {
-                return String::new();
-            };
-            let first = stops[0];
-            let kind = if is_background { 48 } else { 38 };
-            return match self.level {
-                ColorLevel::Ansi16 => String::new(),
-                ColorLevel::Ansi256 => format!("\x1b[{kind};5;{}m", gradient::rgb_to_ansi256(first)),
-                ColorLevel::Truecolor => format!("\x1b[{kind};2;{};{};{}m", first.r, first.g, first.b),
-            };
-        }
-        if let Some(rest) = name.strip_prefix("ansi256:") {
-            if let Some(code) = fmt::parse_int(rest).filter(|c| (0..=255).contains(c)) {
-                let kind = if is_background { 48 } else { 38 };
-                return format!("\x1b[{kind};5;{code}m");
-            }
-            return String::new();
-        }
-        if let Some(hex) = name.strip_prefix("hex:") {
-            return match gradient::hex_to_rgb(hex) {
-                Some(c) => {
-                    let kind = if is_background { 48 } else { 38 };
-                    format!("\x1b[{kind};2;{};{};{}m", c.r, c.g, c.b)
+    /// colors.ts `getColorAnsiCode(colorName, colorLevel, isBackground)` 的颜色解析；无色时为 None
+    pub fn resolve(&self, name: &str, background: bool) -> Option<Sgr> {
+        match name.split_once(':') {
+            Some(("gradient", _)) => {
+                // 取第一个色标，按颜色级别降级，16 色时无色
+                let first = gradient::first_stop(name)?;
+                match self.level {
+                    ColorLevel::Ansi16 => None,
+                    ColorLevel::Ansi256 => Some(Sgr::Ansi256 { background, index: gradient::rgb_to_ansi256(first) }),
+                    ColorLevel::Truecolor => Some(Sgr::Truecolor { background, rgb: first }),
                 }
-                None => String::new(),
-            };
+            }
+            Some(("ansi256", code)) => {
+                let index = fmt::parse_int(code).and_then(|c| u8::try_from(c).ok())?;
+                Some(Sgr::Ansi256 { background, index })
+            }
+            Some(("hex", hex)) => gradient::hex_to_rgb(hex).map(|rgb| Sgr::Truecolor { background, rgb }),
+            _ => {
+                let entry = COLOR_MAP.iter().find(|c| c.name == name).filter(|_| self.chalk_enabled)?;
+                // 命名颜色的前景/背景由名字决定，与 isBackground 无关
+                let background = name.starts_with("bg");
+                Some(match self.level {
+                    ColorLevel::Ansi16 => Sgr::Basic(entry.ansi16),
+                    ColorLevel::Ansi256 => Sgr::Ansi256 { background, index: entry.ansi256 },
+                    ColorLevel::Truecolor => Sgr::Truecolor { background, rgb: entry.rgb },
+                })
+            }
         }
-        let Some(entry) = COLOR_MAP.iter().find(|c| c.name == name) else {
-            return String::new();
-        };
-        if self.chalk_level == 0 {
-            return String::new();
-        }
-        // 命名颜色的前景/背景由名字决定，与 isBackground 无关
-        let kind = if name.starts_with("bg") { 48 } else { 38 };
-        match self.level {
-            ColorLevel::Ansi16 => format!("\x1b[{}m", entry.ansi16),
-            ColorLevel::Ansi256 => format!("\x1b[{kind};5;{}m", entry.ansi256),
-            ColorLevel::Truecolor => format!("\x1b[{kind};2;{};{};{}m", entry.rgb.0, entry.rgb.1, entry.rgb.2),
+    }
+
+    /// 把颜色的 SGR 序列追加到 `out`；无色时不追加
+    pub fn push_code(&self, out: &mut String, name: Option<&str>, is_background: bool) {
+        if let Some(sgr) = name.and_then(|n| self.resolve(n, is_background)) {
+            write!(out, "{sgr}").expect("写入 String 不会失败");
         }
     }
 
@@ -194,22 +207,21 @@ impl Colors {
         if bold || dim_all {
             suffix.insert_str(0, "\x1b[22m");
         }
-        if let Some(bg) = bg {
-            let code = self.ansi_code(Some(bg), true);
-            if !code.is_empty() {
-                prefix.push_str(&code);
-                suffix.insert_str(0, "\x1b[49m");
-            }
+        if let Some(sgr) = bg.and_then(|bg| self.resolve(bg, true)) {
+            write!(prefix, "{sgr}").expect("写入 String 不会失败");
+            suffix.insert_str(0, "\x1b[49m");
         }
         if let Some(fg) = fg {
             if let Some(stops) = gradient::parse_gradient_spec(Some(fg))
                 && self.level != ColorLevel::Ansi16
             {
-                return prefix + &gradient::apply_gradient_to_text(&styled, &stops, self.level) + "\x1b[39m" + &suffix;
+                gradient::apply_gradient_to_text(&mut prefix, &styled, &stops, self.level);
+                prefix.push_str("\x1b[39m");
+                prefix.push_str(&suffix);
+                return prefix;
             }
-            let code = self.ansi_code(Some(fg), false);
-            if !code.is_empty() {
-                prefix.push_str(&code);
+            if let Some(sgr) = self.resolve(fg, false) {
+                write!(prefix, "{sgr}").expect("写入 String 不会失败");
                 suffix.insert_str(0, "\x1b[39m");
             }
         }
@@ -227,7 +239,7 @@ impl Colors {
     }
 
     fn chalk_style(&self, text: &str, open: &str, close: &str) -> String {
-        if self.chalk_level == 0 || text.is_empty() {
+        if !self.chalk_enabled || text.is_empty() {
             return text.to_string();
         }
         let mut s = text.to_string();
@@ -459,21 +471,135 @@ pub fn powerline_theme(name: &str, level: ColorLevel) -> Option<&'static ThemeCo
 mod tests {
     use super::*;
 
+    fn code(colors: Colors, name: &str, is_background: bool) -> String {
+        let mut out = String::new();
+        colors.push_code(&mut out, Some(name), is_background);
+        out
+    }
+
     #[test]
     fn codes() {
         let c2 = Colors::new(2);
-        assert_eq!(c2.ansi_code(Some("red"), false), "\x1b[38;5;160m");
-        assert_eq!(c2.ansi_code(Some("bgRed"), false), "\x1b[48;5;160m");
-        assert_eq!(c2.ansi_code(Some("red"), true), "\x1b[38;5;160m");
-        assert_eq!(c2.ansi_code(Some("gray"), false), "");
-        assert_eq!(c2.ansi_code(Some("ansi256:-0"), false), "\x1b[38;5;0m");
-        assert_eq!(c2.ansi_code(Some("ansi256:12abc"), true), "\x1b[48;5;12m");
-        assert_eq!(c2.ansi_code(Some("hex:FF0080"), false), "\x1b[38;2;255;0;128m");
+        assert_eq!(code(c2, "red", false), "\x1b[38;5;160m");
+        assert_eq!(code(c2, "bgRed", false), "\x1b[48;5;160m");
+        assert_eq!(code(c2, "red", true), "\x1b[38;5;160m");
+        assert_eq!(code(c2, "gray", false), "");
+        assert_eq!(code(c2, "ansi256:-0", false), "\x1b[38;5;0m");
+        assert_eq!(code(c2, "ansi256:12abc", true), "\x1b[48;5;12m");
+        assert_eq!(code(c2, "hex:FF0080", false), "\x1b[38;2;255;0;128m");
         let c0 = Colors::new(0);
-        assert_eq!(c0.ansi_code(Some("red"), false), "");
-        assert_eq!(c0.ansi_code(Some("ansi256:5"), false), "\x1b[38;5;5m");
-        assert_eq!(Colors::new(1).ansi_code(Some("bgBrightRed"), true), "\x1b[101m");
-        assert_eq!(Colors::new(3).ansi_code(Some("cyan"), false), "\x1b[38;2;6;152;154m");
+        assert_eq!(code(c0, "red", false), "");
+        assert_eq!(code(c0, "ansi256:5", false), "\x1b[38;5;5m");
+        assert_eq!(code(Colors::new(1), "bgBrightRed", true), "\x1b[101m");
+        assert_eq!(code(Colors::new(3), "cyan", false), "\x1b[38;2;6;152;154m");
+        let mut out = String::from("x");
+        c2.push_code(&mut out, None, false);
+        assert_eq!(out, "x");
+    }
+
+    /// 改写前的 `ansi_code`，作为 `Sgr` 序列化的对照
+    fn reference_ansi_code(color_level: u8, name: Option<&str>, is_background: bool) -> String {
+        let level = ColorLevel::from_setting(color_level);
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            return String::new();
+        };
+        if gradient::is_gradient_spec(Some(name)) {
+            let Some(stops) = gradient::parse_gradient_spec(Some(name)) else {
+                return String::new();
+            };
+            let first = stops[0];
+            let kind = if is_background { 48 } else { 38 };
+            return match level {
+                ColorLevel::Ansi16 => String::new(),
+                ColorLevel::Ansi256 => format!("\x1b[{kind};5;{}m", gradient::rgb_to_ansi256(first)),
+                ColorLevel::Truecolor => format!("\x1b[{kind};2;{};{};{}m", first.r, first.g, first.b),
+            };
+        }
+        if let Some(rest) = name.strip_prefix("ansi256:") {
+            if let Some(code) = fmt::parse_int(rest).filter(|c| (0..=255).contains(c)) {
+                let kind = if is_background { 48 } else { 38 };
+                return format!("\x1b[{kind};5;{code}m");
+            }
+            return String::new();
+        }
+        if let Some(hex) = name.strip_prefix("hex:") {
+            return match gradient::hex_to_rgb(hex) {
+                Some(c) => {
+                    let kind = if is_background { 48 } else { 38 };
+                    format!("\x1b[{kind};2;{};{};{}m", c.r, c.g, c.b)
+                }
+                None => String::new(),
+            };
+        }
+        let Some(entry) = COLOR_MAP.iter().find(|c| c.name == name) else {
+            return String::new();
+        };
+        if color_level == 0 {
+            return String::new();
+        }
+        let kind = if name.starts_with("bg") { 48 } else { 38 };
+        match level {
+            ColorLevel::Ansi16 => format!("\x1b[{}m", entry.ansi16),
+            ColorLevel::Ansi256 => format!("\x1b[{kind};5;{}m", entry.ansi256),
+            ColorLevel::Truecolor => format!("\x1b[{kind};2;{};{};{}m", entry.rgb.r, entry.rgb.g, entry.rgb.b),
+        }
+    }
+
+    #[test]
+    fn sgr_matches_reference() {
+        let mut names: Vec<String> = COLOR_MAP.iter().map(|c| c.name.to_string()).collect();
+        names.extend((-2..=257).map(|n| format!("ansi256:{n}")));
+        names.extend(THEMES.iter().flat_map(|t| &t.levels).flat_map(|l| l.fg.iter().chain(&l.bg)).map(|s| s.to_string()));
+        names.extend(
+            [
+                "",
+                "gray",
+                "Red",
+                "bg",
+                "ansi256:",
+                "ansi256: 12",
+                "ansi256:12abc",
+                "ansi256:x",
+                "hex:",
+                "hex:FF0080",
+                "hex:ff0080",
+                "hex:FF008",
+                "hex:FF0080A",
+                "hex:GG0080",
+                "#FF0080",
+                "gradient:",
+                "gradient:ff0000",
+                "gradient:ff0000,zz",
+                "gradient:808080,0000ff",
+                "gradient: RETRO ",
+                "gradient:rainbow",
+                "gradient:#123456-hex:abcdef",
+                "gradient:zz,ff0000,00ff00",
+            ]
+            .map(str::to_string),
+        );
+        for color_level in 0..=3 {
+            let colors = Colors::new(color_level);
+            for name in &names {
+                for is_background in [false, true] {
+                    assert_eq!(
+                        code(colors, name, is_background),
+                        reference_ansi_code(color_level, Some(name), is_background),
+                        "{name:?} level {color_level} bg {is_background}"
+                    );
+                }
+            }
+        }
+        // 取样的 hex 色与灰阶首色标的渐变（覆盖 rgbToAnsi256 的灰阶分支）
+        for v in (0..=255u8).step_by(5) {
+            let name = format!("hex:{v:02X}{:02X}{v:02x}", 255 - v);
+            let gradient = format!("gradient:{v:02x}{v:02x}{v:02x},000000");
+            for color_level in 0..=3 {
+                for n in [&name, &gradient] {
+                    assert_eq!(code(Colors::new(color_level), n, true), reference_ansi_code(color_level, Some(n), true), "{n}");
+                }
+            }
+        }
     }
 
     #[test]

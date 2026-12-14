@@ -7,7 +7,12 @@ const ESC: char = '\u{1B}';
 const BEL: char = '\u{7}';
 const C1_CSI: char = '\u{9B}';
 const C1_OSC: char = '\u{9D}';
-const ST: char = '\u{9C}';
+const C1_ST: char = '\u{9C}';
+
+/// OSC 8 超链接的开头，后接 URL（关闭时为空）和结束符
+pub const OSC8_PREFIX: &str = "\x1b]8;;";
+/// 7 位的 String Terminator（ESC \）
+pub const ST: &str = "\x1b\\";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Osc8Action {
@@ -50,7 +55,7 @@ fn parse_osc(s: &str, body_start: usize) -> Escape {
         let at = body_start + i;
         let (end, terminator) = match c {
             BEL => (at + 1, OscTerminator::Bel),
-            ST => (at + ST.len_utf8(), OscTerminator::St),
+            C1_ST => (at + C1_ST.len_utf8(), OscTerminator::St),
             ESC if matches!(iter.peek(), Some((_, '\\'))) => (at + 2, OscTerminator::St),
             _ => continue,
         };
@@ -61,7 +66,7 @@ fn parse_osc(s: &str, body_start: usize) -> Escape {
 }
 
 /// ansi.ts `parseEscapeSequence(input, index)`；`i` 必须是字符边界
-pub fn parse_escape(s: &str, i: usize) -> Option<Escape> {
+fn parse_escape(s: &str, i: usize) -> Option<Escape> {
     let mut chars = s[i..].chars();
     match chars.next()? {
         ESC => match chars.next() {
@@ -85,6 +90,41 @@ fn next_escape_start(s: &str, from: usize) -> usize {
     s[from..].find([ESC, C1_CSI, C1_OSC]).map_or(s.len(), |p| from + p)
 }
 
+/// 文本切分出的一段：转义序列，或两个转义序列之间的最长非空文本
+pub enum Run<'a> {
+    Escape(&'a str, Escape),
+    Text(&'a str),
+}
+
+/// 依次切出转义序列与文本段
+pub struct Runs<'a> {
+    s: &'a str,
+    i: usize,
+}
+
+pub fn runs(s: &str) -> Runs<'_> {
+    Runs { s, i: 0 }
+}
+
+impl<'a> Iterator for Runs<'a> {
+    type Item = Run<'a>;
+
+    fn next(&mut self) -> Option<Run<'a>> {
+        let start = self.i;
+        if start >= self.s.len() {
+            return None;
+        }
+        let text_end = next_escape_start(self.s, start);
+        if text_end > start {
+            self.i = text_end;
+            return Some(Run::Text(&self.s[start..text_end]));
+        }
+        let esc = parse_escape(self.s, start).expect("转义序列起点");
+        self.i = esc.end;
+        Some(Run::Escape(&self.s[start..esc.end], esc))
+    }
+}
+
 /// 文本切分出的一段：转义序列或显示簇
 pub enum Piece<'a> {
     Escape(&'a str, Escape),
@@ -93,31 +133,28 @@ pub enum Piece<'a> {
 
 /// 依次切出转义序列与显示簇；显示簇不跨越下一个转义序列
 pub struct Pieces<'a> {
-    s: &'a str,
-    i: usize,
-    next_escape: usize,
+    runs: Runs<'a>,
+    /// 当前文本段中尚未切出的部分
+    text: &'a str,
 }
 
 pub fn pieces(s: &str) -> Pieces<'_> {
-    Pieces { s, i: 0, next_escape: next_escape_start(s, 0) }
+    Pieces { runs: runs(s), text: "" }
 }
 
 impl<'a> Iterator for Pieces<'a> {
     type Item = Piece<'a>;
 
     fn next(&mut self) -> Option<Piece<'a>> {
-        let start = self.i;
-        if start >= self.s.len() {
-            return None;
+        if self.text.is_empty() {
+            match self.runs.next()? {
+                Run::Escape(seq, esc) => return Some(Piece::Escape(seq, esc)),
+                Run::Text(text) => self.text = text,
+            }
         }
-        if start == self.next_escape {
-            let esc = parse_escape(self.s, start).expect("转义序列起点");
-            self.i = esc.end;
-            self.next_escape = next_escape_start(self.s, esc.end);
-            return Some(Piece::Escape(&self.s[start..esc.end], esc));
-        }
-        self.i = start + width::cluster_end(&self.s[start..self.next_escape], 0);
-        Some(Piece::Cluster(&self.s[start..self.i]))
+        let (cluster, rest) = self.text.split_at(width::cluster_end(self.text, 0));
+        self.text = rest;
+        Some(Piece::Cluster(cluster))
     }
 }
 
@@ -127,15 +164,10 @@ pub fn visible_text(s: &str) -> Cow<'_, str> {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        if let Some(esc) = parse_escape(s, i) {
-            i = esc.end;
-            continue;
+    for run in runs(s) {
+        if let Run::Text(text) = run {
+            out.push_str(text);
         }
-        let c = s[i..].chars().next().expect("字符边界");
-        out.push(c);
-        i += c.len_utf8();
     }
     Cow::Owned(out)
 }
@@ -164,22 +196,23 @@ pub fn strip_sgr(s: &str) -> String {
     out
 }
 
-/// ansi.ts `truncateStyledText(text, maxWidth, { ellipsis })`。`max_width` 是 JS number（可以是小数）
-pub fn truncate_styled(text: &str, max_width: f64, ellipsis: bool) -> String {
+/// ansi.ts `truncateStyledText(text, maxWidth, { ellipsis })`。`max_width` 是 JS number（可以是小数）；
+/// 不超宽或 `max_width` 为 NaN 时借用原文
+pub fn truncate_styled(text: &str, max_width: f64, ellipsis: bool) -> Cow<'_, str> {
     if max_width.is_nan() {
         // 原版中与 NaN 的比较全为假，最终原样返回
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
     if max_width <= 0.0 {
-        return String::new();
+        return Cow::Borrowed("");
     }
     if visible_width(text) as f64 <= max_width {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
     let ellipsis_str = if ellipsis { "..." } else { "" };
     let ellipsis_width = ellipsis_str.len() as f64;
     if ellipsis && max_width <= ellipsis_width {
-        return ".".repeat(max_width as usize);
+        return Cow::Owned(".".repeat(max_width as usize));
     }
     let target = (max_width - ellipsis_width).max(0.0);
     let mut out = String::new();
@@ -208,21 +241,24 @@ pub fn truncate_styled(text: &str, max_width: f64, ellipsis: bool) -> String {
         }
     }
     if !truncated {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
-    match open_osc8 {
-        Some(OscTerminator::Bel) => out.push_str("\x1b]8;;\x07"),
-        Some(OscTerminator::St) => out.push_str("\x1b]8;;\x1b\\"),
-        None => {}
+    // 截断处仍在超链接内时补上关闭序列，结束符与打开时相同
+    if let Some(terminator) = open_osc8 {
+        out.push_str(OSC8_PREFIX);
+        match terminator {
+            OscTerminator::Bel => out.push(BEL),
+            OscTerminator::St => out.push_str(ST),
+        }
     }
     out.push_str(ellipsis_str);
-    out
+    Cow::Owned(out)
 }
 
 /// max-width.tsx `applyMaxWidth(text, maxWidth)`：`maxWidth` 为真值且 > 0 时带省略号截断
 pub fn apply_max_width(text: &str, max_width: Option<f64>) -> String {
     match max_width {
-        Some(w) if w > 0.0 => truncate_styled(text, w, true),
+        Some(w) if w > 0.0 => truncate_styled(text, w, true).into_owned(),
         _ => text.to_string(),
     }
 }
@@ -240,6 +276,67 @@ mod tests {
         assert_eq!(visible_text("a\u{9b}31mb"), "ab");
         assert_eq!(visible_text("a\x1b[12"), "a");
         assert_eq!(strip_sgr("\x1b[1;31mx\x1b[0m\x1b[?25h"), "x\x1b[?25h");
+    }
+
+    /// 文本段原样给出，转义序列标为 `E(..)`
+    fn run_parts(s: &str) -> Vec<String> {
+        runs(s)
+            .map(|r| match r {
+                Run::Escape(seq, _) => format!("E({seq})"),
+                Run::Text(text) => text.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn run_boundaries() {
+        // CSI、BEL 与 ST（7 位和 C1）结尾的 OSC、C1 CSI、C1 OSC，多字节文本不被拆开
+        assert_eq!(
+            run_parts("中\x1b[1;31m文\x1b]8;;u\x07é\x1b]0;t\x1b\\👍🏽\u{9b}0m字\u{9d}8;;v\u{9c}z"),
+            vec![
+                "中",
+                "E(\x1b[1;31m)",
+                "文",
+                "E(\x1b]8;;u\x07)",
+                "é",
+                "E(\x1b]0;t\x1b\\)",
+                "👍🏽",
+                "E(\u{9b}0m)",
+                "字",
+                "E(\u{9d}8;;v\u{9c})",
+                "z"
+            ]
+        );
+        // 相邻的转义序列各自成段，两字符转义吃掉下一个字符
+        assert_eq!(run_parts("\x1b[0m\x1b[1mx\x1bya"), vec!["E(\x1b[0m)", "E(\x1b[1m)", "x", "E(\x1by)", "a"]);
+        // 未结束的 CSI、OSC 与末尾的单个 ESC 延伸到文本末尾
+        assert_eq!(run_parts("ab\x1b[12"), vec!["ab", "E(\x1b[12)"]);
+        assert_eq!(run_parts("ab\x1b]8;;u 中"), vec!["ab", "E(\x1b]8;;u 中)"]);
+        assert_eq!(run_parts("ab\x1b"), vec!["ab", "E(\x1b)"]);
+        assert_eq!(run_parts("中文"), vec!["中文"]);
+        assert!(run_parts("").is_empty());
+
+        let osc8: Vec<_> = runs("\x1b]8;;u\x07a\x1b]8;;\x1b\\\u{9d}8;id=1;v\u{9c}")
+            .filter_map(|r| match r {
+                Run::Escape(_, esc) => Some(esc.osc8),
+                Run::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            osc8,
+            vec![
+                Some((Osc8Action::Open, OscTerminator::Bel)),
+                Some((Osc8Action::Close, OscTerminator::St)),
+                Some((Osc8Action::Open, OscTerminator::St))
+            ]
+        );
+    }
+
+    #[test]
+    fn truncation_borrows_when_fits() {
+        assert!(matches!(truncate_styled("\x1b[31mabc\x1b[39m", 3.0, true), Cow::Borrowed("\x1b[31mabc\x1b[39m")));
+        assert!(matches!(truncate_styled("abc", f64::NAN, true), Cow::Borrowed("abc")));
+        assert!(matches!(truncate_styled("abcdef", 5.0, true), Cow::Owned(_)));
     }
 
     #[test]
