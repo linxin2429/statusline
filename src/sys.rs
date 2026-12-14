@@ -174,7 +174,7 @@ pub fn run(cmd: &mut Command, opts: &Options, on_stdout: &mut dyn FnMut(&[u8])) 
     let slot = GroupSlot::reserve()?;
     let deadline = opts.timeout.map(|t| Instant::now() + t);
     let mut child = cmd.spawn()?;
-    slot.0.store(child.id() as i32, Ordering::Release);
+    slot.register(child.id());
     let result = pump(&mut child, opts, deadline, on_stdout);
     if result.is_err() {
         signal_group(child.id(), libc::SIGKILL);
@@ -188,23 +188,37 @@ pub fn run(cmd: &mut Command, opts: &Options, on_stdout: &mut dyn FnMut(&[u8])) 
 
 /// 运行中子进程的进程组号（0 为空闲，-1 为已占用、尚未启动）
 static GROUPS: [AtomicI32; 32] = [const { AtomicI32::new(0) }; 32];
+static TERMINATION: AtomicI32 = AtomicI32::new(0);
 
 /// `GROUPS` 中的一个登记位置，离开作用域时释放
 struct GroupSlot(&'static AtomicI32);
 
 impl GroupSlot {
     fn reserve() -> io::Result<GroupSlot> {
-        GROUPS
+        let slot = GROUPS
             .iter()
-            .find(|g| g.compare_exchange(0, -1, Ordering::AcqRel, Ordering::Relaxed).is_ok())
+            .find(|g| g.compare_exchange(0, -1, Ordering::SeqCst, Ordering::Relaxed).is_ok())
             .map(GroupSlot)
-            .ok_or_else(|| io::Error::other(format!("同时运行的子进程超过 {} 个", GROUPS.len())))
+            .ok_or_else(|| io::Error::other(format!("同时运行的子进程超过 {} 个", GROUPS.len())))?;
+        // 信号可能由另一线程处理。槽与信号使用同一全序，保证处理函数看到占位或这里看到终止请求。
+        if TERMINATION.load(Ordering::SeqCst) != 0 {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "正在终止，不能启动子进程"));
+        }
+        Ok(slot)
+    }
+
+    fn register(&self, pid: u32) {
+        self.0.store(pid as i32, Ordering::SeqCst);
+        resume_termination();
     }
 }
 
 impl Drop for GroupSlot {
     fn drop(&mut self) {
-        self.0.store(0, Ordering::Release);
+        if self.0.swap(0, Ordering::SeqCst) == -1 {
+            // spawn 失败也要完成被推迟的终止。
+            resume_termination();
+        }
     }
 }
 
@@ -216,6 +230,19 @@ fn signal_group(pgid: u32, sig: libc::c_int) {
 }
 
 extern "C" fn forward_signal(sig: libc::c_int) {
+    TERMINATION.store(sig, Ordering::SeqCst);
+    resume_termination();
+}
+
+fn resume_termination() {
+    let sig = TERMINATION.load(Ordering::SeqCst);
+    if sig == 0 {
+        return;
+    }
+    // 不在信号处理函数里等待，信号可能恰好打断了登记线程。
+    if GROUPS.iter().any(|g| g.load(Ordering::SeqCst) == -1) {
+        return;
+    }
     for g in &GROUPS {
         let pgid = g.load(Ordering::Acquire);
         if pgid > 0 {
@@ -557,6 +584,32 @@ mod tests {
         let status = test.wait().unwrap();
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGTERM));
         wait_stopped(&sleep_pid);
+    }
+
+    #[test]
+    fn termination_during_registration() {
+        const ENV: &str = "STATUSLINE_TEST_REGISTER_PID";
+        if let Some(pid_file) = std::env::var_os(ENV) {
+            forward_termination();
+            let slot = GroupSlot::reserve().unwrap();
+            let mut child = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+            std::fs::write(pid_file, format!("{}\n", child.id())).unwrap();
+            // SAFETY: 在独立测试进程中精确模拟另一个线程在登记前收到终止信号。
+            std::thread::spawn(|| unsafe { libc::raise(libc::SIGTERM) }).join().unwrap();
+            slot.register(child.id());
+            child.wait().unwrap();
+            panic!("登记后应立即终止");
+        }
+        let dir = TempDir::new("sys-register");
+        let pid_file = dir.join("pid");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sys::tests::termination_during_registration", "--test-threads=1"])
+            .env(ENV, &pid_file)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGTERM));
+        wait_stopped(&read_line_when_ready(&pid_file));
     }
 
     #[test]

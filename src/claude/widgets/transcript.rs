@@ -86,7 +86,7 @@ pub fn compaction_stats<'c>(ctx: &'c RenderContext) -> Result<&'c CompactionStat
 
 /// 当前 5 小时块（扫描 Claude 项目目录下的 transcript，结果缓存）；没有活动块时为 None
 pub fn block_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c BlockMetrics>, RenderError> {
-    lazy(&ctx.shared.block, || Ok(blocks::cached_block_metrics(ctx.now_ms, &paths::cache_dir()))).map(Option::as_ref)
+    lazy(&ctx.shared.block, || blocks::cached_block_metrics(ctx.now_ms, &paths::cache_dir()).map_err(RenderError::from)).map(Option::as_ref)
 }
 
 // ---------- 速度 ----------

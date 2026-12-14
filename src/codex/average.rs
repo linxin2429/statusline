@@ -2,9 +2,10 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
+use crate::progress::Progress;
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
@@ -58,7 +59,9 @@ fn lookup<T: FromSql>(home: &Path, database: &str, query: &str, thread: &str) ->
 
 pub(super) struct TurnRate {
     thread: String,
-    path: Option<PathBuf>,
+    path: Option<String>,
+    lookup_at: f64,
+    progress: Option<Progress>,
     pub(super) offset: u64,
     pub(super) turn: Option<String>,
     // 按 item id 保持插入顺序。None 表示计时缺失。
@@ -76,6 +79,8 @@ impl TurnRate {
         TurnRate {
             thread,
             path: None,
+            lookup_at: 0.0,
+            progress: None,
             offset: 0,
             turn: None,
             messages: Vec::new(),
@@ -138,34 +143,58 @@ impl TurnRate {
         if self.state.as_deref() != Some(state) {
             self.state = Some(state.to_owned());
             self.paused_until = 0.0;
+            self.lookup_at = 0.0;
             self.failure = None;
         }
         if state == "ready" && now >= self.paused_until {
             self.failure = self.refresh(home, now).err();
             if self.failure.is_some() {
                 self.paused_until = now + ERROR_PAUSE;
+                self.lookup_at = 0.0;
             }
         }
         self.failure.as_ref().map_or(Ok(()), Err)
     }
 
+    fn reset_scan(&mut self) {
+        self.progress = None;
+        self.offset = 0;
+        self.turn = None;
+        self.messages.clear();
+    }
+
     fn refresh(&mut self, home: &Path, now: f64) -> Result<(), Error> {
-        let path = match &self.path {
-            Some(path) => path.clone(),
-            None => match self.lookup::<String>(home, "state_5.sqlite", "SELECT rollout_path FROM threads WHERE id=?")? {
-                None => {
-                    self.paused_until = now + LOOKUP_PAUSE;
-                    return Ok(());
+        // 旧文件仍存在时也定期复查。旧文件消失时立即向 SQLite 核实一次。
+        let mut lookup = self.path.is_none() || now >= self.lookup_at;
+        let (path, mut file) = loop {
+            if lookup {
+                let path = self.lookup::<String>(home, "state_5.sqlite", "SELECT rollout_path FROM threads WHERE id=?")?;
+                if self.path != path {
+                    self.reset_scan();
+                    self.path = path;
                 }
-                Some(path) => self.path.insert(PathBuf::from(path)).clone(),
-            },
+                self.lookup_at = now + LOOKUP_PAUSE;
+            }
+            let Some(path) = &self.path else {
+                self.paused_until = self.lookup_at;
+                return Ok(());
+            };
+            match File::open(path) {
+                Ok(file) => break (path.clone(), file),
+                Err(e) if !lookup && e.kind() == io::ErrorKind::NotFound => lookup = true,
+                Err(e) => return Err(e.into()),
+            }
         };
-        let size = std::fs::metadata(&path)?.len();
+        let meta = file.metadata()?;
+        let size = meta.len();
+        if !self.progress.as_ref().is_some_and(|p| p.offset == self.offset && p.matches(&path, &file, &meta)) {
+            self.reset_scan();
+        }
         if self.offset == size {
             return Ok(());
         }
         // 恢复长会话时直接定位到最后一轮。后续只读取新写入的完整记录。
-        if self.offset == 0 || self.offset > size {
+        if self.offset == 0 {
             let query = "SELECT rollout_byte_offset FROM thread_turns WHERE thread_id=? \
                          ORDER BY rollout_ordinal DESC LIMIT 1";
             let Some(Some(offset)) = self.lookup::<Option<i64>>(home, "thread_history_1.sqlite", query)? else {
@@ -173,12 +202,14 @@ impl TurnRate {
                 return Ok(());
             };
             self.offset = u64::try_from(offset).map_err(|_| Error::Format(format!("rollout 偏移为负数 {offset}")))?;
-            self.messages.clear();
-            self.turn = None;
+            if self.offset > size {
+                return Err(Error::Format(format!("rollout 偏移 {offset} 超过文件长度 {size}")));
+            }
         }
-        let mut file = File::open(&path)?;
         file.seek(SeekFrom::Start(self.offset))?;
-        self.read(file.take(size.saturating_sub(self.offset)), size)
+        self.read((&file).take(size - self.offset), size)?;
+        self.progress = Some(Progress::new(path, &file, &meta, self.offset)?);
+        Ok(())
     }
 
     // 逐条反序列化到 stat 得到的大小为止，不整行读入。末尾不完整的记录留到下次读取。
@@ -373,6 +404,7 @@ impl<'de> Visitor<'de> for EventVisitor {
 pub(super) mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::testing::TempDir;
@@ -551,6 +583,30 @@ pub(super) mod tests {
         assert_eq!(rate.lookups, lookups);
         assert_eq!(rate.label("ready"), "20.0 tok/s avg");
         assert_eq!(rate.offset, fs::metadata(&rollout.path).unwrap().len());
+    }
+
+    #[test]
+    fn rollout_rewrite_and_path_changes() {
+        let mut rollout = Rollout::new();
+        let mut rate = TurnRate::new("a".into());
+        let data = |n| [record(&task_started("one")), record(&message("m", Some(n), Some(0), Some(1500)))].concat();
+        rollout.write(&data(30));
+        rollout.register(&[("one", Some(0))]);
+        update(&mut rate, &rollout, "ready");
+        rollout.write(&data(60));
+        update(&mut rate, &rollout, "ready");
+        assert_eq!(rate.label("ready"), "40.0 tok/s avg");
+        fs::remove_file(&rollout.path).unwrap();
+        rollout.path = rollout.home.join("moved.jsonl");
+        rollout.write(&data(75));
+        rollout.register(&[("one", Some(0))]);
+        update(&mut rate, &rollout, "ready");
+        assert_eq!(rate.label("ready"), "50.0 tok/s avg");
+        rollout.path = rollout.home.join("new.jsonl");
+        rollout.write(&data(90));
+        rollout.register(&[("one", Some(0))]);
+        assert!(rate.update(&rollout.home, "ready", LOOKUP_PAUSE).is_ok());
+        assert_eq!(rate.label("ready"), "60.0 tok/s avg");
     }
 
     #[test]

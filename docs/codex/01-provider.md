@@ -22,7 +22,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
 - `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
 - `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
-- git 与 gh 的命令、按分钟和 5 分钟缓存（含失败结果）、去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存（Python 版抛出 KeyError，返回 -32602 且不缓存）。
+- Git 仓库信息按分钟缓存，PR 按 5 分钟缓存，均包含失败结果。后台调用 gh 时显式传入发起查询时读取的分支名，与缓存键一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存。
 - `statusline_items` 不含 `project-name`、`git-branch`、`pull-request-number` 时不运行 git；不含后两项时不读取 HEAD。
 - 渲染不等待 gh（与 Python 版不同）：每个工作目录与分支在每个 5 分钟周期发起一次后台查询（线程栈 256 KiB），渲染显示最近一次完成的结果，首次查询完成前不显示 PR。查询失败时显示 `PR 不可用`，保留到下个周期；查询成功后清除 `PR 查询失败` 的去重状态，之后再失败会重新记录。git `rev-parse`（1 秒超时，每分钟最多一次）、HEAD 读取、SQLite 查询与 rollout 增量读取都是本地操作，仍在请求中同步执行。
 
@@ -30,7 +30,8 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 
 - SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。查询语句与 Python 版相同。
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
-- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset；其他解析错误作为错误返回。Python 版跳过不含 `"event_msg"` 等标记的行，Rust 版逐条解析，所以非 JSON 行也是格式错误，显示 `计时不可用`。读到末尾只剩空白时 offset 直接移到 `size`，没有新内容时不再打开文件。
+- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset，其他解析错误显示 `计时不可用`。读到末尾只剩空白时 offset 直接移到 `size`。
+- ready 状态下每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。每次增量读取前校验文件身份、大小、变更时间和已读前缀首尾指纹。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
 - 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误（显示 `计时不可用`），不重复解析同一条坏记录；状态变化时清除错误并立即重试。
 - 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理，显示 `计时不可用`。Python 版对其中个别情况抛出 TypeError 或 AttributeError，返回 -32602。
 - `consume` 的判断顺序与 Python 版逐行相同，包括 `content_token_count` 为 0、缺失、计时缺失、时长不足 1000 ms 的分支，消息按 item id 保持插入顺序。
@@ -81,7 +82,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 缩写不区分大小写，按 Unicode 简单大小写折叠，`'ſ`（U+017F）也匹配 `'s`。撇号只认 ASCII `'`。
 - `\s` 是 Unicode White_Space，即 `char::is_whitespace`。通用类别用 `unicode-general-category` crate，Unicode 版本须与 tiktoken 构建时的 regex-syntax 一致，用逐码点对照测试确认。
 
-BPE：整段是 token 时直接计 1；否则用 tiktoken `_byte_pair_merge` 的算法（相邻对 rank，反复合并最小且最左的一对），结果段数即 token 数。
+BPE 整段命中词表时直接计 1。其他片段按 tiktoken 的规则反复合并 rank 最小且最左的一对。超过 128 字节的片段使用双向链表和最小堆，每次只更新相邻候选，时间复杂度为 O(n log n)。
 
 对照测试：`scripts/tokenizer_fixture.py` 用 tiktoken 生成用例（定向用例、固定种子随机串、所有码点分块的 token 序列哈希），Rust 单元测试读取并逐项比较 token id。
 

@@ -62,9 +62,9 @@ pub(super) fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
 }
 
 // Ok(None) 表示没有打开的 PR，Err 为写入日志的失败原因。
-pub(super) fn pull_request(gh: &Path, cwd: &Path) -> Result<Option<Value>, String> {
+pub(super) fn pull_request(gh: &Path, cwd: &Path, branch: &str) -> Result<Option<Value>, String> {
     let output = run(
-        Command::new(gh).args(["pr", "view", "--json", "number,url,state"]).current_dir(cwd).env("GH_PROMPT_DISABLED", "1"),
+        Command::new(gh).args(["pr", "view", "--json", "number,url,state", "--", branch]).current_dir(cwd).env("GH_PROMPT_DISABLED", "1"),
         Duration::from_secs(2),
     )
     .map_err(|error| error.to_string())?;
@@ -134,14 +134,14 @@ mod tests {
             ("echo 'HTTP 502' >&2; exit 1", Err("HTTP 502".to_owned())),
         ];
         for (index, (body, expected)) in cases.into_iter().enumerate() {
-            let gh = script(&temp, &format!("gh{index}"), body);
-            assert_eq!(pull_request(&gh, &temp), expected, "{body}");
+            let gh = script(&temp, &format!("gh{index}"), &format!("[ \"$6\" = feature/old ] || exit 2\n{body}"));
+            assert_eq!(pull_request(&gh, &temp, "feature/old"), expected, "{body}");
         }
         let gh = script(&temp, "json", "echo 'not json'");
-        assert!(pull_request(&gh, &temp).unwrap_err().starts_with("输出无法解析"));
+        assert!(pull_request(&gh, &temp, "main").unwrap_err().starts_with("输出无法解析"));
         let gh = script(&temp, "slow", "exec sleep 5");
         let started = Instant::now();
-        assert!(pull_request(&gh, &temp).unwrap_err().contains("超过 2 秒"));
+        assert!(pull_request(&gh, &temp, "main").unwrap_err().contains("超过 2 秒"));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
@@ -151,11 +151,11 @@ mod tests {
         let temp = TempDir::new("gh-pipes");
         // stderr 超过管道缓冲区时照常成功
         let noisy = script(&temp, "noisy", "head -c 100000 /dev/zero >&2; echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
-        assert!(pull_request(&noisy, &temp).unwrap().is_some());
+        assert!(pull_request(&noisy, &temp, "main").unwrap().is_some());
         // 后台进程仍持有 stdout 时按超时返回，不等它结束
         let held = script(&temp, "held", "(sleep 6) & echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
         let started = Instant::now();
-        assert!(pull_request(&held, &temp).unwrap_err().contains("超过 2 秒"));
+        assert!(pull_request(&held, &temp, "main").unwrap_err().contains("超过 2 秒"));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

@@ -332,8 +332,9 @@ impl State {
         }
         if entry.query.is_none() && entry.period != Some(period) {
             entry.period = Some(period);
-            let (gh, cwd) = (self.gh.clone(), PathBuf::from(cwd));
-            let spawned = thread::Builder::new().name("gh".into()).stack_size(QUERY_STACK).spawn(move || git::pull_request(&gh, &cwd));
+            let (gh, cwd, branch) = (self.gh.clone(), PathBuf::from(cwd), key.1);
+            let spawned =
+                thread::Builder::new().name("gh".into()).stack_size(QUERY_STACK).spawn(move || git::pull_request(&gh, &cwd, &branch));
             match spawned {
                 Ok(query) => entry.query = Some(query),
                 Err(error) => {

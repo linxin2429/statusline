@@ -2,6 +2,7 @@
 
 mod claude;
 mod codex;
+mod progress;
 mod sys;
 #[cfg(test)]
 mod testing;

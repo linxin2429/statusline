@@ -1,6 +1,6 @@
 {
   "name": "06-usage-extra-08",
-  "description": "enabled=true 但 utilization 缺失：缓存不满足所需字段 → 无凭证错误",
+  "description": "enabled=true 但 utilization 缺失时保留可用的已用金额",
   "settings": {
     "version": 3,
     "lines": [
@@ -57,6 +57,6 @@
     "COLUMNS": "120",
     "HTTPS_PROXY": "http://127.0.0.1:9"
   },
-  "setup": "mkdir -p \"$HOME/.cache/ccstatusline\"\ncat > \"$HOME/.cache/ccstatusline/usage.json\" <<'EOF'\n{\"extraUsageEnabled\": true, \"extraUsageUsed\": 300}\nEOF\n",
+  "setup": "mkdir -p \"$HOME/.claude\" \"$HOME/.cache/ccstatusline\"\necho '{\"claudeAiOauth\":{\"accessToken\":\"fake-test-token\"}}' > \"$HOME/.claude/.credentials.json\"\necho '{\"tokenHash\":\"f107256e2eaaa3db\", \"extraUsageEnabled\": true, \"extraUsageUsed\": 300}' > \"$HOME/.cache/ccstatusline/usage.json\"\n",
   "volatile": false
 }

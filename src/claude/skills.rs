@@ -6,6 +6,7 @@ use crate::sys;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// 一个会话的技能使用统计
@@ -151,7 +152,11 @@ pub fn handle_hook_input(input: &str) -> io::Result<()> {
         return Ok(());
     };
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        let directory = fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+        if directory.metadata()?.permissions().mode() & 0o077 != 0 {
+            directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
     }
     let entry = json!({
         "timestamp": time::to_iso(sys::now_ms()),
@@ -161,7 +166,11 @@ pub fn handle_hook_input(input: &str) -> io::Result<()> {
     });
     let mut line = entry.to_string();
     line.push('\n');
-    fs::OpenOptions::new().append(true).create(true).open(&path)?.write_all(line.as_bytes())
+    let mut file = fs::OpenOptions::new().append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path)?;
+    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(line.as_bytes())
 }
 
 #[cfg(test)]
