@@ -87,6 +87,13 @@ pub fn usage_progress_bar(percent: f64, width: usize) -> String {
     format!("[{}{}]", "█".repeat(filled), "░".repeat(width - filled))
 }
 
+/// 根目录最后一段：去掉末尾的 `/`、`\`，取最后一个非空段；没有时用去尾后的串（为空则用原串）
+pub fn root_dir_name(root: &str) -> &str {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    let normalized = if trimmed.is_empty() { root } else { trimmed };
+    normalized.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

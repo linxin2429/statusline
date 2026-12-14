@@ -1,4 +1,4 @@
-// git 组 widget 测试：在临时目录中建真实仓库（单元测试不读写持久缓存），PR 数据直接注入 State。
+// git 组 widget 测试：在临时目录中建真实仓库（不读写持久缓存，持久缓存的测试见 repo.rs），PR 数据直接注入 State。
 
 use super::review::{Checks, ReviewData};
 use crate::claude::widgets::testing::{Fixture, item};
@@ -54,6 +54,7 @@ fn settings_with(types: &[&str]) -> String {
 }
 
 fn r(ctx: &crate::claude::context::RenderContext, json: &str) -> String {
+    ctx.git.repo.get_or_init(|| super::repo::Repo::new(ctx, None));
     crate::claude::widgets::render(&item(json), ctx).unwrap()
 }
 

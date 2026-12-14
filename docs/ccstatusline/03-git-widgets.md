@@ -162,6 +162,7 @@ function runGitArgs(args, context, cacheCommand) {
 
 - 命令：`git <args>`，按 PATH 查找。环境变量为父进程全部环境加 `GIT_OPTIONAL_LOCKS=0`（避免 `git status` 刷新 index，进而改变 index mtime 导致缓存失效；Rust 必须同样设置）。不强制 `LC_ALL`。
 - stdin 为管道（空），stdout 收集，stderr 丢弃。没有超时。
+- Rust 实现不在这一点上与原版一致：每个 git 命令 5 秒超时（与 5.2 节的 git-review 相同），超时与其他失败一样按失败处理。git 在独立进程组中运行，超时时整个进程组被 SIGKILL 结束。
 - `execFileSync` 默认 `maxBuffer` 为 1 MiB：stdout 超过 1 MiB 时子进程被杀并抛错，结果按失败处理（`null`）。要字节级一致，Rust 应在 stdout 超过 1,048,576 字节时同样视为失败。
 - 输出按 UTF-8 解码（非法字节替换为 U+FFFD，与 Rust `String::from_utf8_lossy` 一致），再 `trimEnd()`（JS 空白集合，`\0` 不是空白，所以 `status -z` 末尾的 NUL 保留）。
 - 退出码非 0、无法启动（cwd 不存在、git 不存在）都返回 `null`；成功但输出为空也返回 `null`。失败结果同样写入缓存。

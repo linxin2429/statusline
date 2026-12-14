@@ -1,18 +1,21 @@
 // jj 组：所有 jj-* 类型（Jujutsu 仓库信息）。功能参考 docs/ccstatusline/08。
 // 原版每个 widget 都重新执行 `jj root` 和自身命令；同一次渲染内输出不变，这里按命令缓存，
-// 最多启动 6 个 jj 进程。jj 不设超时（与原版一致），stdout 超过 1 MiB 按失败处理（Node maxBuffer）。
+// 最多启动 6 个 jj 进程。stdout 超过 1 MiB 按失败处理（Node maxBuffer）。原版不设超时，这里 5 秒超时按失败处理。
 
 use std::cell::OnceCell;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::claude::context::{RenderContext, WidgetResult};
 use crate::claude::fmt;
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{self, is_js_space, js_trim, resolve_cwd};
+use crate::claude::widgets::common::{self, is_js_space, js_trim, resolve_cwd, root_dir_name};
+use crate::sys;
 
 /// Node `execFileSync` 默认 maxBuffer：stdout 超过此字节数即失败
 const MAX_BUFFER: usize = 1024 * 1024;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 const WORKSPACE_TEMPLATE: &str = "if(target.current_working_copy(), name ++ \"\n\")";
 
@@ -143,28 +146,22 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
     Ok(out)
 }
 
-/// 执行 `jj <args>`：stderr 丢弃、不设超时；启动失败、非 0 退出、被信号终止或 stdout 超过 maxBuffer 时为 None。
+/// 执行 `jj <args>`：stderr 丢弃；启动失败、超时、非 0 退出、被信号终止或 stdout 超过 maxBuffer 时为 None。
 /// 成功时返回 UTF-8 有损解码并去掉末尾 JS 空白的 stdout。
 fn run_jj(args: &[&str], cwd: Option<&str>) -> Option<String> {
-    run_capped("jj", args, cwd)
+    run_capped("jj", args, cwd, TIMEOUT)
 }
 
-fn run_capped(program: &str, args: &[&str], cwd: Option<&str>) -> Option<String> {
+fn run_capped(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let mut child = cmd.spawn().ok()?;
     let mut buf = Vec::new();
-    let read = child.stdout.take().expect("stdout 已设为管道").take(MAX_BUFFER as u64 + 1).read_to_end(&mut buf);
-    if read.is_err() || buf.len() > MAX_BUFFER {
-        // 与 Node 一致：超出 maxBuffer 时结束子进程，按失败处理
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    if !child.wait().ok()?.success() {
+    let opts = sys::Options { max_stdout: Some(MAX_BUFFER), timeout: Some(timeout), ..sys::Options::default() };
+    let exit = sys::run(&mut cmd, &opts, &mut |chunk| buf.extend_from_slice(chunk)).ok()?;
+    if exit.overflowed || !exit.status.success() {
         return None;
     }
     // 合法 UTF-8 时原地转换，避免大输出（如 diff --stat）再复制一份
@@ -182,13 +179,6 @@ fn join_bookmarks(output: &str) -> Option<String> {
 /// 第一行 trim 后非空的工作区名
 fn first_workspace(output: &str) -> Option<&str> {
     output.split('\n').map(js_trim).find(|s| !s.is_empty())
-}
-
-/// 根目录最后一段：去掉末尾的 `/`、`\`，取最后一个非空段；没有时用去尾后的串（为空则用原串）
-fn root_dir_name(root: &str) -> &str {
-    let trimmed = root.trim_end_matches(['/', '\\']);
-    let normalized = if trimmed.is_empty() { root } else { trimmed };
-    normalized.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(normalized)
 }
 
 /// 正则 `(\d+)<sep>word` 第一个匹配的数字（parseInt 后按 JS 数字输出），没有匹配为 "0"。
@@ -381,13 +371,15 @@ mod tests {
 
     #[test]
     fn runner() {
-        let sh = |script: &str, cwd: Option<&str>| run_capped("sh", &["-c", script], cwd);
+        let sh = |script: &str, cwd: Option<&str>| run_capped("sh", &["-c", script], cwd, TIMEOUT);
         assert_eq!(sh("printf 'a b\\n\\n'", None).as_deref(), Some("a b"));
         assert_eq!(sh("pwd", Some("/tmp")).as_deref(), Some("/tmp"));
         assert_eq!(sh("printf x; exit 3", None), None);
         assert_eq!(sh("kill -9 $$", None), None);
         assert_eq!(sh("true", Some("/nonexistent-jj-cwd")), None);
-        assert_eq!(run_capped("statusline-no-such-program", &[], None), None);
+        assert_eq!(run_capped("statusline-no-such-program", &[], None, TIMEOUT), None);
+        // 超时按失败处理
+        assert_eq!(run_capped("sh", &["-c", "echo x; sleep 5"], None, Duration::from_millis(200)), None);
         assert_eq!(sh("printf '\\377ok'", None).as_deref(), Some("\u{FFFD}ok"));
         // maxBuffer 边界：恰好 1 MiB 正常，多 1 字节失败
         let exact = sh("head -c 1048576 /dev/zero | tr '\\0' x", None).unwrap();

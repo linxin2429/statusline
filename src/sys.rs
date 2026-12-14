@@ -2,10 +2,13 @@
 
 use std::ffi::{CString, OsStr};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Once;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 收紧 glibc malloc：单 arena、64 KiB 以上直接 mmap、释放超过 128 KiB 的堆顶空闲内存
@@ -80,7 +83,30 @@ pub fn tty_columns(device: &str) -> Option<u16> {
     }
 }
 
-/// 子进程的执行结果
+/// 子进程的运行方式
+#[derive(Default)]
+pub struct Options<'a> {
+    /// 写入 stdin 后关闭；None 时 stdin 为 /dev/null
+    pub input: Option<&'a [u8]>,
+    /// 收集 stderr；否则丢弃
+    pub stderr: bool,
+    /// stdout 累计超过此字节数时（Node 的 maxBuffer）向进程组发 SIGTERM、不再读取 stdout，继续等待退出；
+    /// 越过上限的那块数据不交给回调
+    pub max_stdout: Option<usize>,
+    /// 读写管道与等待退出共用的期限，None 为不限时
+    pub timeout: Option<Duration>,
+}
+
+/// 子进程退出后的结果
+pub struct Exit {
+    pub status: ExitStatus,
+    /// 只有 `Options::stderr` 时收集
+    pub stderr: Vec<u8>,
+    /// stdout 超过了 `Options::max_stdout`
+    pub overflowed: bool,
+}
+
+/// 收集 stdout 的执行结果
 #[derive(Debug)]
 pub struct Captured {
     pub status: ExitStatus,
@@ -89,53 +115,124 @@ pub struct Captured {
     pub stderr: Vec<u8>,
 }
 
-/// 运行命令并收集 stdout，stderr 丢弃。`input` 写入 stdin 后关闭（None 时 stdin 为 /dev/null）。
-/// 读写管道与等待退出共用一个期限 `timeout`，超过时杀掉子进程并返回 `ErrorKind::TimedOut`
+/// 运行命令并收集 stdout，stderr 丢弃。`input` 写入 stdin 后关闭（None 时 stdin 为 /dev/null）。期限见 `run`
 pub fn run_capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
-    run(cmd, input, false, timeout)
+    capture(cmd, &Options { input, timeout: Some(timeout), ..Options::default() })
 }
 
-/// 运行命令并收集 stdout 与 stderr，stdin 为 /dev/null。期限同 `run_capture`
+/// 运行命令并收集 stdout 与 stderr，stdin 为 /dev/null。期限见 `run`
 pub fn run_capture_all(cmd: &mut Command, timeout: Duration) -> io::Result<Captured> {
-    run(cmd, None, true, timeout)
+    capture(cmd, &Options { stderr: true, timeout: Some(timeout), ..Options::default() })
 }
 
-fn run(cmd: &mut Command, input: Option<&[u8]>, stderr: bool, timeout: Duration) -> io::Result<Captured> {
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(if stderr {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    let deadline = Instant::now() + timeout;
+fn capture(cmd: &mut Command, opts: &Options) -> io::Result<Captured> {
+    let mut stdout = Vec::new();
+    let exit = run(cmd, opts, &mut |chunk| stdout.extend_from_slice(chunk))?;
+    Ok(Captured { status: exit.status, stdout, stderr: exit.stderr })
+}
+
+/// 运行命令直到它退出且输出管道都关闭，stdout 分块交给 `on_stdout`。
+/// 子进程放入独立进程组：超过期限或读写失败时向整个进程组发 SIGKILL（包括仍持有管道的后台子孙进程），
+/// 回收子进程后返回原始错误，超时为 `ErrorKind::TimedOut`
+pub fn run(cmd: &mut Command, opts: &Options, on_stdout: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(if opts.stderr { Stdio::piped() } else { Stdio::null() })
+        .process_group(0);
+    forward_termination();
+    let slot = GroupSlot::reserve()?;
+    let deadline = opts.timeout.map(|t| Instant::now() + t);
     let mut child = cmd.spawn()?;
-    let result = pump(&mut child, input.unwrap_or_default(), deadline)
-        .and_then(|(stdout, stderr)| Ok(Captured { status: wait_until(&mut child, deadline)?, stdout, stderr }));
+    slot.0.store(child.id() as i32, Ordering::Release);
+    let result = pump(&mut child, opts, deadline, on_stdout);
     if result.is_err() {
-        // 超时或读写失败：结束子进程并回收，返回原始错误。后台子孙进程仍持有管道时不再等待
-        let _ = child.kill();
-        let _ = child.wait();
+        signal_group(child.id(), libc::SIGKILL);
     }
-    result
+    // 先取消登记再回收：子进程回收前进程组号不会被复用
+    drop(slot);
+    let status = child.wait();
+    let (stderr, overflowed) = result?;
+    Ok(Exit { status: status?, stderr, overflowed })
+}
+
+/// 运行中子进程的进程组号（0 为空闲，-1 为已占用、尚未启动）
+static GROUPS: [AtomicI32; 32] = [const { AtomicI32::new(0) }; 32];
+
+/// `GROUPS` 中的一个登记位置，离开作用域时释放
+struct GroupSlot(&'static AtomicI32);
+
+impl GroupSlot {
+    fn reserve() -> io::Result<GroupSlot> {
+        GROUPS
+            .iter()
+            .find(|g| g.compare_exchange(0, -1, Ordering::AcqRel, Ordering::Relaxed).is_ok())
+            .map(GroupSlot)
+            .ok_or_else(|| io::Error::other(format!("同时运行的子进程超过 {} 个", GROUPS.len())))
+    }
+}
+
+impl Drop for GroupSlot {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+fn signal_group(pgid: u32, sig: libc::c_int) {
+    // SAFETY: 向自己启动、尚未回收的子进程的进程组发信号；进程组已不存在（ESRCH）时没有需要结束的进程
+    unsafe {
+        libc::kill(-(pgid as libc::pid_t), sig);
+    }
+}
+
+extern "C" fn forward_signal(sig: libc::c_int) {
+    for g in &GROUPS {
+        let pgid = g.load(Ordering::Acquire);
+        if pgid > 0 {
+            signal_group(pgid as u32, sig);
+        }
+    }
+    // SAFETY: signal 与 raise 是 async-signal-safe。处理函数返回后，重新发出的信号按默认动作结束本进程
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// 子进程不在本进程的进程组里，Claude Code 取消上一次运行时发给整个进程组的 SIGTERM 到不了它们。
+/// 本进程收到 SIGTERM、SIGINT、SIGHUP 时先转发给运行中的子进程组，再按默认动作结束；原本被忽略的信号保持忽略
+fn forward_termination() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: sigaction 结构按零初始化后填写；处理函数只调用 async-signal-safe 的函数
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(sig, std::ptr::null(), &mut old), 0, "读取信号 {sig} 的处理方式失败");
+                if old.sa_sigaction != libc::SIG_DFL {
+                    continue;
+                }
+                let mut act: libc::sigaction = std::mem::zeroed();
+                act.sa_sigaction = forward_signal as *const () as libc::sighandler_t;
+                act.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut act.sa_mask);
+                assert_eq!(libc::sigaction(sig, &act, std::ptr::null_mut()), 0, "设置信号 {sig} 的处理函数失败");
+            }
+        }
+    });
 }
 
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "子进程超时")
 }
 
-/// 管道都已关闭后等待子进程退出，最多等到 deadline
-fn wait_until(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
-    let mut pause = Duration::from_millis(1);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(timed_out());
-        }
-        std::thread::sleep(pause.min(deadline - now));
-        pause = (pause * 2).min(Duration::from_millis(20));
+fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open 只创建引用该进程的 fd；成功时 fd 归调用方所有
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
+    // SAFETY: fd 是刚创建、未被其他对象持有的有效 fd
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 fn set_nonblocking(fd: i32) -> io::Result<()> {
@@ -149,43 +246,64 @@ fn set_nonblocking(fd: i32) -> io::Result<()> {
     Ok(())
 }
 
-/// 管道读到的一块数据并入 sink；读到 EOF 时关闭管道
-fn drain<R: Read>(pipe: &mut Option<R>, buf: &mut [u8], sink: &mut Vec<u8>) -> io::Result<()> {
-    if let Some(r) = pipe {
-        match r.read(buf)? {
-            0 => *pipe = None,
-            n => sink.extend_from_slice(&buf[..n]),
-        }
+/// 读一块已就绪的数据：`Ok(Some(0))` 为 EOF，`Ok(None)` 表示被信号打断、下一轮重试
+fn read_ready(r: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    match r.read(buf) {
+        Ok(n) => Ok(Some(n)),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
-/// 用 poll 同时写 stdin、读 stdout 与 stderr（已设为管道的），直到输出管道都关闭或超过 deadline
-fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<(Vec<u8>, Vec<u8>)> {
+/// 把 `input[*written..]` 写入非阻塞的 stdin，可能只写入一部分。返回是否不用再写：已写完，或子进程已关闭读端
+fn feed(w: &mut impl Write, input: &[u8], written: &mut usize) -> io::Result<bool> {
+    match w.write(&input[*written..]) {
+        Ok(n) => *written += n,
+        // 子进程不读 stdin 就退出时忽略，与 Node execSync 一致
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(true),
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(*written >= input.len())
+}
+
+/// 用 poll 同时写 stdin、读 stdout 与 stderr、等待子进程退出（pidfd，不回收），直到子进程退出且输出管道都关闭。
+/// 返回收集的 stderr 与 stdout 是否超出上限
+fn pump(child: &mut Child, opts: &Options, deadline: Option<Instant>, on_stdout: &mut dyn FnMut(&[u8])) -> io::Result<(Vec<u8>, bool)> {
+    let pid = child.id();
+    let pidfd = pidfd_open(pid)?;
+    let input = opts.input.unwrap_or_default();
     let mut stdin = child.stdin.take().filter(|_| !input.is_empty());
     if let Some(s) = &stdin {
         set_nonblocking(s.as_raw_fd())?;
     }
-    let mut stdout: Option<ChildStdout> = child.stdout.take();
-    let mut stderr: Option<ChildStderr> = child.stderr.take();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut written = 0;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut err = Vec::new();
+    let (mut written, mut received) = (0, 0);
+    let (mut exited, mut overflowed) = (false, false);
     let mut buf = [0u8; 8192];
-    while stdout.is_some() || stderr.is_some() {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(timed_out());
-        }
-        let out_fd = stdout.as_ref().map(AsRawFd::as_raw_fd);
-        let err_fd = stderr.as_ref().map(AsRawFd::as_raw_fd);
-        let mut fds = Vec::with_capacity(3);
-        fds.extend(out_fd.into_iter().chain(err_fd).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
-        if let Some(s) = &stdin {
-            fds.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLOUT, revents: 0 });
-        }
-        let wait_ms = (deadline - now).as_millis().min(i32::MAX as u128) as i32;
+    while stdout.is_some() || stderr.is_some() || !exited {
+        let wait_ms = match deadline {
+            Some(d) => {
+                let now = Instant::now();
+                if now >= d {
+                    return Err(timed_out());
+                }
+                (d - now).as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
+            }
+            None => -1,
+        };
+        // 负的 fd 被 poll 忽略
+        let poll_fd = |fd: Option<i32>, events| libc::pollfd { fd: fd.unwrap_or(-1), events, revents: 0 };
+        let mut fds = [
+            poll_fd(stdout.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            poll_fd(stderr.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            poll_fd(stdin.as_ref().map(AsRawFd::as_raw_fd), libc::POLLOUT),
+            poll_fd((!exited).then(|| pidfd.as_raw_fd()), libc::POLLIN),
+        ];
         // SAFETY: fds 是有效的 pollfd 数组
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms.max(1)) };
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
         if rc < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -193,33 +311,91 @@ fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<(Vec<u
             }
             return Err(e);
         }
-        for p in &fds {
-            if p.revents == 0 {
-                continue;
-            }
-            if Some(p.fd) == out_fd {
-                drain(&mut stdout, &mut buf, &mut out)?;
-            } else if Some(p.fd) == err_fd {
-                drain(&mut stderr, &mut buf, &mut err)?;
-            } else if let Some(s) = &mut stdin {
-                match s.write(&input[written..]) {
-                    Ok(n) => written += n,
-                    // 子进程不读 stdin 就退出时忽略，与 Node execSync 一致
-                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => written = input.len(),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(e),
-                }
-                if written >= input.len() {
-                    stdin = None;
-                }
+        if fds[0].revents != 0
+            && let Some(r) = &mut stdout
+            && let Some(n) = read_ready(r, &mut buf)?
+        {
+            received += n;
+            if n == 0 {
+                stdout = None;
+            } else if opts.max_stdout.is_some_and(|max| received > max) {
+                signal_group(pid, libc::SIGTERM);
+                stdout = None;
+                overflowed = true;
+            } else {
+                on_stdout(&buf[..n]);
             }
         }
+        if fds[1].revents != 0
+            && let Some(r) = &mut stderr
+            && let Some(n) = read_ready(r, &mut buf)?
+        {
+            if n == 0 {
+                stderr = None;
+            } else {
+                err.extend_from_slice(&buf[..n]);
+            }
+        }
+        if fds[2].revents != 0
+            && let Some(w) = &mut stdin
+            && feed(w, input, &mut written)?
+        {
+            stdin = None;
+        }
+        if fds[3].revents != 0 {
+            exited = true;
+        }
     }
-    Ok((out, err))
+    Ok((err, overflowed))
+}
+
+/// 子进程测试的辅助函数：后台进程把自己的 pid 写入文件，测试确认它已结束
+#[cfg(test)]
+pub mod testing {
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// 进程仍在运行（不存在或已成僵尸都算结束）
+    fn running(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+    }
+
+    /// 等待文件写入一整行，返回去掉换行的内容
+    pub fn read_line_when_ready(path: &Path) -> String {
+        let started = Instant::now();
+        loop {
+            if let Ok(s) = std::fs::read_to_string(path)
+                && let Some(line) = s.strip_suffix('\n')
+            {
+                return line.to_string();
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "{} 未写入", path.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 等待进程结束，最多 2 秒
+    pub fn wait_stopped(pid: &str) {
+        let started = Instant::now();
+        while running(pid) {
+            assert!(started.elapsed() < Duration::from_secs(2), "进程 {pid} 未结束");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 新建空的临时目录
+    pub fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("statusline-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::testing::{read_line_when_ready, temp_dir, wait_stopped};
     use super::*;
 
     #[test]
@@ -245,6 +421,121 @@ mod tests {
         let e = run_capture_all(Command::new("sh").args(["-c", "(sleep 3) & echo out"]), Duration::from_millis(300)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn timeout_kills_process_group() {
+        let dir = temp_dir("sys-timeout");
+        let pid_file = dir.join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let opts = Options { timeout: Some(Duration::from_millis(500)), ..Options::default() };
+        let e = run(Command::new("sh").args(["-c", &script]), &opts, &mut |_| {}).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        wait_stopped(&read_line_when_ready(&pid_file));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stdout_limit() {
+        let mut got = 0;
+        let opts = Options { max_stdout: Some(100_000), ..Options::default() };
+        let r = run(Command::new("sh").args(["-c", "yes | head -c 100000"]), &opts, &mut |c| got += c.len()).unwrap();
+        // 恰好达到上限不算超出
+        assert!(!r.overflowed && r.status.success());
+        assert_eq!(got, 100_000);
+        let mut got = 0;
+        let opts = Options { max_stdout: Some(100_000), timeout: Some(Duration::from_secs(5)), ..Options::default() };
+        let started = Instant::now();
+        let r = run(Command::new("sh").args(["-c", "yes; sleep 5"]), &opts, &mut |c| got += c.len()).unwrap();
+        // 超出时整个进程组收到 SIGTERM，越过上限的数据不交给回调
+        assert!(r.overflowed);
+        assert!(got <= 100_000);
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&r.status), Some(libc::SIGTERM));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn large_stdin() {
+        // 超过管道缓冲区（64 KiB）：分多次非阻塞部分写入，同时读回 stdout，不会互相阻塞
+        let input: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let r = run_capture(&mut Command::new("cat"), Some(&input), Duration::from_secs(5)).unwrap();
+        assert!(r.status.success());
+        assert!(r.stdout == input);
+        // 子进程不读 stdin 就退出：写端收到 BrokenPipe，按写完处理
+        let r = run_capture(Command::new("sh").args(["-c", "exit 3"]), Some(&input), Duration::from_secs(5)).unwrap();
+        assert_eq!(r.status.code(), Some(3));
+        let r = run_capture(Command::new("sh").args(["-c", "head -c 10"]), Some(&input), Duration::from_secs(5)).unwrap();
+        assert_eq!(r.stdout, &input[..10]);
+    }
+
+    /// 每次最多接受 `chunk` 字节，按 `script` 依次返回错误
+    struct Pipe {
+        chunk: usize,
+        script: Vec<io::ErrorKind>,
+        data: Vec<u8>,
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.script.is_empty() {
+                return Err(self.script.remove(0).into());
+            }
+            let n = buf.len().min(self.chunk);
+            self.data.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn feed_partial_writes() {
+        use io::ErrorKind::{BrokenPipe, Interrupted, PermissionDenied, WouldBlock};
+        let input = b"0123456789";
+        let mut p = Pipe { chunk: 4, script: vec![WouldBlock, Interrupted], data: Vec::new() };
+        let mut written = 0;
+        let mut rounds = 0;
+        while !feed(&mut p, input, &mut written).unwrap() {
+            rounds += 1;
+        }
+        // 两次暂时不可写，三次部分写入
+        assert_eq!((rounds, written, p.data.as_slice()), (4, 10, &input[..]));
+        let mut p = Pipe { chunk: 4, script: vec![BrokenPipe], data: Vec::new() };
+        let mut written = 0;
+        assert!(feed(&mut p, input, &mut written).unwrap());
+        let mut p = Pipe { chunk: 4, script: vec![PermissionDenied], data: Vec::new() };
+        assert_eq!(feed(&mut p, input, &mut 0).unwrap_err().kind(), PermissionDenied);
+    }
+
+    /// 本进程被 SIGTERM 结束时，转发给运行中的子进程组：在子测试进程中运行不会自己结束的命令，父测试向它发 SIGTERM
+    #[test]
+    fn termination_reaches_child_group() {
+        const ENV: &str = "STATUSLINE_SYS_FORWARD_PID_FILE";
+        if let Some(pid_file) = std::env::var_os(ENV) {
+            let script = format!("sleep 30 & echo $! > '{}'; wait", Path::new(&pid_file).display());
+            let r = run(Command::new("sh").args(["-c", &script]), &Options::default(), &mut |_| {});
+            panic!("子进程应被 SIGTERM 结束: {:?}", r.map(|e| e.status));
+        }
+        let dir = temp_dir("sys-forward");
+        let pid_file = dir.join("pid");
+        let mut test = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sys::tests::termination_reaches_child_group", "--test-threads=1"])
+            .env(ENV, &pid_file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let sleep_pid = read_line_when_ready(&pid_file);
+        // SAFETY: 向自己启动的子测试进程发信号
+        unsafe {
+            libc::kill(test.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let status = test.wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGTERM));
+        wait_stopped(&sleep_pid);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
