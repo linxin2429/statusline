@@ -1,12 +1,15 @@
 // 状态树：由 Codex 传来的状态栏快照生成各项内容。字段缺失与类型错误按所属项处理：
 // agent.state、app.cli_version 以及平均值、实时速率相关错误显示为「计时不可用」，其余返回 -32602。
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread::{self, JoinHandle};
 
 use serde_json::{Map, Value, json};
 
 use super::average::TurnRate;
 use super::live::Observer;
 use super::{State, git};
+
+const QUERY_STACK: usize = 256 * 1024;
 
 // -32602 的消息正文：缺失或类型错误的字段路径。
 pub(super) struct Invalid(pub String);
@@ -190,17 +193,23 @@ pub(super) fn statusline(state: &mut State, snapshot: &Value, now: f64) -> Resul
 
     let workspace = object(key(thread, "workspace", "thread.workspace")?, "thread.workspace")?;
     let cwd = key(workspace, "cwd", "thread.workspace.cwd")?.as_str().ok_or_else(|| wrong("thread.workspace.cwd"))?;
-    if let Some(repository) = state.repository(cwd, (now / 60.0) as u64) {
+    let wanted = |name: &str| items.iter().any(|item| item == name);
+    let pull_request = wanted("pull-request-number");
+    let branch_wanted = pull_request || wanted("git-branch");
+    // 配置中没有仓库相关项时不运行 git，没有分支相关项时不读取 HEAD。
+    if (branch_wanted || wanted("project-name"))
+        && let Some(repository) = state.repository(cwd, (now / 60.0) as u64)
+    {
         parts.push(("project-name", repository.project.clone().into(), "blue"));
         let reference = match &repository.head {
-            None => None,
-            Some(head) => match std::fs::read_to_string(head) {
+            Some(head) if branch_wanted => match std::fs::read_to_string(head) {
                 Ok(text) => Some(text.trim().to_owned()),
                 Err(error) => {
                     state.log.report("状态栏分支读取失败", Some(error.to_string()));
                     None
                 }
             },
+            _ => None,
         };
         if let Some(reference) = reference.filter(|r| !r.is_empty()) {
             state.log.report("状态栏分支读取失败", None);
@@ -211,7 +220,7 @@ pub(super) fn statusline(state: &mut State, snapshot: &Value, now: f64) -> Resul
                 reference.chars().take(8).collect()
             };
             parts.push(("git-branch", branch.clone().into(), "magenta"));
-            if items.iter().any(|item| item == "pull-request-number")
+            if pull_request
                 && symbolic
                 && network(thread)?
                 && let Some(pr) = state.pull_request(cwd, &branch, (now / 300.0) as u64)
@@ -300,21 +309,50 @@ impl State {
         self.repositories.insert(key, value).clone()
     }
 
-    // 把查询失败也缓存起来，避免离线时每秒访问 GitHub。
+    // gh 在后台线程运行，渲染不等待：返回最近一次查询的结果，首次查询完成前不显示。每个周期只查询一次，
+    // 失败也作为结果保留到下个周期，避免离线时每秒访问 GitHub。
     fn pull_request(&mut self, cwd: &str, branch: &str, period: u64) -> Option<Value> {
-        let key = (cwd.to_owned(), branch.to_owned(), period);
-        if let Some(cached) = self.pull_requests.get(&key) {
-            return cached.clone();
+        let key = (cwd.to_owned(), branch.to_owned());
+        if self.pull_requests.get(&key).is_none() {
+            self.pull_requests.insert(key.clone(), PullRequest::default());
         }
-        let value = match git::pull_request(&self.gh, Path::new(cwd)) {
-            Ok(value) => value,
-            Err(message) => {
-                self.log.report("PR 查询失败", Some(message));
-                Some("PR 不可用".into())
+        let entry = self.pull_requests.get(&key).expect("刚插入");
+        if let Some(query) = entry.query.take_if(|query| query.is_finished()) {
+            let result = query.join().unwrap_or_else(|_| Err("查询线程 panic".into()));
+            entry.value = match result {
+                Ok(value) => {
+                    self.log.report("PR 查询失败", None);
+                    value
+                }
+                Err(message) => {
+                    self.log.report("PR 查询失败", Some(message));
+                    Some("PR 不可用".into())
+                }
+            };
+        }
+        if entry.query.is_none() && entry.period != Some(period) {
+            entry.period = Some(period);
+            let (gh, cwd) = (self.gh.clone(), PathBuf::from(cwd));
+            let spawned = thread::Builder::new().name("gh".into()).stack_size(QUERY_STACK).spawn(move || git::pull_request(&gh, &cwd));
+            match spawned {
+                Ok(query) => entry.query = Some(query),
+                Err(error) => {
+                    self.log.report("PR 查询失败", Some(format!("无法创建查询线程 {error}")));
+                    entry.value = Some("PR 不可用".into());
+                }
             }
-        };
-        self.pull_requests.insert(key, value).clone()
+        }
+        entry.value.clone()
     }
+}
+
+// 一个工作目录与分支的 PR 查询状态。
+#[derive(Default)]
+pub(super) struct PullRequest {
+    value: Option<Value>,
+    // 最近一次发起查询的周期。
+    period: Option<u64>,
+    query: Option<JoinHandle<Result<Option<Value>, String>>>,
 }
 
 #[cfg(test)]
@@ -416,7 +454,8 @@ mod tests {
         let head = temp.join("HEAD");
         std::fs::write(&head, "ref: refs/heads/feature\n").unwrap();
         let mut fixture = fixture("ready", Some(("work", Some(head))), None);
-        fixture.state.pull_requests.insert(("/".into(), "feature".into(), (NOW / 300.0) as u64), Some("PR #3".into()));
+        let cached = PullRequest { value: Some("PR #3".into()), period: Some((NOW / 300.0) as u64), query: None };
+        fixture.state.pull_requests.insert(("/".into(), "feature".into()), cached);
         let items = ["git-branch", "pull-request-number"];
         let restricted = json!({"type": "sandbox", "network": "restricted"});
         let texts = render(&mut fixture, &with(snapshot("ready", &items), "permissions", restricted));
@@ -429,9 +468,71 @@ mod tests {
         assert!(error.is_err());
     }
 
+    // 反复读取直到后台查询给出与 before 不同的结果。
+    fn settled(state: &mut State, cwd: &str, period: u64, before: Option<Value>) -> Option<Value> {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let value = state.pull_request(cwd, "b", period);
+            if value != before || std::time::Instant::now() > limit {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn pull_request_queried_in_background() {
+        let _serial = git::tests::serial();
+        let temp = temp_dir("pr-background");
+        let cwd = temp.to_str().unwrap();
+        let mut state = State::new(temp.to_path_buf());
+        let fail = git::tests::script(&temp, "fail", "sleep 0.3; echo 'HTTP 502' >&2; exit 1");
+        let open = git::tests::script(&temp, "open", "echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
+        let link = json!({"type": "link", "props": {"href": "u"}, "children": ["PR #7"]});
+        let failures = |state: &State| state.log.lines.iter().filter(|line| *line == "PR 查询失败 HTTP 502").count();
+
+        // 渲染不等待 gh，首次结果出来前不显示。
+        state.gh = fail;
+        let started = std::time::Instant::now();
+        assert_eq!(state.pull_request(cwd, "b", 0), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+        assert_eq!(settled(&mut state, cwd, 0, None), Some("PR 不可用".into()));
+        assert_eq!(failures(&state), 1);
+        // 同一周期内不再查询，失败结果保留。
+        state.gh = open.clone();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(state.pull_request(cwd, "b", 0), Some("PR 不可用".into()));
+
+        // 下个周期查询期间显示上次的结果，成功后清除失败记录。
+        assert_eq!(settled(&mut state, cwd, 1, Some("PR 不可用".into())), Some(link.clone()));
+        // 恢复后再次失败时重新记录。
+        state.gh = git::tests::script(&temp, "fail-again", "echo 'HTTP 502' >&2; exit 1");
+        assert_eq!(settled(&mut state, cwd, 2, Some(link)), Some("PR 不可用".into()));
+        assert_eq!(failures(&state), 2);
+    }
+
+    #[test]
+    fn repository_only_when_configured() {
+        let mut fixture = fixture("ready", None, None);
+        fixture.state.repositories = super::super::Lru::new(1);
+        fixture.state.git = PathBuf::from("/nonexistent/git");
+        let queried = |fixture: &Fixture| fixture.state.log.lines.iter().any(|line| line.starts_with("状态栏仓库信息查询失败"));
+        render(&mut fixture, &snapshot("ready", &["model-with-reasoning", "used-tokens", "context-remaining"]));
+        assert!(!queried(&fixture));
+        for item in ["project-name", "git-branch", "pull-request-number"] {
+            fixture.state.repositories = super::super::Lru::new(1);
+            fixture.state.log = super::super::Log::default();
+            render(&mut fixture, &snapshot("ready", &[item]));
+            assert!(queried(&fixture), "{item}");
+        }
+    }
+
     #[test]
     fn missing_head_reported() {
         let mut fixture = fixture("ready", Some(("work", Some(PathBuf::from("/missing/HEAD")))), None);
+        // 不显示分支时不读取 HEAD。
+        assert_eq!(render(&mut fixture, &snapshot("ready", &["project-name"])), ["24.0 tok/s avg", "work"]);
+        assert!(fixture.state.log.lines.is_empty());
         let texts = render(&mut fixture, &snapshot("ready", &["project-name", "git-branch"]));
         assert_eq!(texts, ["24.0 tok/s avg", "work"]);
         assert!(fixture.state.log.lines.iter().any(|line| line.starts_with("状态栏分支读取失败")));

@@ -22,7 +22,9 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
 - `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
 - `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
-- git 与 gh 调用、按分钟和 5 分钟缓存（含失败结果）、`report` 去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存（Python 版抛出 KeyError，返回 -32602 且不缓存）。
+- git 与 gh 的命令、按分钟和 5 分钟缓存（含失败结果）、去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存（Python 版抛出 KeyError，返回 -32602 且不缓存）。
+- `statusline_items` 不含 `project-name`、`git-branch`、`pull-request-number` 时不运行 git；不含后两项时不读取 HEAD。
+- 渲染不等待 gh（与 Python 版不同）：每个工作目录与分支在每个 5 分钟周期发起一次后台查询（线程栈 256 KiB），渲染显示最近一次完成的结果，首次查询完成前不显示 PR。查询失败时显示 `PR 不可用`，保留到下个周期；查询成功后清除 `PR 查询失败` 的去重状态，之后再失败会重新记录。git `rev-parse`（1 秒超时，每分钟最多一次）、HEAD 读取、SQLite 查询与 rollout 增量读取都是本地操作，仍在请求中同步执行。
 
 ## 平均值（`TurnRate`）
 

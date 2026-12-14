@@ -13,8 +13,6 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use serde_json::Value;
-
 const GIT: &str = "/usr/bin/git";
 const GH: &str = "/usr/bin/gh";
 const SOCKET: &str = "app-server-control/app-server-control.sock";
@@ -76,7 +74,7 @@ pub(crate) struct State {
     log: Log,
     rates: Lru<String, status::Rate>,
     repositories: Lru<(String, u64), Option<git::Repository>>,
-    pull_requests: Lru<(String, String, u64), Option<Value>>,
+    pull_requests: Lru<(String, String), status::PullRequest>,
 }
 
 impl State {
@@ -159,6 +157,8 @@ pub(crate) mod tests {
     use std::ops::Deref;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::Value;
 
     use super::*;
 
