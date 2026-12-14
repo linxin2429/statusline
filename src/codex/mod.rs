@@ -39,10 +39,21 @@ pub fn run() -> ExitCode {
 }
 
 fn codex_home() -> Result<PathBuf, String> {
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return Ok(PathBuf::from(home));
+    match std::env::var_os("CODEX_HOME") {
+        Some(home) => checked_home(PathBuf::from(home)),
+        None => Ok(crate::sys::home_dir()?.join(".codex")),
     }
-    Ok(crate::sys::home_dir()?.join(".codex"))
+}
+
+// 与 sys::home_dir 对 HOME 的规则相同：空值或相对路径会让 socket 与会话记录的路径落到进程当前目录。
+fn checked_home(home: PathBuf) -> Result<PathBuf, String> {
+    if home.as_os_str().is_empty() {
+        return Err("CODEX_HOME 为空".into());
+    }
+    if !home.is_absolute() {
+        return Err(format!("CODEX_HOME 不是绝对路径: {}", home.display()));
+    }
+    Ok(home)
 }
 
 fn serve(state: &mut State, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -196,6 +207,13 @@ pub(crate) mod tests {
         lru.insert(3, "c");
         assert!(lru.get(&2).is_none());
         assert!(lru.get(&1).is_some() && lru.get(&3).is_some());
+    }
+
+    #[test]
+    fn codex_home_must_be_absolute() {
+        assert_eq!(checked_home(PathBuf::from("/data/codex")), Ok(PathBuf::from("/data/codex")));
+        assert_eq!(checked_home(PathBuf::new()), Err("CODEX_HOME 为空".into()));
+        assert_eq!(checked_home(PathBuf::from("codex")), Err("CODEX_HOME 不是绝对路径: codex".into()));
     }
 
     #[test]
