@@ -478,6 +478,7 @@ pub fn format_reset_at(ms: i64, compact: bool, timezone: Option<&str>, locale: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tz_lock;
 
     // 2026-03-12T20:25:00Z（星期四）
     const T: i64 = 1_773_347_100_000;
@@ -486,13 +487,9 @@ mod tests {
         tzdir().join(name).is_file()
     }
 
-    fn tz_guard() -> std::sync::MutexGuard<'static, ()> {
-        time::TZ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     #[test]
     fn utc_formats() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         assert_eq!(format_reset_at(T, false, None, None, false, false), "2026-03-12 20:25 UTC");
         assert_eq!(format_reset_at(T, true, None, None, false, false), "03-12 20:25Z");
         assert_eq!(format_reset_at(T, false, None, None, true, false), "2026-03-12 8:25 PM UTC");
@@ -509,7 +506,7 @@ mod tests {
 
     #[test]
     fn named_zones_en_us() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         if !has_zone("Asia/Shanghai") || !has_zone("America/New_York") {
             return;
         }
@@ -529,7 +526,7 @@ mod tests {
 
     #[test]
     fn locales() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         if !has_zone("Asia/Shanghai") || !has_zone("Europe/Madrid") || !has_zone("Asia/Riyadh") {
             return;
         }

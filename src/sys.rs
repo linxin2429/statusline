@@ -1,6 +1,6 @@
 // 两种模式共用的底层系统调用。可执行文件静态链接 glibc，这里不调用任何依赖 NSS 的函数。
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -21,20 +21,28 @@ pub fn tune_malloc() {
     }
 }
 
-/// 主目录：`HOME`；未设置时取 /etc/passwd 中当前 uid 的家目录。
-/// `HOME` 为空或不是绝对路径时报错：相对路径会让配置、凭据和缓存落到进程当前目录（通常是项目目录）
+/// 主目录：`HOME`；未设置时取 /etc/passwd 中当前 uid 的家目录。`HOME` 的检查见 `env_absolute_dir`
 pub fn home_dir() -> Result<PathBuf, String> {
-    let Some(home) = std::env::var_os("HOME") else {
-        return passwd_home();
+    env_absolute_dir("HOME")?.map_or_else(passwd_home, Ok)
+}
+
+/// 环境变量给出的目录，未设置时为 Ok(None)。
+/// 为空或不是绝对路径时报错：相对路径会让配置、凭据、缓存和 socket 落到进程当前目录（通常是项目目录）
+pub fn env_absolute_dir(name: &str) -> Result<Option<PathBuf>, String> {
+    absolute_dir(name, std::env::var_os(name))
+}
+
+fn absolute_dir(name: &str, value: Option<OsString>) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = value.map(PathBuf::from) else {
+        return Ok(None);
     };
-    let home = PathBuf::from(home);
-    if home.as_os_str().is_empty() {
-        return Err("HOME 为空".into());
+    if dir.as_os_str().is_empty() {
+        return Err(format!("{name} 为空"));
     }
-    if !home.is_absolute() {
-        return Err(format!("HOME 不是绝对路径: {}", home.display()));
+    if !dir.is_absolute() {
+        return Err(format!("{name} 不是绝对路径: {}", dir.display()));
     }
-    Ok(home)
+    Ok(Some(dir))
 }
 
 /// /etc/passwd 中当前 uid 的家目录。静态 glibc 不能调用 getpwuid（NSS），所以直接解析文件
@@ -59,6 +67,17 @@ fn passwd_lookup(text: &[u8], uid: u32) -> Option<PathBuf> {
 pub fn is_tty(fd: i32) -> bool {
     // SAFETY: isatty 只查询 fd 状态
     unsafe { libc::isatty(fd) == 1 }
+}
+
+/// sysinfo 给出的 (总内存, 空闲内存) 字节数
+pub fn system_memory() -> io::Result<(u64, u64)> {
+    // SAFETY: sysinfo 只填充传入的结构体
+    let mut si: libc::sysinfo = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sysinfo(&mut si) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unit = si.mem_unit as u64;
+    Ok((si.totalram as u64 * unit, si.freeram as u64 * unit))
 }
 
 /// 当前 Unix 时间（毫秒）
@@ -88,47 +107,59 @@ pub fn tty_columns(device: &str) -> Option<u16> {
 pub struct Options<'a> {
     /// 写入 stdin 后关闭；None 时 stdin 为 /dev/null
     pub input: Option<&'a [u8]>,
-    /// 收集 stderr；否则丢弃
+    /// 收集 stderr 到结果的 `stderr`；否则丢弃，结果的 `stderr` 为空
     pub stderr: bool,
     /// stdout 累计超过此字节数时（Node 的 maxBuffer）向进程组发 SIGTERM、不再读取 stdout，继续等待退出；
-    /// 越过上限的那块数据不交给回调
+    /// 越过上限的那块数据不交给回调（`capture` 不收集），结果的 `overflowed` 为真
     pub max_stdout: Option<usize>,
     /// 读写管道与等待退出共用的期限，None 为不限时
     pub timeout: Option<Duration>,
 }
 
-/// 子进程退出后的结果
+impl Options<'_> {
+    /// 只设期限，其余为默认值
+    pub fn timeout(t: Duration) -> Self {
+        Options { timeout: Some(t), ..Options::default() }
+    }
+}
+
+/// `run` 的结果：子进程退出后的状态
 pub struct Exit {
     pub status: ExitStatus,
-    /// 只有 `Options::stderr` 时收集
     pub stderr: Vec<u8>,
-    /// stdout 超过了 `Options::max_stdout`
     pub overflowed: bool,
 }
 
-/// 收集 stdout 的执行结果
+/// `capture` 的结果：`Exit` 加上收集的 stdout
 #[derive(Debug)]
 pub struct Captured {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
-    /// 只有 `run_capture_all` 收集，其他情况为空
     pub stderr: Vec<u8>,
+    pub overflowed: bool,
 }
 
-/// 运行命令并收集 stdout，stderr 丢弃。`input` 写入 stdin 后关闭（None 时 stdin 为 /dev/null）。期限见 `run`
-pub fn run_capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
-    capture(cmd, &Options { input, timeout: Some(timeout), ..Options::default() })
-}
-
-/// 运行命令并收集 stdout 与 stderr，stdin 为 /dev/null。期限见 `run`
-pub fn run_capture_all(cmd: &mut Command, timeout: Duration) -> io::Result<Captured> {
-    capture(cmd, &Options { stderr: true, timeout: Some(timeout), ..Options::default() })
-}
-
-fn capture(cmd: &mut Command, opts: &Options) -> io::Result<Captured> {
+/// 运行命令并收集 stdout，运行方式与期限见 `run`
+pub fn capture(cmd: &mut Command, opts: &Options) -> io::Result<Captured> {
     let mut stdout = Vec::new();
     let exit = run(cmd, opts, &mut |chunk| stdout.extend_from_slice(chunk))?;
-    Ok(Captured { status: exit.status, stdout, stderr: exit.stderr })
+    Ok(Captured { status: exit.status, stdout, stderr: exit.stderr, overflowed: exit.overflowed })
+}
+
+/// 有损 UTF-8 解码：合法 UTF-8 时原地转换，大输出不再复制一份
+pub fn lossy_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// 以新会话（setsid）启动子进程，不等待、不回收。stdin、stdout 为 /dev/null，stderr 由调用方给出。
+/// setsid 失败时子进程不会执行，返回该错误
+pub fn spawn_detached(cmd: &mut Command, stderr: Stdio) -> io::Result<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
+    // SAFETY: setsid 是 async-signal-safe，在 fork 后、exec 前的子进程中调用，不分配内存
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    cmd.spawn().map(drop)
 }
 
 /// 运行命令直到它退出且输出管道都关闭，stdout 分块交给 `on_stdout`。
@@ -349,90 +380,96 @@ fn pump(child: &mut Child, opts: &Options, deadline: Option<Instant>, on_stdout:
     Ok((err, overflowed))
 }
 
-/// 子进程测试的辅助函数：后台进程把自己的 pid 写入文件，测试确认它已结束
-#[cfg(test)]
-pub mod testing {
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
-
-    /// 进程仍在运行（不存在或已成僵尸都算结束）
-    fn running(pid: &str) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
-    }
-
-    /// 等待文件写入一整行，返回去掉换行的内容
-    pub fn read_line_when_ready(path: &Path) -> String {
-        let started = Instant::now();
-        loop {
-            if let Ok(s) = std::fs::read_to_string(path)
-                && let Some(line) = s.strip_suffix('\n')
-            {
-                return line.to_string();
-            }
-            assert!(started.elapsed() < Duration::from_secs(5), "{} 未写入", path.display());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// 等待进程结束，最多 2 秒
-    pub fn wait_stopped(pid: &str) {
-        let started = Instant::now();
-        while running(pid) {
-            assert!(started.elapsed() < Duration::from_secs(2), "进程 {pid} 未结束");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// 新建空的临时目录
-    pub fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("statusline-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::testing::{read_line_when_ready, temp_dir, wait_stopped};
     use super::*;
+    use crate::testing::{TempDir, read_line_when_ready, wait_stopped};
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
 
     #[test]
     fn capture_and_timeout() {
-        let r = run_capture(Command::new("sh").args(["-c", "cat; echo err >&2"]), Some(b"hello"), Duration::from_secs(5)).unwrap();
-        assert!(r.status.success());
-        assert_eq!(r.stdout, b"hello");
-        let e = run_capture(Command::new("sleep").arg("5"), None, Duration::from_millis(100)).unwrap_err();
+        let opts = Options { input: Some(b"hello"), ..Options::timeout(Duration::from_secs(5)) };
+        let r = capture(&mut sh("cat; echo err >&2"), &opts).unwrap();
+        assert!(r.status.success() && !r.overflowed);
+        assert_eq!((r.stdout.as_slice(), r.stderr.as_slice()), (&b"hello"[..], &b""[..]));
+        let e = capture(Command::new("sleep").arg("5"), &Options::timeout(Duration::from_millis(100))).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-        let r = run_capture(&mut Command::new("false"), None, Duration::from_secs(5)).unwrap();
+        let r = capture(&mut Command::new("false"), &Options::timeout(Duration::from_secs(5))).unwrap();
         assert!(!r.status.success());
     }
 
     #[test]
-    fn capture_all_reads_both_pipes_under_one_deadline() {
+    fn capture_reads_both_pipes_under_one_deadline() {
         // stderr 超过管道缓冲区（64 KiB）时子进程不会因写阻塞而超时
-        let script = "head -c 200000 /dev/zero >&2; echo out";
-        let r = run_capture_all(Command::new("sh").args(["-c", script]), Duration::from_secs(5)).unwrap();
+        let opts = Options { stderr: true, ..Options::timeout(Duration::from_secs(5)) };
+        let r = capture(&mut sh("head -c 200000 /dev/zero >&2; echo out"), &opts).unwrap();
         assert!(r.status.success());
         assert_eq!((r.stdout.as_slice(), r.stderr.len()), (&b"out\n"[..], 200_000));
         // 后台子孙进程持有管道时，在期限内返回超时
         let started = Instant::now();
-        let e = run_capture_all(Command::new("sh").args(["-c", "(sleep 3) & echo out"]), Duration::from_millis(300)).unwrap_err();
+        let opts = Options { stderr: true, ..Options::timeout(Duration::from_millis(300)) };
+        let e = capture(&mut sh("(sleep 3) & echo out"), &opts).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    /// Node maxBuffer 的边界：恰好达到上限正常收集，多 1 字节即超出，超出后子进程仍在写也不会卡住
+    #[test]
+    fn capture_max_stdout_boundary() {
+        const MAX: usize = 1024 * 1024;
+        let opts = Options { max_stdout: Some(MAX), ..Options::timeout(Duration::from_secs(5)) };
+        let r = capture(&mut sh("head -c 1048576 /dev/zero | tr '\\0' x"), &opts).unwrap();
+        assert!(r.status.success() && !r.overflowed);
+        assert_eq!(r.stdout.len(), MAX);
+        let r = capture(&mut sh("head -c 1048577 /dev/zero | tr '\\0' x"), &opts).unwrap();
+        assert!(r.overflowed);
+        assert!(r.stdout.len() <= MAX);
+        let r = capture(&mut sh("yes"), &opts).unwrap();
+        assert!(r.overflowed);
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&r.status), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn lossy_text_replaces_invalid_bytes() {
+        assert_eq!(lossy_text(b"ok".to_vec()), "ok");
+        assert_eq!(lossy_text(b"\xffok".to_vec()), "\u{FFFD}ok");
+    }
+
     #[test]
     fn timeout_kills_process_group() {
-        let dir = temp_dir("sys-timeout");
+        let dir = TempDir::new("sys-timeout");
         let pid_file = dir.join("pid");
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
-        let opts = Options { timeout: Some(Duration::from_millis(500)), ..Options::default() };
-        let e = run(Command::new("sh").args(["-c", &script]), &opts, &mut |_| {}).err().unwrap();
+        let e = run(&mut sh(&script), &Options::timeout(Duration::from_millis(500)), &mut |_| {}).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         wait_stopped(&read_line_when_ready(&pid_file));
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// /proc/<pid>/stat 的第 6 个字段：会话号
+    fn session_id(stat: &str) -> String {
+        let (_, rest) = stat.rsplit_once(") ").expect("stat 含进程名");
+        rest.split(' ').nth(3).expect("stat 含会话号").to_string()
+    }
+
+    #[test]
+    fn spawn_detached_starts_new_session() {
+        let dir = TempDir::new("sys-detached");
+        let (stat, err) = (dir.join("stat"), dir.join("err"));
+        let stderr = std::fs::File::create(&err).unwrap();
+        let mut cmd = sh("echo err >&2; cat /proc/$$/stat > \"$1\"");
+        spawn_detached(cmd.arg("sh").arg(&stat), stderr.into()).unwrap();
+        let child = read_line_when_ready(&stat);
+        let parent = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert_ne!(session_id(&child), session_id(&parent));
+        assert_eq!(read_line_when_ready(&err), "err");
+        // 进程组组长不能 setsid：子进程不执行，spawn 返回错误
+        let e = spawn_detached(Command::new("true").process_group(0), Stdio::null()).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EPERM));
     }
 
     #[test]
@@ -458,13 +495,14 @@ mod tests {
     fn large_stdin() {
         // 超过管道缓冲区（64 KiB）：分多次非阻塞部分写入，同时读回 stdout，不会互相阻塞
         let input: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
-        let r = run_capture(&mut Command::new("cat"), Some(&input), Duration::from_secs(5)).unwrap();
+        let opts = Options { input: Some(&input), ..Options::timeout(Duration::from_secs(5)) };
+        let r = capture(&mut Command::new("cat"), &opts).unwrap();
         assert!(r.status.success());
         assert!(r.stdout == input);
         // 子进程不读 stdin 就退出：写端收到 BrokenPipe，按写完处理
-        let r = run_capture(Command::new("sh").args(["-c", "exit 3"]), Some(&input), Duration::from_secs(5)).unwrap();
+        let r = capture(&mut sh("exit 3"), &opts).unwrap();
         assert_eq!(r.status.code(), Some(3));
-        let r = run_capture(Command::new("sh").args(["-c", "head -c 10"]), Some(&input), Duration::from_secs(5)).unwrap();
+        let r = capture(&mut sh("head -c 10"), &opts).unwrap();
         assert_eq!(r.stdout, &input[..10]);
     }
 
@@ -518,7 +556,7 @@ mod tests {
             let r = run(Command::new("sh").args(["-c", &script]), &Options::default(), &mut |_| {});
             panic!("子进程应被 SIGTERM 结束: {:?}", r.map(|e| e.status));
         }
-        let dir = temp_dir("sys-forward");
+        let dir = TempDir::new("sys-forward");
         let pid_file = dir.join("pid");
         let mut test = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "sys::tests::termination_reaches_child_group", "--test-threads=1"])
@@ -535,7 +573,6 @@ mod tests {
         let status = test.wait().unwrap();
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGTERM));
         wait_stopped(&sleep_pid);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -546,5 +583,14 @@ mod tests {
         assert_eq!(passwd_lookup(text, 7), None);
         assert_eq!(passwd_lookup(text, 8), None);
         assert_eq!(passwd_lookup(text, 9), None);
+    }
+
+    #[test]
+    fn env_dir_must_be_absolute() {
+        let dir = |value: Option<&str>| absolute_dir("CODEX_HOME", value.map(OsString::from));
+        assert_eq!(dir(None), Ok(None));
+        assert_eq!(dir(Some("/data/codex")), Ok(Some(PathBuf::from("/data/codex"))));
+        assert_eq!(dir(Some("")), Err("CODEX_HOME 为空".into()));
+        assert_eq!(dir(Some("codex")), Err("CODEX_HOME 不是绝对路径: codex".into()));
     }
 }

@@ -232,14 +232,11 @@ fn find_line_start(file: &File, before: u64, buf: &mut [u8]) -> io::Result<u64> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::testing::TempDir;
 
-    fn temp(name: &str, content: &[u8]) -> (std::path::PathBuf, File) {
-        let dir = std::env::temp_dir().join(format!("statusline-jsonl-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("t.jsonl");
-        std::fs::File::create(&p).unwrap().write_all(content).unwrap();
-        let f = File::open(&p).unwrap();
+    fn temp(name: &str, content: &[u8]) -> (TempDir, File) {
+        let dir = TempDir::new(&format!("jsonl-{name}"));
+        let f = File::open(dir.write("t.jsonl", content)).unwrap();
         (dir, f)
     }
 
@@ -255,7 +252,7 @@ mod tests {
 
     #[test]
     fn forward_handles_long_lines_and_partial_tail() {
-        let (dir, f) = temp("fwd", &content());
+        let (_dir, f) = temp("fwd", &content());
         let mut seen = Vec::new();
         for_each_line(&f, 0, true, |l| seen.push((l.entry.map(|e| e.kind), l.agents, l.complete))).unwrap();
         use super::super::entry::Kind::*;
@@ -275,14 +272,13 @@ mod tests {
         let offset = memchr::memmem::find(&content(), b"{\"type\":\"system\"").unwrap() as u64;
         for_each_line(&f, offset, false, |l| kinds.push(l.entry.map(|e| e.kind))).unwrap();
         assert_eq!(kinds, vec![Some(System), None]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn backward_visits_lines_in_reverse() {
         let mut c = content();
         c.extend_from_slice(b",\"x\":1}\n");
-        let (dir, f) = temp("rev", &c);
+        let (_dir, f) = temp("rev", &c);
         let mut kinds = Vec::new();
         for_each_line_rev(&f, c.len() as u64, |e| {
             kinds.push(e.map(|e| e.kind));
@@ -298,6 +294,5 @@ mod tests {
         })
         .unwrap();
         assert_eq!(first, vec![false, true]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

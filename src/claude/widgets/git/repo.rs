@@ -215,10 +215,10 @@ impl Repo {
         v
     }
 
-    /// 运行 git，stdout 分块交给 sink，stderr 丢弃。返回是否成功退出；无法启动、读取失败、超时都算失败
-    fn run_git(&self, args: &[&str], c_locale: bool, sink: &mut dyn FnMut(&[u8])) -> bool {
+    /// 在 cwd 执行的 git 命令；不可运行时为 None
+    fn git_command(&self, args: &[&str], c_locale: bool) -> Option<Command> {
         if !self.runnable {
-            return false;
+            return None;
         }
         let mut cmd = Command::new("git");
         // GIT_OPTIONAL_LOCKS=0：git status 不刷新 index，避免 index mtime 变化让缓存失效
@@ -229,19 +229,24 @@ impl Repo {
         if let Some(c) = &self.cwd {
             cmd.current_dir(c);
         }
-        let opts = sys::Options { timeout: Some(GIT_TIMEOUT), ..sys::Options::default() };
-        sys::run(&mut cmd, &opts, sink).is_ok_and(|exit| exit.status.success())
+        Some(cmd)
+    }
+
+    /// 运行 git，stdout 分块交给 sink，stderr 丢弃。返回是否成功退出；无法启动、读取失败、超时都算失败
+    fn run_git(&self, args: &[&str], c_locale: bool, sink: &mut dyn FnMut(&[u8])) -> bool {
+        let Some(mut cmd) = self.git_command(args, c_locale) else {
+            return false;
+        };
+        sys::run(&mut cmd, &sys::Options::timeout(GIT_TIMEOUT), sink).is_ok_and(|exit| exit.status.success())
     }
 
     /// 成功且输出非空时返回去掉结尾空白的文本
     fn git_text(&self, args: &[&str], c_locale: bool) -> Option<String> {
-        let mut bytes = Vec::new();
-        if !self.run_git(args, c_locale, &mut |chunk| bytes.extend_from_slice(chunk)) {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.trim_end_matches(is_js_space);
-        (!text.is_empty()).then(|| text.to_string())
+        let mut cmd = self.git_command(args, c_locale)?;
+        let c = sys::capture(&mut cmd, &sys::Options::timeout(GIT_TIMEOUT)).ok().filter(|c| c.status.success())?;
+        let mut text = sys::lossy_text(c.stdout);
+        text.truncate(text.trim_end_matches(is_js_space).len());
+        (!text.is_empty()).then_some(text)
     }
 
     /// cwd 是否在 git 工作树内
@@ -565,7 +570,7 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
     fn persistent_cache() {
         use crate::claude::widgets::testing::{Fixture, NOW_MS};
         use std::time::{Duration, SystemTime};
-        let dir = crate::sys::testing::temp_dir("git-persist");
+        let dir = crate::testing::TempDir::new("git-persist");
         let work = dir.join("work");
         let cache_dir = dir.join("cache");
         fs::create_dir_all(&work).unwrap();
@@ -609,17 +614,15 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         assert_eq!(sha(0, NOW_MS), "cached");
         touch("index");
         assert_eq!(sha(0, NOW_MS), real);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn git_file_pointer() {
-        let dir = std::env::temp_dir().join(format!("statusline-gitfile-{}", std::process::id()));
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join(".git"), "  GitDir:  ../store/g \n").unwrap();
+        let dir = crate::testing::TempDir::new("gitfile");
+        fs::create_dir(dir.join("sub")).unwrap();
+        dir.write(".git", "  GitDir:  ../store/g \n");
         assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g"))));
-        fs::write(dir.join(".git"), "gitdir: a\nextra").unwrap();
+        dir.write(".git", "gitdir: a\nextra");
         assert_eq!(discover_git_dir(&dir), None);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

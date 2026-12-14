@@ -12,7 +12,6 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -191,24 +190,9 @@ fn schedule_refresh(cwd: &str, cache_path: &Path, include_checks: bool, now_ms: 
     let Some(lock) = create_lock(cache_path, now_ms) else {
         return;
     };
-    let spawned = std::env::current_exe().and_then(|exe| {
-        let mut cmd = Command::new(exe);
-        cmd.arg(REVIEW_REFRESH_FLAG)
-            .arg(cwd)
-            .arg(if include_checks { "checks" } else { "metadata" })
-            .arg(&lock)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: setsid 是 async-signal-safe，在 fork 后的子进程中调用
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        cmd.spawn()
-    });
+    let mode = if include_checks { "checks" } else { "metadata" };
+    let spawned = std::env::current_exe()
+        .and_then(|exe| sys::spawn_detached(Command::new(exe).arg(REVIEW_REFRESH_FLAG).arg(cwd).arg(mode).arg(&lock), Stdio::null()));
     if spawned.is_err() {
         let _ = fs::remove_file(&lock);
     }
@@ -242,7 +226,7 @@ fn nonempty(s: String) -> Option<String> {
 fn git_for_cache(args: &[&str], cwd: &str) -> String {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(cwd);
-    match sys::run_capture(&mut cmd, None, CLI_TIMEOUT) {
+    match sys::capture(&mut cmd, &sys::Options::timeout(CLI_TIMEOUT)) {
         Ok(c) if c.status.success() => String::from_utf8_lossy(&c.stdout).trim_matches(is_js_space).to_string(),
         _ => String::new(),
     }
@@ -265,7 +249,7 @@ fn named_provider(host: &str) -> Option<&'static str> {
 /// `ssh -G -- <host>` 中的 hostname（SSH 别名解析），失败时用原主机名。
 /// `--` 使以 `-` 开头的主机名（来自 remote URL）不会被当作 ssh 选项
 fn resolve_ssh_alias(host: &str) -> String {
-    if let Ok(c) = sys::run_capture(Command::new("ssh").args(["-G", "--", host]), None, CLI_TIMEOUT)
+    if let Ok(c) = sys::capture(Command::new("ssh").args(["-G", "--", host]), &sys::Options::timeout(CLI_TIMEOUT))
         && c.status.success()
     {
         let out = String::from_utf8_lossy(&c.stdout);
@@ -301,11 +285,12 @@ fn cli_available(cli: &str, deadline: Instant) -> bool {
     let Some(timeout) = remaining(deadline) else {
         return false;
     };
-    sys::run_capture(Command::new(cli).arg("--version"), None, timeout).is_ok_and(|c| c.status.success())
+    sys::capture(Command::new(cli).arg("--version"), &sys::Options::timeout(timeout)).is_ok_and(|c| c.status.success())
 }
 
 fn cli_authed(cli: &str, host: &str) -> bool {
-    sys::run_capture(Command::new(cli).args(["auth", "status", "--hostname", host]), None, CLI_TIMEOUT).is_ok_and(|c| c.status.success())
+    sys::capture(Command::new(cli).args(["auth", "status", "--hostname", host]), &sys::Options::timeout(CLI_TIMEOUT))
+        .is_ok_and(|c| c.status.success())
 }
 
 fn provider_candidates(host: Option<&str>) -> Vec<&'static str> {
@@ -329,7 +314,7 @@ fn query_json(cli: &str, args: &[&str], cwd: &str, deadline: Instant) -> Result<
     let timeout = remaining(deadline).ok_or(QueryError::Other)?;
     let mut cmd = Command::new(cli);
     cmd.args(args).current_dir(cwd);
-    let c = sys::run_capture(&mut cmd, None, timeout).map_err(|_| QueryError::Other)?;
+    let c = sys::capture(&mut cmd, &sys::Options::timeout(timeout)).map_err(|_| QueryError::Other)?;
     if !c.status.success() {
         return Err(QueryError::Exit);
     }
@@ -653,14 +638,13 @@ mod tests {
     #[test]
     fn cache_written_atomically_and_private() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("statusline-review-{}", std::process::id()));
+        let dir = crate::testing::TempDir::new("review");
         let path = dir.join("sub/git-review-x.json");
         write_cache(&path, None, false);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir.join("sub")), mode(&path)), (0o700, 0o600));
         assert_eq!(read_cache(&path, sys::now_ms()).map(|c| (c.data, c.checks_queried, c.stale)), Some((None, true, false)));
         assert_eq!(fs::read_dir(dir.join("sub")).unwrap().count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

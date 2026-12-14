@@ -375,7 +375,7 @@ pub(super) mod tests {
     use std::io::Write;
 
     use super::*;
-    use crate::codex::tests::{TempDir, temp_dir};
+    use crate::testing::TempDir;
 
     fn opt(value: Option<i64>) -> String {
         value.map_or("null".into(), |v| v.to_string())
@@ -482,7 +482,7 @@ pub(super) mod tests {
 
     impl Rollout {
         pub(crate) fn new() -> Self {
-            let home = temp_dir("rollout");
+            let home = TempDir::new("rollout");
             let path = home.join("rollout.jsonl");
             Connection::open(home.join("state_5.sqlite"))
                 .unwrap()
@@ -669,7 +669,7 @@ pub(super) mod tests {
 
     #[test]
     fn missing_database_is_an_error() {
-        let home = temp_dir("nodb");
+        let home = TempDir::new("nodb");
         let mut rate = TurnRate::new("a".into());
         assert!(matches!(rate.update(&home, "ready", 0.0), Err(Error::Sql(_))));
         // 暂停期间不再查询，沿用同一个错误。

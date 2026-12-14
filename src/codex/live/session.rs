@@ -387,7 +387,7 @@ mod tests {
 
     use super::super::{Observer, TIMING, Timing};
     use super::*;
-    use crate::codex::tests::temp_dir;
+    use crate::testing::TempDir;
 
     const FAST: Timing = Timing { resume_retry: 0.01, ..TIMING };
 
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn missing_daemon_keeps_state_label() {
-        let temp = temp_dir("refused");
+        let temp = TempDir::new("refused");
         // 连接不是 socket 的路径时返回 ECONNREFUSED。关闭的监听 socket 可能被并行测试 fork 的子进程短暂持有。
         let refused = temp.join("refused.sock");
         std::fs::write(&refused, "").unwrap();
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn session_failure_releases_state() {
-        let temp = temp_dir("session");
+        let temp = TempDir::new("session");
         let socket = temp.join("daemon.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let observer = Observer::new("a".into());
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn recycled_connection_resumes_subscription() {
-        let temp = temp_dir("recycle");
+        let temp = TempDir::new("recycle");
         let socket = temp.join("daemon.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let observer = Observer::with_timing("a".into(), FAST);

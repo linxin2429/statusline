@@ -304,13 +304,8 @@ fn memory_usage() -> Result<(u64, u64), RenderError> {
     let (total, free) = match (total, free) {
         (Some(t), Some(f)) => (t, f),
         _ => {
-            // SAFETY: sysinfo 只填充传入的结构体
-            let mut si: libc::sysinfo = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sysinfo(&mut si) } != 0 {
-                return Err(RenderError::new(format!("sysinfo: {}", std::io::Error::last_os_error())));
-            }
-            let unit = si.mem_unit as u64;
-            (total.unwrap_or(si.totalram as u64 * unit), free.unwrap_or(si.freeram as u64 * unit))
+            let (sys_total, sys_free) = crate::sys::system_memory().map_err(|e| RenderError::new(format!("sysinfo: {e}")))?;
+            (total.unwrap_or(sys_total), free.unwrap_or(sys_free))
         }
     };
     Ok((total.saturating_sub(free), total))

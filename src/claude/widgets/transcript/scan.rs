@@ -473,6 +473,7 @@ impl Sink for SubagentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::fs;
 
     fn feed_all<S: Sink>(lines: &str) -> S {
@@ -561,10 +562,9 @@ mod tests {
 
     #[test]
     fn incremental_scan_matches_full_scan() {
-        let home = std::env::temp_dir().join(format!("statusline-scan-{}", std::process::id()));
+        let home = TempDir::new("scan");
         let root = home.join("cache");
         let path = home.join("t.jsonl");
-        fs::create_dir_all(&home).unwrap();
         let lines = [
             r#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","toolUseResult":{"agentId":"a1"}}"#,
             r#"{"type":"assistant","timestamp":"2026-01-01T00:00:10.000Z","message":{"usage":{"input_tokens":5,"output_tokens":7},"stop_reason":"end_turn"}}"#,
@@ -609,13 +609,12 @@ mod tests {
         assert_eq!(duration(&scan(&path, &root).unwrap()), 0.0);
         assert!(scan::<MainState>(&home.join("missing.jsonl"), &root).is_none());
         assert!(scan::<MainState>(&home, &root).is_none());
-        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
     fn path_resolved_by_os() {
         // link/../t.jsonl：操作系统解析到 real/t.jsonl，字面规范化会得到另一个 t.jsonl
-        let home = std::env::temp_dir().join(format!("statusline-scan-link-{}", std::process::id()));
+        let home = TempDir::new("scan-link");
         let root = home.join("cache");
         fs::create_dir_all(home.join("real/sub")).unwrap();
         std::os::unix::fs::symlink(home.join("real/sub"), home.join("link")).unwrap();
@@ -629,6 +628,5 @@ mod tests {
             let s: MainState = scan(&home.join("t.jsonl"), &root).unwrap();
             assert_eq!(s.token_metrics().input_tokens, 5.0);
         }
-        fs::remove_dir_all(&home).unwrap();
     }
 }

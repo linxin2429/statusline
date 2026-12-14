@@ -361,7 +361,7 @@ mod tests {
 
     use super::*;
     use crate::codex::average::tests::{Rollout, message, record, started_rate, task_started};
-    use crate::codex::tests::{TempDir, temp_dir};
+    use crate::testing::{TempDir, script, serial};
 
     const NOW: f64 = 1000.0;
     const ITEMS: [&str; 3] = ["model-with-reasoning", "used-tokens", "git-branch"];
@@ -390,7 +390,7 @@ mod tests {
 
     // 会话 a 已有一条 24 tok/s 的消息，不查询 SQLite，不启动观察端线程。
     fn fixture(agent: &str, repository: Option<(&str, Option<PathBuf>)>, live: Option<&str>) -> Fixture {
-        let home = temp_dir("status");
+        let home = TempDir::new("status");
         let mut state = State::new(home.to_path_buf());
         let mut turn = started_rate();
         turn.consume(&serde_json::from_str(&message("final", Some(24), Some(0), Some(1000))).unwrap()).unwrap();
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn context_and_branch() {
-        let temp = temp_dir("head");
+        let temp = TempDir::new("head");
         let head = temp.join("HEAD");
         std::fs::write(&head, "0123456789abcdef\n").unwrap();
         let mut fixture = fixture("ready", Some(("work", Some(head))), None);
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn pull_request_needs_network() {
-        let temp = temp_dir("pr");
+        let temp = TempDir::new("pr");
         let head = temp.join("HEAD");
         std::fs::write(&head, "ref: refs/heads/feature\n").unwrap();
         let mut fixture = fixture("ready", Some(("work", Some(head))), None);
@@ -482,12 +482,12 @@ mod tests {
 
     #[test]
     fn pull_request_queried_in_background() {
-        let _serial = git::tests::serial();
-        let temp = temp_dir("pr-background");
+        let _serial = serial();
+        let temp = TempDir::new("pr-background");
         let cwd = temp.to_str().unwrap();
         let mut state = State::new(temp.to_path_buf());
-        let fail = git::tests::script(&temp, "fail", "sleep 0.3; echo 'HTTP 502' >&2; exit 1");
-        let open = git::tests::script(&temp, "open", "echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
+        let fail = script(&temp, "fail", "sleep 0.3; echo 'HTTP 502' >&2; exit 1");
+        let open = script(&temp, "open", "echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
         let link = json!({"type": "link", "props": {"href": "u"}, "children": ["PR #7"]});
         let failures = |state: &State| state.log.lines.iter().filter(|line| *line == "PR 查询失败 HTTP 502").count();
 
@@ -506,7 +506,7 @@ mod tests {
         // 下个周期查询期间显示上次的结果，成功后清除失败记录。
         assert_eq!(settled(&mut state, cwd, 1, Some("PR 不可用".into())), Some(link.clone()));
         // 恢复后再次失败时重新记录。
-        state.gh = git::tests::script(&temp, "fail-again", "echo 'HTTP 502' >&2; exit 1");
+        state.gh = script(&temp, "fail-again", "echo 'HTTP 502' >&2; exit 1");
         assert_eq!(settled(&mut state, cwd, 2, Some(link)), Some("PR 不可用".into()));
         assert_eq!(failures(&state), 2);
     }
