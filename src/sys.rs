@@ -418,22 +418,6 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
-    /// Node maxBuffer 的边界：恰好达到上限正常收集，多 1 字节即超出，超出后子进程仍在写也不会卡住
-    #[test]
-    fn capture_max_stdout_boundary() {
-        const MAX: usize = 1024 * 1024;
-        let opts = Options { max_stdout: Some(MAX), ..Options::timeout(Duration::from_secs(5)) };
-        let r = capture(&mut sh("head -c 1048576 /dev/zero | tr '\\0' x"), &opts).unwrap();
-        assert!(r.status.success() && !r.overflowed);
-        assert_eq!(r.stdout.len(), MAX);
-        let r = capture(&mut sh("head -c 1048577 /dev/zero | tr '\\0' x"), &opts).unwrap();
-        assert!(r.overflowed);
-        assert!(r.stdout.len() <= MAX);
-        let r = capture(&mut sh("yes"), &opts).unwrap();
-        assert!(r.overflowed);
-        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&r.status), Some(libc::SIGTERM));
-    }
-
     #[test]
     fn lossy_text_replaces_invalid_bytes() {
         assert_eq!(lossy_text(b"ok".to_vec()), "ok");
@@ -472,21 +456,21 @@ mod tests {
         assert_eq!(e.raw_os_error(), Some(libc::EPERM));
     }
 
+    /// Node maxBuffer 的边界
     #[test]
     fn stdout_limit() {
-        let mut got = 0;
-        let opts = Options { max_stdout: Some(100_000), ..Options::default() };
-        let r = run(Command::new("sh").args(["-c", "yes | head -c 100000"]), &opts, &mut |c| got += c.len()).unwrap();
+        let opts = Options { max_stdout: Some(100_000), ..Options::timeout(Duration::from_secs(5)) };
         // 恰好达到上限不算超出
+        let r = capture(&mut sh("yes | head -c 100000"), &opts).unwrap();
         assert!(!r.overflowed && r.status.success());
-        assert_eq!(got, 100_000);
-        let mut got = 0;
-        let opts = Options { max_stdout: Some(100_000), timeout: Some(Duration::from_secs(5)), ..Options::default() };
+        assert_eq!(r.stdout.len(), 100_000);
+        // 多 1 字节即超出，越过上限的数据不收集
+        let r = capture(&mut sh("yes | head -c 100001"), &opts).unwrap();
+        assert!(r.overflowed && r.stdout.len() <= 100_000);
+        // 超出后子进程仍在写：整个进程组收到 SIGTERM，不会卡住
         let started = Instant::now();
-        let r = run(Command::new("sh").args(["-c", "yes; sleep 5"]), &opts, &mut |c| got += c.len()).unwrap();
-        // 超出时整个进程组收到 SIGTERM，越过上限的数据不交给回调
-        assert!(r.overflowed);
-        assert!(got <= 100_000);
+        let r = capture(&mut sh("yes; sleep 5"), &opts).unwrap();
+        assert!(r.overflowed && r.stdout.len() <= 100_000);
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&r.status), Some(libc::SIGTERM));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
@@ -553,7 +537,7 @@ mod tests {
         const ENV: &str = "STATUSLINE_SYS_FORWARD_PID_FILE";
         if let Some(pid_file) = std::env::var_os(ENV) {
             let script = format!("sleep 30 & echo $! > '{}'; wait", Path::new(&pid_file).display());
-            let r = run(Command::new("sh").args(["-c", &script]), &Options::default(), &mut |_| {});
+            let r = run(&mut sh(&script), &Options::default(), &mut |_| {});
             panic!("子进程应被 SIGTERM 结束: {:?}", r.map(|e| e.status));
         }
         let dir = TempDir::new("sys-forward");
