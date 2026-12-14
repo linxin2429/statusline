@@ -56,19 +56,6 @@ fn write_with(path: &Path, write: impl FnOnce(&mut io::BufWriter<fs::File>) -> i
     result
 }
 
-/// 文件修改时间距今的毫秒数（文件不存在时为 None），用于按 TTL 判断缓存是否过期
-pub fn age_ms(path: &Path) -> io::Result<Option<i64>> {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            let modified = meta.modified()?;
-            let age = std::time::SystemTime::now().duration_since(modified).unwrap_or_default();
-            Ok(Some(age.as_millis() as i64))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,7 +68,6 @@ mod tests {
         assert_eq!(read_json::<Vec<i32>>(&p).unwrap(), Some(vec![1, 2, 3]));
         assert_eq!(read_json::<String>(&p).unwrap(), None);
         assert_eq!(read_json::<Vec<i32>>(&dir.join("missing.json")).unwrap(), None);
-        assert!(age_ms(&p).unwrap().unwrap() >= 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

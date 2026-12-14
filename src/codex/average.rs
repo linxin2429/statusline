@@ -45,12 +45,7 @@ impl From<rusqlite::Error> for Error {
 }
 
 // 只读打开，查询完即关闭。
-fn lookup<T: FromSql>(
-    home: &Path,
-    database: &str,
-    query: &str,
-    thread: &str,
-) -> rusqlite::Result<Option<T>> {
+fn lookup<T: FromSql>(home: &Path, database: &str, query: &str, thread: &str) -> rusqlite::Result<Option<T>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(home.join(database), flags)?;
     db.busy_timeout(Duration::from_millis(300))?;
@@ -87,12 +82,7 @@ impl TurnRate {
         }
     }
 
-    fn lookup<T: FromSql>(
-        &mut self,
-        home: &Path,
-        database: &str,
-        query: &str,
-    ) -> rusqlite::Result<Option<T>> {
+    fn lookup<T: FromSql>(&mut self, home: &Path, database: &str, query: &str) -> rusqlite::Result<Option<T>> {
         #[cfg(test)]
         {
             self.lookups += 1;
@@ -111,9 +101,7 @@ impl TurnRate {
         if event.turn_id.as_ref().and_then(Option::as_deref) != Some(turn) {
             return Ok(());
         }
-        if event.kind != Kind::ItemCompleted
-            || event.thread_id.as_deref() != Some(self.thread.as_str())
-        {
+        if event.kind != Kind::ItemCompleted || event.thread_id.as_deref() != Some(self.thread.as_str()) {
             return Ok(());
         }
         let item = event.item.as_ref().ok_or("item_completed 缺少 item")?;
@@ -155,11 +143,7 @@ impl TurnRate {
     fn refresh(&mut self, home: &Path, now: f64) -> Result<(), Error> {
         let path = match &self.path {
             Some(path) => path.clone(),
-            None => match self.lookup::<String>(
-                home,
-                "state_5.sqlite",
-                "SELECT rollout_path FROM threads WHERE id=?",
-            )? {
+            None => match self.lookup::<String>(home, "state_5.sqlite", "SELECT rollout_path FROM threads WHERE id=?")? {
                 None => {
                     self.paused_until = now + LOOKUP_PAUSE;
                     return Ok(());
@@ -175,14 +159,11 @@ impl TurnRate {
         if self.offset == 0 || self.offset > size {
             let query = "SELECT rollout_byte_offset FROM thread_turns WHERE thread_id=? \
                          ORDER BY rollout_ordinal DESC LIMIT 1";
-            let Some(Some(offset)) =
-                self.lookup::<Option<i64>>(home, "thread_history_1.sqlite", query)?
-            else {
+            let Some(Some(offset)) = self.lookup::<Option<i64>>(home, "thread_history_1.sqlite", query)? else {
                 self.paused_until = now + LOOKUP_PAUSE;
                 return Ok(());
             };
-            self.offset = u64::try_from(offset)
-                .map_err(|_| Error::Format(format!("rollout 偏移为负数 {offset}")))?;
+            self.offset = u64::try_from(offset).map_err(|_| Error::Format(format!("rollout 偏移为负数 {offset}")))?;
             self.messages.clear();
             self.turn = None;
         }
@@ -348,15 +329,7 @@ impl<'de> Visitor<'de> for EventVisitor {
 
     // payload 是按 type 标记的枚举，type 在首位。
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Event, A::Error> {
-        let mut event = Event {
-            kind: Kind::Other,
-            turn_id: None,
-            thread_id: None,
-            item: None,
-            tokens: None,
-            start: None,
-            end: None,
-        };
+        let mut event = Event { kind: Kind::Other, turn_id: None, thread_id: None, item: None, tokens: None, start: None, end: None };
         match map.next_key::<EventKey>()? {
             None => return Ok(event),
             Some(EventKey::Type) => {}
@@ -399,12 +372,7 @@ pub(super) mod tests {
         value.map_or("null".into(), |v| v.to_string())
     }
 
-    pub(crate) fn message(
-        key: &str,
-        tokens: Option<i64>,
-        start: Option<i64>,
-        end: Option<i64>,
-    ) -> String {
+    pub(crate) fn message(key: &str, tokens: Option<i64>, start: Option<i64>, end: Option<i64>) -> String {
         format!(
             r#"{{"type":"item_completed","thread_id":"a","turn_id":"one","item":{{"type":"AgentMessage","id":"{key}","content":[{{"type":"Text","text":"hi"}}]}},"content_token_count":{},"started_at_ms":{},"completed_at_ms":{}}}"#,
             opt(tokens),
@@ -438,33 +406,13 @@ pub(super) mod tests {
     #[test]
     fn weighted_average() {
         let mut rate = started_rate();
-        feed(
-            &mut rate,
-            message("first", Some(18), Some(2000), Some(3000)),
-        );
+        feed(&mut rate, message("first", Some(18), Some(2000), Some(3000)));
         assert_eq!(rate.label("working"), "Working");
-        feed(
-            &mut rate,
-            message("first", Some(18), Some(2000), Some(3000)),
-        );
-        feed(
-            &mut rate,
-            message("other", Some(100), Some(3500), Some(5000))
-                .replace(r#""thread_id":"a""#, r#""thread_id":"b""#),
-        );
-        feed(
-            &mut rate,
-            message("tool", Some(100), Some(3500), Some(5000))
-                .replace("AgentMessage", "CommandExecution"),
-        );
-        feed(
-            &mut rate,
-            message("final", Some(42), Some(50000), Some(53000)),
-        );
-        feed(
-            &mut rate,
-            r#"{"type":"task_complete","turn_id":"one"}"#.into(),
-        );
+        feed(&mut rate, message("first", Some(18), Some(2000), Some(3000)));
+        feed(&mut rate, message("other", Some(100), Some(3500), Some(5000)).replace(r#""thread_id":"a""#, r#""thread_id":"b""#));
+        feed(&mut rate, message("tool", Some(100), Some(3500), Some(5000)).replace("AgentMessage", "CommandExecution"));
+        feed(&mut rate, message("final", Some(42), Some(50000), Some(53000)));
+        feed(&mut rate, r#"{"type":"task_complete","turn_id":"one"}"#.into());
         assert_eq!(rate.label("ready"), "15.0 tok/s avg");
         assert_eq!(rate.label("waiting"), "Waiting");
         assert_eq!(rate.label("thinking"), "Thinking");
@@ -479,19 +427,10 @@ pub(super) mod tests {
         // 本机真实记录：6 个 token 在 1 ms 内整段到达。
         feed(&mut rate, message("burst", Some(6), Some(1000), Some(1001)));
         assert_eq!(rate.label("ready"), "");
-        feed(
-            &mut rate,
-            message("short", Some(29), Some(2000), Some(2004)),
-        );
-        feed(
-            &mut rate,
-            message("final", Some(911), Some(3000), Some(21261)),
-        );
+        feed(&mut rate, message("short", Some(29), Some(2000), Some(2004)));
+        feed(&mut rate, message("final", Some(911), Some(3000), Some(21261)));
         assert_eq!(rate.label("ready"), "49.9 tok/s avg");
-        feed(
-            &mut rate,
-            message("edge", Some(10), Some(30000), Some(31000)),
-        );
+        feed(&mut rate, message("edge", Some(10), Some(30000), Some(31000)));
         assert_eq!(rate.label("ready"), "47.8 tok/s avg");
     }
 
@@ -502,22 +441,16 @@ pub(super) mod tests {
             feed(&mut rate, message("ignored", tokens, start, end));
             assert_eq!(rate.label("ready"), "");
         }
-        for (tokens, start, end) in [
-            (None, Some(0), Some(2500)),
-            (Some(20), Some(0), None),
-            (Some(20), None, Some(3000)),
-            (Some(20), Some(3000), Some(2000)),
-        ] {
+        for (tokens, start, end) in
+            [(None, Some(0), Some(2500)), (Some(20), Some(0), None), (Some(20), None, Some(3000)), (Some(20), Some(3000), Some(2000))]
+        {
             rate.messages.clear();
             feed(&mut rate, message("bad", tokens, start, end));
             assert_eq!(rate.label("ready"), "计时不可用");
         }
         // 缺少 content_token_count 键与 null 相同。
         rate.messages.clear();
-        feed(
-            &mut rate,
-            message("bad", None, Some(0), Some(2500)).replace(r#""content_token_count":null,"#, ""),
-        );
+        feed(&mut rate, message("bad", None, Some(0), Some(2500)).replace(r#""content_token_count":null,"#, ""));
         assert_eq!(rate.label("ready"), "计时不可用");
     }
 
@@ -527,15 +460,8 @@ pub(super) mod tests {
         feed(&mut rate, message("early", Some(30), Some(0), Some(2000)));
         assert_eq!(rate.label("ready"), "");
         // turn_id 为 null 的轮次不计入。
-        feed(
-            &mut rate,
-            r#"{"type":"task_started","turn_id":null}"#.into(),
-        );
-        feed(
-            &mut rate,
-            message("early", Some(30), Some(0), Some(2000))
-                .replace(r#""turn_id":"one""#, r#""turn_id":null"#),
-        );
+        feed(&mut rate, r#"{"type":"task_started","turn_id":null}"#.into());
+        feed(&mut rate, message("early", Some(30), Some(0), Some(2000)).replace(r#""turn_id":"one""#, r#""turn_id":null"#));
         assert_eq!(rate.label("ready"), "");
         assert!(rate.consume(&event(r#"{"type":"task_started"}"#)).is_err());
     }
@@ -551,10 +477,7 @@ pub(super) mod tests {
             let path = home.join("rollout.jsonl");
             Connection::open(home.join("state_5.sqlite"))
                 .unwrap()
-                .execute(
-                    "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)",
-                    [],
-                )
+                .execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)", [])
                 .unwrap();
             Connection::open(home.join("thread_history_1.sqlite"))
                 .unwrap()
@@ -569,19 +492,11 @@ pub(super) mod tests {
 
         pub(crate) fn register(&self, turns: &[(&str, Option<i64>)]) {
             let db = Connection::open(self.home.join("state_5.sqlite")).unwrap();
-            db.execute(
-                "INSERT OR REPLACE INTO threads VALUES ('a', ?)",
-                [self.path.to_str().unwrap()],
-            )
-            .unwrap();
+            db.execute("INSERT OR REPLACE INTO threads VALUES ('a', ?)", [self.path.to_str().unwrap()]).unwrap();
             let db = Connection::open(self.home.join("thread_history_1.sqlite")).unwrap();
             db.execute("DELETE FROM thread_turns", []).unwrap();
             for (ordinal, (turn, offset)) in turns.iter().enumerate() {
-                db.execute(
-                    "INSERT INTO thread_turns VALUES ('a', ?, ?, ?)",
-                    rusqlite::params![turn, ordinal as i64, offset],
-                )
-                .unwrap();
+                db.execute("INSERT INTO thread_turns VALUES ('a', ?, ?, ?)", rusqlite::params![turn, ordinal as i64, offset]).unwrap();
             }
         }
 
@@ -590,12 +505,7 @@ pub(super) mod tests {
         }
 
         fn append(&self, bytes: &[u8]) {
-            OpenOptions::new()
-                .append(true)
-                .open(&self.path)
-                .unwrap()
-                .write_all(bytes)
-                .unwrap();
+            OpenOptions::new().append(true).open(&self.path).unwrap().write_all(bytes).unwrap();
         }
     }
 
@@ -610,10 +520,7 @@ pub(super) mod tests {
         let rollout = Rollout::new();
         let mut rate = TurnRate::new("a".into());
         let mut first = record(&task_started("zero"));
-        first.extend(record(
-            &message("old", Some(99), Some(0), Some(1000))
-                .replace(r#""turn_id":"one""#, r#""turn_id":"zero""#),
-        ));
+        first.extend(record(&message("old", Some(99), Some(0), Some(1000)).replace(r#""turn_id":"one""#, r#""turn_id":"zero""#)));
         let mut latest = br#"{"timestamp":"t","type":"response_item","payload":{"type":"message","content":[]}}"#.to_vec();
         latest.extend(b"\n");
         latest.extend(record(&task_started("one")));
@@ -641,23 +548,14 @@ pub(super) mod tests {
     fn truncated_rollout_reseeks() {
         let rollout = Rollout::new();
         let mut rate = TurnRate::new("a".into());
-        rollout.write(
-            &[
-                record(&task_started("one")),
-                record(&message("m", Some(30), Some(0), Some(1500))),
-            ]
-            .concat(),
-        );
+        rollout.write(&[record(&task_started("one")), record(&message("m", Some(30), Some(0), Some(1500)))].concat());
         rollout.register(&[("one", Some(0))]);
         update(&mut rate, &rollout, "ready");
         assert_eq!(rate.label("ready"), "20.0 tok/s avg");
         rollout.write(&record(&task_started("two")));
         rollout.register(&[("two", Some(0))]);
         update(&mut rate, &rollout, "ready");
-        assert_eq!(
-            (rate.turn.as_deref(), rate.label("ready").as_str()),
-            (Some("two"), "")
-        );
+        assert_eq!((rate.turn.as_deref(), rate.label("ready").as_str()), (Some("two"), ""));
     }
 
     #[test]
@@ -703,22 +601,10 @@ pub(super) mod tests {
         let mut rate = TurnRate::new("a".into());
         let big = "x".repeat(4 << 20);
         let escaped = "\\n\\u00e9\\\"".repeat(1 << 18);
-        let tool = format!(
-            r#"{{"timestamp":"t","type":"response_item","payload":{{"type":"function_call_output","output":"{big}"}}}}"#
-        );
-        let reasoning = record(&format!(
-            r#"{{"type":"agent_reasoning","text":"{escaped}","turn_id":"one"}}"#
-        ));
-        let answer = message("m", Some(30), Some(0), Some(1500))
-            .replace(r#""text":"hi""#, &format!(r#""text":"{big}""#));
-        let bytes = [
-            record(&task_started("one")),
-            tool.into_bytes(),
-            b"\n".to_vec(),
-            reasoning,
-            record(&answer),
-        ]
-        .concat();
+        let tool = format!(r#"{{"timestamp":"t","type":"response_item","payload":{{"type":"function_call_output","output":"{big}"}}}}"#);
+        let reasoning = record(&format!(r#"{{"type":"agent_reasoning","text":"{escaped}","turn_id":"one"}}"#));
+        let answer = message("m", Some(30), Some(0), Some(1500)).replace(r#""text":"hi""#, &format!(r#""text":"{big}""#));
+        let bytes = [record(&task_started("one")), tool.into_bytes(), b"\n".to_vec(), reasoning, record(&answer)].concat();
         rollout.write(&bytes);
         rollout.register(&[("one", Some(0))]);
         update(&mut rate, &rollout, "ready");
@@ -731,21 +617,15 @@ pub(super) mod tests {
         let rollout = Rollout::new();
         let mut rate = TurnRate::new("a".into());
         let head = record(&task_started("one"));
-        let answer = record(&message("m", Some(30), Some(0), Some(1500)).replace(
-            r#""text":"hi""#,
-            &format!(r#""text":"{}""#, "y".repeat(1 << 20)),
-        ));
+        let answer =
+            record(&message("m", Some(30), Some(0), Some(1500)).replace(r#""text":"hi""#, &format!(r#""text":"{}""#, "y".repeat(1 << 20))));
         // 在大字符串中间、转义之前和数字中间截断。
         for cut in [answer.len() / 2, 70, answer.len() - 3, answer.len() - 2] {
             rollout.write(&[head.clone(), answer[..cut].to_vec()].concat());
             rollout.register(&[("one", Some(0))]);
             let mut rate_cut = TurnRate::new("a".into());
             update(&mut rate_cut, &rollout, "ready");
-            assert_eq!(
-                (rate_cut.offset, rate_cut.label("ready").as_str()),
-                (head.len() as u64 - 1, ""),
-                "{cut}"
-            );
+            assert_eq!((rate_cut.offset, rate_cut.label("ready").as_str()), (head.len() as u64 - 1, ""), "{cut}");
             rollout.append(&answer[cut..]);
             update(&mut rate_cut, &rollout, "ready");
             assert_eq!(rate_cut.label("ready"), "20.0 tok/s avg");
@@ -771,11 +651,7 @@ pub(super) mod tests {
             rollout.register(&[("one", Some(0))]);
             let mut rate = TurnRate::new("a".into());
             let result = rate.update(&rollout.home, "ready", 0.0);
-            assert!(
-                matches!(result, Err(Error::Format(_))),
-                "{}",
-                String::from_utf8_lossy(case)
-            );
+            assert!(matches!(result, Err(Error::Format(_))), "{}", String::from_utf8_lossy(case));
             // 出错的记录之前的内容已经读取，offset 停在出错记录之前。
             assert_eq!(rate.turn.as_deref(), Some("one"));
             assert_eq!(rate.offset, head.len() as u64 - 1);
@@ -786,9 +662,6 @@ pub(super) mod tests {
     fn missing_database_is_an_error() {
         let home = temp_dir("nodb");
         let mut rate = TurnRate::new("a".into());
-        assert!(matches!(
-            rate.update(&home, "ready", 0.0),
-            Err(Error::Sql(_))
-        ));
+        assert!(matches!(rate.update(&home, "ready", 0.0), Err(Error::Sql(_))));
     }
 }

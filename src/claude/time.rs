@@ -111,11 +111,6 @@ unsafe extern "C" {
 #[cfg(test)]
 pub static TZ_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// 本地（或指定时区）的日期分量
-pub fn local_parts(utc_ms: i64, zone: Option<&str>) -> Option<DateParts> {
-    Some(parts(utc_ms + zone_offset_ms(zone, utc_ms)?))
-}
-
 /// 本地时间的毫秒值换成 UTC
 fn local_to_utc(local_ms: i64) -> Option<i64> {
     let guess = zone_offset_ms(None, local_ms)?;

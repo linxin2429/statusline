@@ -233,7 +233,7 @@ fn review_data<'a>(ctx: &'a RenderContext) -> Option<&'a ReviewData> {
         .review
         .get_or_init(|| {
             let repo = repo(ctx);
-            let cwd = repo::resolve_cwd(ctx.data)
+            let cwd = super::common::resolve_cwd(ctx.data)
                 .map(str::to_string)
                 .unwrap_or_else(|| std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
             let reference = review::cache_ref(repo.branch().as_deref(), || repo.short_sha());

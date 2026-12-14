@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use crate::claude::context::{RenderContext, WidgetResult};
 use crate::claude::fmt;
 use crate::claude::settings::Item;
-use crate::claude::widgets::common;
+use crate::claude::widgets::common::{self, is_js_space, js_trim, resolve_cwd};
 
 /// Node `execFileSync` 默认 maxBuffer：stdout 超过此字节数即失败
 const MAX_BUFFER: usize = 1024 * 1024;
@@ -58,7 +58,7 @@ pub struct State {
 
 impl State {
     fn output(&self, cmd: Cmd, ctx: &RenderContext) -> Option<&str> {
-        self.outputs[cmd as usize].get_or_init(|| run_jj(cmd.args(), resolve_cwd(ctx))).as_deref()
+        self.outputs[cmd as usize].get_or_init(|| run_jj(cmd.args(), resolve_cwd(ctx.data))).as_deref()
     }
 
     /// `runJjArgs(args, ctx)`（allowEmpty 为假）：空输出也算失败
@@ -68,7 +68,7 @@ impl State {
 
     fn diff(&self, ctx: &RenderContext) -> &DiffCounts {
         self.diff.get_or_init(|| {
-            let stat = run_jj(DIFF_ARGS, resolve_cwd(ctx)).unwrap_or_default();
+            let stat = run_jj(DIFF_ARGS, resolve_cwd(ctx.data)).unwrap_or_default();
             parse_diff(&stat)
         })
     }
@@ -141,29 +141,6 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
         _ => String::new(),
     };
     Ok(out)
-}
-
-/// JS `\s` / `trim()` 的空白集合（与 Rust `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_space)
-}
-
-/// `resolveGitCwd`：cwd、workspace.current_dir、workspace.project_dir 中第一个 trim 后非空的原字符串
-fn resolve_cwd<'a>(ctx: &RenderContext<'a>) -> Option<&'a str> {
-    let d = ctx.data;
-    let ws = d.workspace.as_ref();
-    [d.cwd.as_deref(), ws.and_then(|w| w.current_dir.as_deref()), ws.and_then(|w| w.project_dir.as_deref())]
-        .into_iter()
-        .flatten()
-        .find(|c| !js_trim(c).is_empty())
 }
 
 /// 执行 `jj <args>`：stderr 丢弃、不设超时；启动失败、非 0 退出、被信号终止或 stdout 超过 maxBuffer 时为 None。
@@ -400,16 +377,6 @@ mod tests {
         set(&ctx, Cmd::Description, None);
         assert_eq!(r(&ctx, r#"{"type":"jj-description"}"#), "无 JJ");
         assert_eq!(r(&ctx, &format!(r#"{{"type":"jj-description",{hide}}}"#)), "");
-    }
-
-    #[test]
-    fn cwd_priority() {
-        let f = Fixture::new(r#"{"cwd":" \u3000","workspace":{"current_dir":"","project_dir":"/p"}}"#);
-        assert_eq!(resolve_cwd(&f.ctx()), Some("/p"));
-        let f = Fixture::new(r#"{"cwd":" /a ","workspace":{"current_dir":"/c"}}"#);
-        assert_eq!(resolve_cwd(&f.ctx()), Some(" /a "));
-        let f = Fixture::new("{}");
-        assert_eq!(resolve_cwd(&f.ctx()), None);
     }
 
     #[test]

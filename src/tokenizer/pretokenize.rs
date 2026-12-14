@@ -175,9 +175,7 @@ impl Pieces<'_> {
             return pos;
         }
         match rest.next() {
-            Some(c @ ('s' | 'S' | 'ſ' | 't' | 'T' | 'm' | 'M' | 'd' | 'D')) => {
-                pos + 1 + c.len_utf8()
-            }
+            Some(c @ ('s' | 'S' | 'ſ' | 't' | 'T' | 'm' | 'M' | 'd' | 'D')) => pos + 1 + c.len_utf8(),
             Some('r' | 'R' | 'v' | 'V') if matches!(rest.next(), Some('e' | 'E')) => pos + 3,
             Some('l' | 'L') if matches!(rest.next(), Some('l' | 'L')) => pos + 3,
             _ => pos,

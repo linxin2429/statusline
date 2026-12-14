@@ -29,10 +29,7 @@ pub(super) fn handle(state: &mut State, line: &[u8]) -> Option<Value> {
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(error(Value::Null, -32700, "Parse error".into()));
     };
-    let Some(request) = request
-        .as_object()
-        .filter(|r| r.get("method").is_some_and(Value::is_string))
-    else {
+    let Some(request) = request.as_object().filter(|r| r.get("method").is_some_and(Value::is_string)) else {
         return Some(error(Value::Null, -32600, "Invalid request".into()));
     };
     // 没有 id 的是通知，不回复。
@@ -48,24 +45,16 @@ pub(super) fn handle(state: &mut State, line: &[u8]) -> Option<Value> {
     match catch_unwind(AssertUnwindSafe(|| dispatch(state, method, params))) {
         Ok(Ok(result)) => Some(json!({"jsonrpc": "2.0", "id": id, "result": result})),
         Ok(Err(Failure::NotFound)) => Some(error(id, -32601, "Method not found".into())),
-        Ok(Err(Failure::Invalid(Invalid(message)))) => {
-            Some(error(id, -32602, format!("状态栏参数无效 {message}")))
-        }
+        Ok(Err(Failure::Invalid(Invalid(message)))) => Some(error(id, -32602, format!("状态栏参数无效 {message}"))),
         Err(_) => Some(error(id, -32603, "Internal error".into())),
     }
 }
 
 fn required<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a Value, Invalid> {
-    params
-        .get(key)
-        .ok_or_else(|| Invalid(format!("缺少 {key}")))
+    params.get(key).ok_or_else(|| Invalid(format!("缺少 {key}")))
 }
 
-fn dispatch(
-    state: &mut State,
-    method: &str,
-    params: &Map<String, Value>,
-) -> Result<Value, Failure> {
+fn dispatch(state: &mut State, method: &str, params: &Map<String, Value>) -> Result<Value, Failure> {
     Ok(match method {
         "initialize" => json!({
             "protocolVersion": required(params, "protocolVersion")?,
@@ -94,12 +83,8 @@ fn dispatch(
             if required(params, "uri")?.as_str() != Some(URI) {
                 return Err(Invalid("未知资源".into()).into());
             }
-            let meta = required(params, "_meta")?
-                .as_object()
-                .ok_or_else(|| Invalid("_meta 类型错误".into()))?;
-            let snapshot = meta
-                .get(STATE_KEY)
-                .ok_or_else(|| Invalid(format!("缺少 _meta.{STATE_KEY}")))?;
+            let meta = required(params, "_meta")?.as_object().ok_or_else(|| Invalid("_meta 类型错误".into()))?;
+            let snapshot = meta.get(STATE_KEY).ok_or_else(|| Invalid(format!("缺少 _meta.{STATE_KEY}")))?;
             let tree = status::statusline(state, snapshot, now())?;
             json!({"contents": [{"uri": URI, "mimeType": "application/json", "text": tree.to_string()}]})
         }
@@ -132,34 +117,19 @@ mod tests {
         .unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(init["jsonrpc"], "2.0");
-        assert_eq!(
-            call(&mut state, &json!({"id": 2, "method": "ping"})).unwrap()["result"],
-            json!({})
-        );
+        assert_eq!(call(&mut state, &json!({"id": 2, "method": "ping"})).unwrap()["result"], json!({}));
         let tools = call(&mut state, &json!({"id": 3, "method": "tools/list"})).unwrap();
-        assert_eq!(
-            tools["result"]["tools"][0]["_meta"]["openai/ui"]["entrypoints"][0]["resourceUri"],
-            URI
-        );
+        assert_eq!(tools["result"]["tools"][0]["_meta"]["openai/ui"]["entrypoints"][0]["resourceUri"], URI);
         let called = call(
             &mut state,
             &json!({"id": 4, "method": "tools/call",
                                               "params": {"name": "token_rate", "arguments": {}}}),
         )
         .unwrap();
-        assert!(
-            called["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains(URI)
-        );
+        assert!(called["result"]["content"][0]["text"].as_str().unwrap().contains(URI));
         let resources = call(&mut state, &json!({"id": 5, "method": "resources/list"})).unwrap();
         assert_eq!(resources["result"]["resources"][0]["uri"], URI);
-        let templates = call(
-            &mut state,
-            &json!({"id": 6, "method": "resources/templates/list"}),
-        )
-        .unwrap();
+        let templates = call(&mut state, &json!({"id": 6, "method": "resources/templates/list"})).unwrap();
         assert_eq!(templates["result"], json!({"resourceTemplates": []}));
         assert!(call(&mut state, &json!({"method": "notifications/initialized"})).is_none());
     }
@@ -179,28 +149,19 @@ mod tests {
             (br#"{"id": 4, "method": "resources/read", "params": {"uri": "ui://other"}}"#.to_vec(), json!(4), -32602),
             (br#"{"id": 5, "method": "resources/read", "params": []}"#.to_vec(), json!(5), -32602),
             (br#"{"id": 6, "method": "resources/read", "params": null}"#.to_vec(), json!(6), -32602),
-            (br#"{"id": "s", "method": "resources/read", "params": {"uri": "ui://token-rate/status", "_meta": {}}}"#
-                .to_vec(), json!("s"), -32602),
+            (
+                br#"{"id": "s", "method": "resources/read", "params": {"uri": "ui://token-rate/status", "_meta": {}}}"#.to_vec(),
+                json!("s"),
+                -32602,
+            ),
             (br#"{"id": null, "method": "initialize", "params": {}}"#.to_vec(), Value::Null, -32602),
         ];
         for (line, id, code) in cases {
             let response = handle(&mut state, &line).unwrap();
-            assert_eq!(
-                (&response["id"], &response["error"]["code"]),
-                (&id, &code.into()),
-                "{:?}",
-                String::from_utf8_lossy(&line)
-            );
+            assert_eq!((&response["id"], &response["error"]["code"]), (&id, &code.into()), "{:?}", String::from_utf8_lossy(&line));
         }
-        let response = handle(
-            &mut state,
-            br#"{"id": 7, "method": "initialize", "params": {}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            response["error"]["message"],
-            "状态栏参数无效 缺少 protocolVersion"
-        );
+        let response = handle(&mut state, br#"{"id": 7, "method": "initialize", "params": {}}"#).unwrap();
+        assert_eq!(response["error"]["message"], "状态栏参数无效 缺少 protocolVersion");
     }
 
     #[test]
@@ -218,9 +179,6 @@ mod tests {
         let first = call(&mut state, &request).unwrap();
         std::panic::set_hook(hook);
         assert_eq!(first["error"]["code"], -32603);
-        assert_eq!(
-            call(&mut state, &json!({"id": 2, "method": "ping"})).unwrap()["result"],
-            json!({})
-        );
+        assert_eq!(call(&mut state, &json!({"id": 2, "method": "ping"})).unwrap()["result"], json!({}));
     }
 }

@@ -11,8 +11,7 @@ const O200K_SHA256: &str = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let manifest =
-        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("缺少 CARGO_MANIFEST_DIR"));
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("缺少 CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("缺少 OUT_DIR"));
     o200k_tables(&manifest, &out);
 }
@@ -23,10 +22,7 @@ fn o200k_tables(manifest: &Path, out: &Path) {
     let path = manifest.join(O200K_VOCAB);
     println!("cargo:rerun-if-changed={}", path.display());
     let data = fs::read(&path).unwrap_or_else(|err| panic!("读取 {} 失败：{err}", path.display()));
-    let digest: String = Sha256::digest(&data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(digest, O200K_SHA256, "{} 的 SHA-256 不符", path.display());
 
     let text = std::str::from_utf8(&data).expect("词表不是 UTF-8");
@@ -34,15 +30,9 @@ fn o200k_tables(manifest: &Path, out: &Path) {
         .lines()
         .enumerate()
         .map(|(line, row)| {
-            let (token, rank) = row
-                .split_once(' ')
-                .unwrap_or_else(|| panic!("词表第 {} 行格式错误", line + 1));
-            let token = STANDARD
-                .decode(token)
-                .unwrap_or_else(|err| panic!("词表第 {} 行 base64 无效：{err}", line + 1));
-            let rank = rank
-                .parse::<u32>()
-                .unwrap_or_else(|err| panic!("词表第 {} 行 rank 无效：{err}", line + 1));
+            let (token, rank) = row.split_once(' ').unwrap_or_else(|| panic!("词表第 {} 行格式错误", line + 1));
+            let token = STANDARD.decode(token).unwrap_or_else(|err| panic!("词表第 {} 行 base64 无效：{err}", line + 1));
+            let rank = rank.parse::<u32>().unwrap_or_else(|err| panic!("词表第 {} 行 rank 无效：{err}", line + 1));
             (token, rank)
         })
         .collect();
@@ -68,13 +58,8 @@ fn o200k_tables(manifest: &Path, out: &Path) {
     }
     offsets.extend_from_slice(&u32::try_from(bytes.len()).expect("词表过大").to_le_bytes());
 
-    for (name, content) in [
-        ("o200k_bytes.bin", &bytes),
-        ("o200k_offsets.bin", &offsets),
-        ("o200k_ranks.bin", &sorted_ranks),
-    ] {
+    for (name, content) in [("o200k_bytes.bin", &bytes), ("o200k_offsets.bin", &offsets), ("o200k_ranks.bin", &sorted_ranks)] {
         let target = out.join(name);
-        fs::write(&target, content)
-            .unwrap_or_else(|err| panic!("写入 {} 失败：{err}", target.display()));
+        fs::write(&target, content).unwrap_or_else(|err| panic!("写入 {} 失败：{err}", target.display()));
     }
 }

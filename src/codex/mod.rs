@@ -126,10 +126,7 @@ pub(crate) struct Lru<K, V> {
 
 impl<K: PartialEq, V> Lru<K, V> {
     fn new(capacity: usize) -> Self {
-        Lru {
-            entries: Vec::new(),
-            capacity,
-        }
+        Lru { entries: Vec::new(), capacity }
     }
 
     fn get<Q: PartialEq + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
@@ -180,8 +177,7 @@ pub(crate) mod tests {
     pub(crate) fn temp_dir(name: &str) -> TempDir {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let id = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("statusline-{name}-{}-{id}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("statusline-{name}-{}-{id}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         TempDir(path)
     }
@@ -214,19 +210,10 @@ pub(crate) mod tests {
         let input = b"not json\n{\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}";
         let mut output = Vec::new();
         serve(&mut state, &input[..], &mut output).unwrap();
-        let responses: Vec<Value> = output
-            .split(|&b| b == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice(line).unwrap())
-            .collect();
+        let responses: Vec<Value> =
+            output.split(|&b| b == b'\n').filter(|line| !line.is_empty()).map(|line| serde_json::from_slice(line).unwrap()).collect();
         assert_eq!(responses.len(), 2);
-        assert_eq!(
-            (&responses[0]["id"], &responses[0]["error"]["code"]),
-            (&Value::Null, &(-32700).into())
-        );
-        assert_eq!(
-            (&responses[1]["id"], &responses[1]["result"]),
-            (&9.into(), &serde_json::json!({}))
-        );
+        assert_eq!((&responses[0]["id"], &responses[0]["error"]["code"]), (&Value::Null, &(-32700).into()));
+        assert_eq!((&responses[1]["id"], &responses[1]["result"]), (&9.into(), &serde_json::json!({})));
     }
 }

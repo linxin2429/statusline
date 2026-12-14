@@ -32,11 +32,7 @@ fn rank(piece: &[u8]) -> Option<u32> {
 // 反复合并 rank 最小且最靠左的一对。结束后相邻起点之间即各个 token。
 fn byte_pair_merge(piece: &[u8], parts: &mut Vec<(usize, u32)>) {
     let pair_rank = |parts: &[(usize, u32)], i: usize| {
-        if i + 3 < parts.len() {
-            rank(&piece[parts[i].0..parts[i + 3].0]).unwrap_or(u32::MAX)
-        } else {
-            u32::MAX
-        }
+        if i + 3 < parts.len() { rank(&piece[parts[i].0..parts[i + 3].0]).unwrap_or(u32::MAX) } else { u32::MAX }
     };
     parts.clear();
     let mut min = (u32::MAX, usize::MAX);
@@ -80,6 +76,8 @@ pub fn count(text: &str) -> usize {
         .sum()
 }
 
+// 逐 token 对照 tiktoken 时使用；运行时只需要 count
+#[cfg(test)]
 pub fn encode(text: &str) -> Vec<u32> {
     let mut tokens = Vec::new();
     let mut parts = Vec::new();
@@ -90,11 +88,7 @@ pub fn encode(text: &str) -> Vec<u32> {
             continue;
         }
         byte_pair_merge(piece, &mut parts);
-        tokens.extend(
-            parts
-                .windows(2)
-                .map(|w| rank(&piece[w[0].0..w[1].0]).expect("合并结果是词表中的 token")),
-        );
+        tokens.extend(parts.windows(2).map(|w| rank(&piece[w[0].0..w[1].0]).expect("合并结果是词表中的 token")));
     }
     tokens
 }

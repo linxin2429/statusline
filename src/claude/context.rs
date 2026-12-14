@@ -20,11 +20,6 @@ impl RenderError {
     pub fn new(msg: impl Into<String>) -> Self {
         RenderError(msg.into())
     }
-
-    /// 尚未实现的 widget 或数据函数
-    pub fn unimplemented(what: &str) -> Self {
-        RenderError(format!("未实现: {what}"))
-    }
 }
 
 impl fmt::Display for RenderError {
@@ -155,7 +150,6 @@ pub struct RenderContext<'a> {
     pub git: widgets::git::State,
     pub context: widgets::context::State,
     pub transcript: widgets::transcript::State,
-    pub usage: widgets::usage::State,
     pub misc: widgets::misc::State,
     pub jj: widgets::jj::State,
 }
@@ -172,7 +166,6 @@ impl<'a> RenderContext<'a> {
             git: Default::default(),
             context: Default::default(),
             transcript: Default::default(),
-            usage: Default::default(),
             misc: Default::default(),
             jj: Default::default(),
         }

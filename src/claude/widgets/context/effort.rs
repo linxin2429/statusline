@@ -4,11 +4,11 @@
 // transcript 只按需扫描，用 64 KiB 缓冲流式读取：只有含 `local-command-stdout>` 的行才回读并解析 JSON。
 // 扫描进度和结果缓存在 effort/<路径哈希>.json，下次只读新增的完整行。
 
-use super::window::js_trim;
 use crate::claude::ansi;
 use crate::claude::cache;
 use crate::claude::paths;
 use crate::claude::status::StatusJson;
+use crate::claude::widgets::common::js_trim;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

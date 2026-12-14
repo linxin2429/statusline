@@ -2,24 +2,11 @@
 
 use crate::claude::fmt;
 use crate::claude::status::{CurrentUsage, ModelField, StatusJson, Usage};
+use crate::claude::widgets::common::{is_js_space, js_trim};
 
 const DEFAULT_CONTEXT_WINDOW_SIZE: f64 = 200_000.0;
 const USABLE_CONTEXT_RATIO: f64 = 0.8;
 const FALLBACK_ENV: &str = "CCSTATUSLINE_CONTEXT_SIZE_FALLBACK";
-
-/// JS `\s` 与 `String.prototype.trim` 的空白字符集（含 U+FEFF，不含 U+0085）
-pub fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
-/// JS `trim()`
-pub fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_space)
-}
 
 /// JS `Math.min(a, b)`：任一为 NaN 时结果为 NaN
 pub fn js_min(a: f64, b: f64) -> f64 {

@@ -34,12 +34,7 @@ fn header(fixture: &str) -> (Value, impl Iterator<Item = &str>) {
 }
 
 fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .expect("应为数组")
-        .iter()
-        .map(|s| s.as_str().expect("应为字符串").to_owned())
-        .collect()
+    value.as_array().expect("应为数组").iter().map(|s| s.as_str().expect("应为字符串").to_owned()).collect()
 }
 
 fn number(value: &Value) -> usize {
@@ -48,19 +43,12 @@ fn number(value: &Value) -> usize {
 
 fn parse_group(line: &str) -> (u64, usize) {
     let (hash, n) = line.split_once(' ').expect("分组行格式错误");
-    (
-        u64::from_str_radix(hash, 16).expect("哈希无效"),
-        n.parse().expect("计数无效"),
-    )
+    (u64::from_str_radix(hash, 16).expect("哈希无效"), n.parse().expect("计数无效"))
 }
 
 // 按组比较哈希和 token 数，不一致时列出该组文本和本实现的结果，便于用 show 子命令核对。
 fn check_groups(name: &str, texts: &[String], group: usize, expected: Vec<(u64, usize)>) {
-    assert_eq!(
-        texts.len().div_ceil(group),
-        expected.len(),
-        "{name} 的分组数不符"
-    );
+    assert_eq!(texts.len().div_ceil(group), expected.len(), "{name} 的分组数不符");
     let failures: Vec<String> = texts
         .chunks(group)
         .zip(expected)
@@ -70,29 +58,12 @@ fn check_groups(name: &str, texts: &[String], group: usize, expected: Vec<(u64, 
             let actual = encoded.iter().fold(FNV_OFFSET, |h, tokens| fnv(h, tokens));
             let total: usize = encoded.iter().map(Vec::len).sum();
             (actual != hash || total != n).then(|| {
-                let detail: Vec<String> = texts
-                    .iter()
-                    .zip(&encoded)
-                    .map(|(t, e)| format!("  {t:?} => {e:?}"))
-                    .collect();
-                format!(
-                    "{name} 第 {index} 组（预期 {n} 个 token，实际 {total}）:\n{}",
-                    detail.join("\n")
-                )
+                let detail: Vec<String> = texts.iter().zip(&encoded).map(|(t, e)| format!("  {t:?} => {e:?}")).collect();
+                format!("{name} 第 {index} 组（预期 {n} 个 token，实际 {total}）:\n{}", detail.join("\n"))
             })
         })
         .collect();
-    assert!(
-        failures.is_empty(),
-        "{} 组不一致\n{}",
-        failures.len(),
-        failures
-            .iter()
-            .take(5)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    assert!(failures.is_empty(), "{} 组不一致\n{}", failures.len(), failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n"));
 }
 
 fn check_random(fixture: &str, name: &str) {
@@ -103,17 +74,10 @@ fn check_random(fixture: &str, name: &str) {
     let texts: Vec<String> = (0..number(&header["count"]))
         .map(|_| {
             let len = 1 + rng.next() % max_len;
-            (0..len)
-                .map(|_| alphabet[(rng.next() % alphabet.len() as u64) as usize].as_str())
-                .collect()
+            (0..len).map(|_| alphabet[(rng.next() % alphabet.len() as u64) as usize].as_str()).collect()
         })
         .collect();
-    check_groups(
-        name,
-        &texts,
-        number(&header["group"]),
-        lines.map(parse_group).collect(),
-    );
+    check_groups(name, &texts, number(&header["group"]), lines.map(parse_group).collect());
 }
 
 #[test]
@@ -122,12 +86,7 @@ fn directed() {
     for line in include_str!("../../tests/tokenizer/directed.jsonl").lines() {
         let case: Value = serde_json::from_str(line).unwrap();
         let text = case["text"].as_str().unwrap();
-        let expected: Vec<u32> = case["tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_u64().unwrap() as u32)
-            .collect();
+        let expected: Vec<u32> = case["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect();
         assert_eq!(encode(text), expected, "{text:?}");
         assert_eq!(count(text), expected.len(), "{text:?}");
         cases += 1;
@@ -137,26 +96,17 @@ fn directed() {
 
 #[test]
 fn random_short() {
-    check_random(
-        include_str!("../../tests/tokenizer/random_short.txt"),
-        "random_short",
-    );
+    check_random(include_str!("../../tests/tokenizer/random_short.txt"), "random_short");
 }
 
 #[test]
 fn random_long() {
-    check_random(
-        include_str!("../../tests/tokenizer/random_long.txt"),
-        "random_long",
-    );
+    check_random(include_str!("../../tests/tokenizer/random_long.txt"), "random_long");
 }
 
 #[test]
 fn random_words() {
-    check_random(
-        include_str!("../../tests/tokenizer/random_words.txt"),
-        "random_words",
-    );
+    check_random(include_str!("../../tests/tokenizer/random_words.txt"), "random_words");
 }
 
 #[test]
@@ -176,12 +126,7 @@ fn exhaustive() {
             texts.push(parts.concat());
         }
     }
-    check_groups(
-        "exhaustive",
-        &texts,
-        number(&header["group"]),
-        lines.map(parse_group).collect(),
-    );
+    check_groups("exhaustive", &texts, number(&header["group"]), lines.map(parse_group).collect());
 }
 
 // 全部码点（不含代理项），每 256 个码点乘以全部上下文为一组。
@@ -210,42 +155,28 @@ fn codepoints() {
                         let (mut actual, mut total) = (FNV_OFFSET, 0);
                         for c in (start..start + chunk).map(|c| char::from_u32(c).unwrap()) {
                             for context in contexts {
-                                let tokens =
-                                    encode(&context.replace("{}", c.encode_utf8(&mut [0; 4])));
+                                let tokens = encode(&context.replace("{}", c.encode_utf8(&mut [0; 4])));
                                 actual = fnv(actual, &tokens);
                                 total += tokens.len();
                             }
                         }
                         if actual != hash || total != n {
-                            failures.push(format!(
-                                "U+{start:04X} 起的一组（预期 {n} 个 token，实际 {total}）"
-                            ));
+                            failures.push(format!("U+{start:04X} 起的一组（预期 {n} 个 token，实际 {total}）"));
                         }
                     }
                     failures
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    assert!(
-        failures.is_empty(),
-        "{} 组不一致：\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+    assert!(failures.is_empty(), "{} 组不一致：\n{}", failures.len(), failures.join("\n"));
 }
 
 #[test]
 fn pieces_follow_regex_branches() {
     let split = |text| pretokenize::pieces(text).collect::<Vec<_>>();
-    assert_eq!(
-        split("hello   world  \n\n x"),
-        ["hello", "  ", " world", "  \n\n", " x"]
-    );
+    assert_eq!(split("hello   world  \n\n x"), ["hello", "  ", " world", "  \n\n", " x"]);
     assert_eq!(split("IT'S it'ſ"), ["IT'S", " it'ſ"]);
     assert_eq!(split("12345"), ["123", "45"]);
     assert_eq!(split("a!!/\n/b"), ["a", "!!/\n/", "b"]);
@@ -262,8 +193,7 @@ fn local_sample() {
     let file = std::io::BufReader::new(std::fs::File::open(&path).expect("打开样本失败"));
     let (mut cases, mut matched, mut tokens) = (0usize, 0usize, 0usize);
     for line in file.lines() {
-        let case: Value =
-            serde_json::from_str(&line.expect("读取样本失败")).expect("样本不是 JSON");
+        let case: Value = serde_json::from_str(&line.expect("读取样本失败")).expect("样本不是 JSON");
         let text = case["text"].as_str().unwrap();
         let n = number(&case["count"]);
         let hash = u64::from_str_radix(case["hash"].as_str().unwrap(), 16).unwrap();
@@ -273,10 +203,7 @@ fn local_sample() {
         if encoded.len() == n && fnv(FNV_OFFSET, &encoded) == hash && count(text) == n {
             matched += 1;
         } else {
-            eprintln!(
-                "第 {cases} 条不一致：预期 {n} 个 token，实际 {}",
-                encoded.len()
-            );
+            eprintln!("第 {cases} 条不一致：预期 {n} 个 token，实际 {}", encoded.len());
         }
     }
     eprintln!("样本 {cases} 条，共 {tokens} 个 token，一致 {matched} 条");

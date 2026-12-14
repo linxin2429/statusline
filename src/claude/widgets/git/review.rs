@@ -2,10 +2,11 @@
 // 缓存文件与原版 ccstatusline 相同（$HOME/.cache/ccstatusline/git-review/，格式一致），两者可以互用。
 
 use super::REVIEW_REFRESH_FLAG;
-use super::remote::{is_js_space, parse_remote_url};
+use super::remote::parse_remote_url;
 use super::repo::hash16;
 use crate::claude::paths;
 use crate::claude::status::number_value;
+use crate::claude::widgets::common::is_js_space;
 use crate::sys;
 use serde::Serialize;
 use serde_json::Value;

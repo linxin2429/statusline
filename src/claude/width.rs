@@ -106,23 +106,22 @@ pub fn text_width(s: &str) -> usize {
     width
 }
 
-/// 按显示簇遍历
-pub fn clusters(s: &str) -> impl Iterator<Item = &str> {
-    let mut pos = 0;
-    std::iter::from_fn(move || {
-        if pos >= s.len() {
-            return None;
-        }
-        let end = cluster_end(s, pos);
-        let c = &s[pos..end];
-        pos = end;
-        Some(c)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clusters(s: &str) -> impl Iterator<Item = &str> {
+        let mut pos = 0;
+        std::iter::from_fn(move || {
+            if pos >= s.len() {
+                return None;
+            }
+            let end = cluster_end(s, pos);
+            let c = &s[pos..end];
+            pos = end;
+            Some(c)
+        })
+    }
 
     #[test]
     fn widths() {

@@ -1,6 +1,8 @@
 // 远程 URL 解析：scp 风格（user@host:owner/repo.git）与 http/https/ssh/git URL。
 // URL 形式按 WHATWG URL 的规则取 host 与 pathname（只实现远程 URL 用得到的部分，不做 IDNA 与 IPv4/IPv6 规范化）。
 
+use crate::claude::widgets::common::js_trim;
+
 /// 远程仓库的位置：http(s) 的 host 含非默认端口，ssh/git 只有主机名
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteInfo {
@@ -16,18 +18,13 @@ impl RemoteInfo {
     }
 }
 
-/// JS `String.prototype.trim` 的空白集合
-pub fn is_js_space(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
-}
-
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
 /// 解析远程 URL；不支持的协议、无法解析或缺少 owner/repo 时为 None
 pub fn parse_remote_url(url: &str) -> Option<RemoteInfo> {
-    let trimmed = url.trim_matches(is_js_space);
+    let trimmed = js_trim(url);
     if trimmed.is_empty() {
         return None;
     }

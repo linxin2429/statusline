@@ -8,7 +8,7 @@ mod window;
 use crate::claude::context::{RenderContext, RenderError, TokenMetrics, WidgetResult, lazy};
 use crate::claude::fmt::{format_tokens, round, to_fixed};
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{raw_or_labeled, slider_bar, usage_progress_bar};
+use crate::claude::widgets::common::{is_js_space, raw_or_labeled, slider_bar, usage_progress_bar};
 use crate::claude::widgets::transcript::token_metrics;
 use std::cell::OnceCell;
 use window::{CacheTokens, WindowMetrics, context_config, js_min, model_identifier, turn_cache_tokens, window_metrics};
@@ -199,7 +199,7 @@ fn strip_paren_suffix(name: &str) -> &str {
     let after_break =
         name.rfind(['\n', '\r', '\u{2028}', '\u{2029}']).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8));
     let Some(open) = name[after_break..].find('(').map(|i| i + after_break) else { return name };
-    let start = name[..open].trim_end_matches(window::is_js_space).len();
+    let start = name[..open].trim_end_matches(is_js_space).len();
     &name[..start]
 }
 

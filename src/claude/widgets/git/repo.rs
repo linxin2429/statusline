@@ -4,11 +4,11 @@
 // 失效规则与原版相同：gitdir 下 HEAD 或 index 的 mtime 变化即全部失效；TTL 为 0 时只按 mtime 失效。
 // 配置里有文件状态类 widget 时，分支、领先落后和冲突数都从同一次 `git status --porcelain=v2 --branch -z` 取得。
 
-use super::remote::{RemoteInfo, is_js_space, parse_remote_url};
+use super::remote::{RemoteInfo, parse_remote_url};
 use crate::claude::cache;
 use crate::claude::context::RenderContext;
 use crate::claude::paths;
-use crate::claude::status::StatusJson;
+use crate::claude::widgets::common::{is_js_space, resolve_cwd};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -105,15 +105,6 @@ pub fn hash16(parts: &[&[u8]]) -> String {
         h.update(p);
     }
     h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-/// git 的工作目录：stdin 的 cwd、workspace.current_dir、workspace.project_dir 中第一个非空白的原字符串
-pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {
-    let ws = data.workspace.as_ref();
-    [data.cwd.as_deref(), ws.and_then(|w| w.current_dir.as_deref()), ws.and_then(|w| w.project_dir.as_deref())]
-        .into_iter()
-        .flatten()
-        .find(|c| !c.trim_matches(is_js_space).is_empty())
 }
 
 fn mtime(path: &Path) -> Stamp {

@@ -1,8 +1,32 @@
-// 多个组共用的 widget 小工具：maxWidth 截断、标签、符号覆盖、进度条。
+// 多个组共用的 widget 小工具：JS 空白、工作目录、maxWidth 截断、标签、符号覆盖、进度条。
 
 use crate::claude::ansi;
 use crate::claude::fmt;
 use crate::claude::settings::Item;
+use crate::claude::status::StatusJson;
+
+/// JS `\s` 与 `String.prototype.trim` 的空白字符集（与 `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
+pub fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+/// JS `String.prototype.trim()`
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
+
+/// `resolveGitCwd`：stdin 的 cwd、workspace.current_dir、workspace.project_dir 中第一个 trim 后非空的原字符串
+pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {
+    let ws = data.workspace.as_ref();
+    [data.cwd.as_deref(), ws.and_then(|w| w.current_dir.as_deref()), ws.and_then(|w| w.project_dir.as_deref())]
+        .into_iter()
+        .flatten()
+        .find(|c| !js_trim(c).is_empty())
+}
 
 /// item.maxWidth 为正时带省略号截断
 pub fn apply_max_width(text: &str, item: &Item) -> String {
@@ -66,6 +90,23 @@ pub fn usage_progress_bar(percent: f64, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::widgets::testing::Fixture;
+
+    #[test]
+    fn js_space() {
+        assert_eq!(js_trim("\u{FEFF} a \u{3000}\r\n"), "a");
+        assert_eq!(js_trim("\u{85}a"), "\u{85}a");
+    }
+
+    #[test]
+    fn cwd_priority() {
+        let f = Fixture::new(r#"{"cwd":" 　","workspace":{"current_dir":"","project_dir":"/p"}}"#);
+        assert_eq!(resolve_cwd(&f.data), Some("/p"));
+        let f = Fixture::new(r#"{"cwd":" /a ","workspace":{"current_dir":"/c"}}"#);
+        assert_eq!(resolve_cwd(&f.data), Some(" /a "));
+        let f = Fixture::new("{}");
+        assert_eq!(resolve_cwd(&f.data), None);
+    }
 
     #[test]
     fn bars() {

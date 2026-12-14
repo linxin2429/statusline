@@ -13,7 +13,7 @@ use crate::claude::hyperlink;
 use crate::claude::paths;
 use crate::claude::settings::Item;
 use crate::claude::skills::{self, SkillsMetrics};
-use crate::claude::widgets::common;
+use crate::claude::widgets::common::{self, js_trim};
 use serde_json::Value;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -71,19 +71,6 @@ pub fn skills_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c SkillsMet
 }
 
 // ---------- JS 语义的小工具 ----------
-
-fn is_js_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
-/// JS `String.prototype.trim()`
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_whitespace)
-}
 
 /// JS 真值判断
 fn js_truthy(v: &Value) -> bool {
@@ -447,8 +434,6 @@ mod tests {
 
     #[test]
     fn js_helpers() {
-        assert_eq!(js_trim("\u{FEFF} a \u{3000}\r\n"), "a");
-        assert_eq!(js_trim("\u{85}a"), "\u{85}a");
         assert_eq!(js_to_string(&serde_json::json!([1, null, [2, 3], {"a": 1}])), "1,,2,3,[object Object]");
         assert_eq!(js_to_string(&serde_json::json!(42.0)), "42");
         assert!(!js_truthy(&serde_json::json!(0)) && js_truthy(&serde_json::json!([])) && !js_truthy(&serde_json::json!("")));

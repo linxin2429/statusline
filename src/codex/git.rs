@@ -24,11 +24,7 @@ struct Output {
 
 // 等待子进程结束，超时后 kill 并 wait。输出都很短，进程结束后再读取管道。
 fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let limit = Instant::now() + timeout;
     let mut pause = Duration::from_millis(1);
     let status = loop {
@@ -37,25 +33,14 @@ fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
         }
         if Instant::now() >= limit {
             kill(&mut child)?;
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("超过 {} 秒未结束", timeout.as_secs()),
-            ));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("超过 {} 秒未结束", timeout.as_secs())));
         }
         thread::sleep(pause.min(limit.saturating_duration_since(Instant::now())));
         pause = (pause * 2).min(Duration::from_millis(20));
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    child
-        .stdout
-        .take()
-        .expect("stdout 为管道")
-        .read_to_end(&mut stdout)?;
-    child
-        .stderr
-        .take()
-        .expect("stderr 为管道")
-        .read_to_end(&mut stderr)?;
+    child.stdout.take().expect("stdout 为管道").read_to_end(&mut stdout)?;
+    child.stderr.take().expect("stderr 为管道").read_to_end(&mut stderr)?;
     Ok(Output {
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -80,19 +65,13 @@ fn name(path: &str) -> String {
 // Err 为写入日志的失败原因。
 pub(super) fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
     let output = run(
-        Command::new(git)
-            .args(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
-            .current_dir(cwd)
-            .env("LC_ALL", "C"),
+        Command::new(git).args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]).current_dir(cwd).env("LC_ALL", "C"),
         Duration::from_secs(1),
     )
     .map_err(|error| error.to_string())?;
     if !output.success {
         if output.stderr.contains("not a git repository") {
-            return Ok(Repository {
-                project: name(&cwd.to_string_lossy()),
-                head: None,
-            });
+            return Ok(Repository { project: name(&cwd.to_string_lossy()), head: None });
         }
         return Err(output.stderr.trim().to_owned());
     }
@@ -100,40 +79,29 @@ pub(super) fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
     let [root, git_dir] = lines[..] else {
         return Err(format!("git 输出 {} 行", lines.len()));
     };
-    Ok(Repository {
-        project: name(root),
-        head: Some(Path::new(git_dir).join("HEAD")),
-    })
+    Ok(Repository { project: name(root), head: Some(Path::new(git_dir).join("HEAD")) })
 }
 
 // Ok(None) 表示没有打开的 PR，Err 为写入日志的失败原因。
 pub(super) fn pull_request(gh: &Path, cwd: &Path) -> Result<Option<Value>, String> {
     let output = run(
-        Command::new(gh)
-            .args(["pr", "view", "--json", "number,url,state"])
-            .current_dir(cwd)
-            .env("GH_PROMPT_DISABLED", "1"),
+        Command::new(gh).args(["pr", "view", "--json", "number,url,state"]).current_dir(cwd).env("GH_PROMPT_DISABLED", "1"),
         Duration::from_secs(2),
     )
     .map_err(|error| error.to_string())?;
     if !output.success {
-        if output.stderr.contains("no pull requests found")
-            || output.stderr.contains("no git remotes")
-        {
+        if output.stderr.contains("no pull requests found") || output.stderr.contains("no git remotes") {
             return Ok(None);
         }
         return Err(output.stderr.trim().to_owned());
     }
-    let pr: Value =
-        serde_json::from_str(&output.stdout).map_err(|error| format!("输出无法解析 {error}"))?;
+    let pr: Value = serde_json::from_str(&output.stdout).map_err(|error| format!("输出无法解析 {error}"))?;
     let field = |key: &str| pr.get(key).ok_or_else(|| format!("输出缺少 {key}"));
     if field("state")? != "OPEN" {
         return Ok(None);
     }
     let number = display(field("number")?);
-    Ok(Some(
-        json!({"type": "link", "props": {"href": field("url")?}, "children": [format!("PR #{number}")]}),
-    ))
+    Ok(Some(json!({"type": "link", "props": {"href": field("url")?}, "children": [format!("PR #{number}")]})))
 }
 
 #[cfg(test)]
@@ -165,18 +133,11 @@ mod tests {
         let git = Path::new(super::super::GIT);
         let plain = repository(git, &work).unwrap();
         assert_eq!((plain.project.as_str(), plain.head), ("work", None));
-        let status = Command::new(git)
-            .args(["init", "-q", "-b", "main"])
-            .arg(&work)
-            .status()
-            .unwrap();
+        let status = Command::new(git).args(["init", "-q", "-b", "main"]).arg(&work).status().unwrap();
         assert!(status.success());
         let repo = repository(git, &work).unwrap();
         assert_eq!(repo.project, "work");
-        assert_eq!(
-            fs::read_to_string(repo.head.unwrap()).unwrap().trim(),
-            "ref: refs/heads/main"
-        );
+        assert_eq!(fs::read_to_string(repo.head.unwrap()).unwrap().trim(), "ref: refs/heads/main");
     }
 
     #[test]
@@ -185,10 +146,7 @@ mod tests {
         let temp = crate::codex::tests::temp_dir("git-fail");
         assert!(repository(&temp.join("missing"), &temp).is_err());
         let failure = script(&temp, "fail", "echo 'fatal: not a work tree' >&2; exit 128");
-        assert_eq!(
-            repository(&failure, &temp).err().unwrap(),
-            "fatal: not a work tree"
-        );
+        assert_eq!(repository(&failure, &temp).err().unwrap(), "fatal: not a work tree");
         let one = script(&temp, "one", "echo only-one-line");
         assert_eq!(repository(&one, &temp).err().unwrap(), "git 输出 1 行");
         assert_eq!(name("/"), "");
@@ -202,18 +160,9 @@ mod tests {
         let temp = crate::codex::tests::temp_dir("gh");
         let link = json!({"type": "link", "props": {"href": "u"}, "children": ["PR #7"]});
         let cases = [
-            (
-                "echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'",
-                Ok(Some(link)),
-            ),
-            (
-                "echo '{\"number\":7,\"url\":\"u\",\"state\":\"MERGED\"}'",
-                Ok(None),
-            ),
-            (
-                "echo 'no pull requests found for branch' >&2; exit 1",
-                Ok(None),
-            ),
+            ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'", Ok(Some(link))),
+            ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"MERGED\"}'", Ok(None)),
+            ("echo 'no pull requests found for branch' >&2; exit 1", Ok(None)),
             ("echo 'no git remotes found' >&2; exit 1", Ok(None)),
             ("echo 'HTTP 502' >&2; exit 1", Err("HTTP 502".to_owned())),
         ];
@@ -222,11 +171,7 @@ mod tests {
             assert_eq!(pull_request(&gh, &temp), expected, "{body}");
         }
         let gh = script(&temp, "json", "echo 'not json'");
-        assert!(
-            pull_request(&gh, &temp)
-                .unwrap_err()
-                .starts_with("输出无法解析")
-        );
+        assert!(pull_request(&gh, &temp).unwrap_err().starts_with("输出无法解析"));
         let gh = script(&temp, "slow", "exec sleep 5");
         let started = Instant::now();
         assert!(pull_request(&gh, &temp).unwrap_err().contains("超过 2 秒"));

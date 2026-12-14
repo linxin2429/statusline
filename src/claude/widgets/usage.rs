@@ -16,10 +16,6 @@ use crate::claude::widgets::transcript;
 
 pub use currency::format_usage_currency;
 
-/// 本组在一次渲染内的缓存
-#[derive(Default)]
-pub struct State {}
-
 const FIVE_HOUR_BLOCK_MS: i64 = 5 * 60 * 60 * 1000;
 const SEVEN_DAY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const SLIDER_WIDTH: usize = 10;

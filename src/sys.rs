@@ -54,24 +54,16 @@ pub fn tty_columns(device: &str) -> Option<u16> {
 pub struct Captured {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
 }
 
-impl Captured {
-    /// 退出码为 0 时的 stdout（UTF-8 有损解码）
-    pub fn stdout_if_success(&self) -> Option<String> {
-        self.status.success().then(|| String::from_utf8_lossy(&self.stdout).into_owned())
-    }
-}
-
-/// 运行命令并收集 stdout/stderr。`input` 写入 stdin 后关闭（None 时 stdin 为 /dev/null）；
-/// 超过 `timeout` 时杀掉子进程并返回 `ErrorKind::TimedOut`。单线程实现：用 poll 同时读写三个管道。
+/// 运行命令并收集 stdout，stderr 丢弃。`input` 写入 stdin 后关闭（None 时 stdin 为 /dev/null）；
+/// 超过 `timeout` 时杀掉子进程并返回 `ErrorKind::TimedOut`。单线程实现：用 poll 同时读写 stdin/stdout 管道。
 pub fn run_capture(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn()?;
     let result = pump(&mut child, input.unwrap_or_default(), Instant::now() + timeout);
     match result {
-        Ok((stdout, stderr)) => Ok(Captured { status: child.wait()?, stdout, stderr }),
+        Ok(stdout) => Ok(Captured { status: child.wait()?, stdout }),
         Err(e) => {
             // 超时或读写失败：结束子进程并回收，返回原始错误
             let _ = child.kill();
@@ -92,32 +84,26 @@ fn set_nonblocking(fd: i32) -> io::Result<()> {
     Ok(())
 }
 
-fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<(Vec<u8>, Vec<u8>)> {
+fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<Vec<u8>> {
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().expect("stdout 已设为管道");
-    let mut stderr = child.stderr.take().expect("stderr 已设为管道");
     if let Some(s) = &stdin {
         set_nonblocking(s.as_raw_fd())?;
     }
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (mut out_open, mut err_open) = (true, true);
+    let mut out = Vec::new();
+    let mut out_open = true;
     let mut written = 0;
     if input.is_empty() {
         stdin = None;
     }
     let mut buf = [0u8; 8192];
-    while out_open || err_open {
+    while out_open {
         let now = Instant::now();
         if now >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "子进程超时"));
         }
-        let mut fds = Vec::with_capacity(3);
-        if out_open {
-            fds.push(libc::pollfd { fd: stdout.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        }
-        if err_open {
-            fds.push(libc::pollfd { fd: stderr.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        }
+        let mut fds = Vec::with_capacity(2);
+        fds.push(libc::pollfd { fd: stdout.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         if let Some(s) = &stdin {
             fds.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLOUT, revents: 0 });
         }
@@ -135,12 +121,9 @@ fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<(Vec<u
             if p.revents == 0 {
                 continue;
             }
-            if out_open && p.fd == stdout.as_raw_fd() {
+            if p.fd == stdout.as_raw_fd() {
                 let n = stdout.read(&mut buf)?;
                 if n == 0 { out_open = false } else { out.extend_from_slice(&buf[..n]) }
-            } else if err_open && p.fd == stderr.as_raw_fd() {
-                let n = stderr.read(&mut buf)?;
-                if n == 0 { err_open = false } else { err.extend_from_slice(&buf[..n]) }
             } else if let Some(s) = &mut stdin {
                 match s.write(&input[written..]) {
                     Ok(n) => written += n,
@@ -155,7 +138,7 @@ fn pump(child: &mut Child, input: &[u8], deadline: Instant) -> io::Result<(Vec<u
             }
         }
     }
-    Ok((out, err))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -167,10 +150,9 @@ mod tests {
         let r = run_capture(Command::new("sh").args(["-c", "cat; echo err >&2"]), Some(b"hello"), Duration::from_secs(5)).unwrap();
         assert!(r.status.success());
         assert_eq!(r.stdout, b"hello");
-        assert_eq!(r.stderr, b"err\n");
         let e = run_capture(Command::new("sleep").arg("5"), None, Duration::from_millis(100)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         let r = run_capture(&mut Command::new("false"), None, Duration::from_secs(5)).unwrap();
-        assert_eq!(r.stdout_if_success(), None);
+        assert!(!r.status.success());
     }
 }
