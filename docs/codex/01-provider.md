@@ -31,6 +31,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。查询语句与 Python 版相同。
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
 - 末尾不完整的记录（EOF 错误）停止读取，不前移 offset；其他解析错误作为错误返回。Python 版跳过不含 `"event_msg"` 等标记的行，Rust 版逐条解析，所以非 JSON 行也是格式错误，显示 `计时不可用`。读到末尾只剩空白时 offset 直接移到 `size`，没有新内容时不再打开文件。
+- 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误（显示 `计时不可用`），不重复解析同一条坏记录；状态变化时清除错误并立即重试。
 - 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理，显示 `计时不可用`。Python 版对其中个别情况抛出 TypeError 或 AttributeError，返回 -32602。
 - `consume` 的判断顺序与 Python 版逐行相同，包括 `content_token_count` 为 0、缺失、计时缺失、时长不足 1000 ms 的分支，消息按 item id 保持插入顺序。
 
@@ -38,7 +39,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 
 - 时间用进程内单调时钟的秒数（f64），所有函数接受 `now` 参数以便测试。
 - `Window` 的 trim、add、sample 与 Python 版相同：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不显示。
-- 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试最多 4 次、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
+- 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试（含首次最多发送 4 次）、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
 - WebSocket 用 tungstenite 走 `UnixStream`，URL `ws://localhost/`，握手超时 2 秒，最大消息与帧 16 MiB，读缓冲 8 KiB。读超时通过 `set_read_timeout` 实现，`WouldBlock`/`TimedOut` 视为本次等待结束，tungstenite 会保留未读完的帧。退出时发送 close 并最多等 0.5 秒。
 - 握手后每次写入限时 2 秒。App Server 停止读取而不断开时写入超时，按连接中断处理（`App Server 写入超时`）：显示 `实时速率不可用`，5 秒后重建连接。读取时自动回复的 pong 写入超时由 tungstenite 留待下次，不阻塞读取。
 - 资源不足无法创建观察端线程时同样显示 `实时速率不可用`，记录 `无法创建观察端线程 <原因>`（去重），5 秒后重试，不影响状态栏其他内容。
@@ -87,4 +88,4 @@ BPE：整段是 token 时直接计 1；否则用 tiktoken `_byte_pair_merge` 的
 ## 构建
 
 - 发布构建：`opt-level=3`、`lto=true`、`codegen-units=1`、`strip=true`、静态链接 glibc 且不生成 PIE（`-C target-feature=+crt-static -C relocation-model=static`），通过 `.cargo/config.toml` 的 `[build] target` 只作用于目标产物。实测空进程常驻 1.2 MB、私有 76 KB；动态链接为 2.0 MB、私有约 150–220 KB。
-- 静态 glibc 下不要调用 `getpwuid` 等 NSS 函数：主目录取 `HOME`，未设置时直接解析 /etc/passwd；`HOME` 为空或不是绝对路径时报错退出（`sys::home_dir`）。
+- 静态 glibc 下不要调用 `getpwuid` 等 NSS 函数：主目录取 `HOME`，未设置时直接解析 /etc/passwd；`HOME` 为空或不是绝对路径时报错退出（`sys::home_dir`）。设置了 `CODEX_HOME` 时按同样规则校验，为空或不是绝对路径时报错退出。
