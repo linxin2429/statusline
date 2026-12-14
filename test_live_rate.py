@@ -122,6 +122,16 @@ class TokenizerTests(unittest.TestCase):
         text = Path(live_rate.__file__).read_text() + "中文与 English 混合的速率估算文本。🙂\n" * 20
         self.assertEqual(encoding.encode_ordinary(text), reference.encode_ordinary(text))
 
+    def test_release_and_reload(self):
+        encoding = tokenizer()
+        with patch("live_rate.ctypes.CDLL") as libc:
+            live_rate.release_tokenizer()
+        libc.return_value.malloc_trim.assert_called_once_with(0)
+        self.assertNotIn("o200k_base", tiktoken.registry.ENCODINGS)
+        reloaded = tokenizer()
+        self.assertIsNot(reloaded, encoding)
+        self.assertEqual(reloaded.encode_ordinary(" test test"), encoding.encode_ordinary(" test test"))
+
     def test_checksum_failure_is_checked_once(self):
         live_rate.verified_vocabulary.cache_clear()
         with patch.object(live_rate, "VOCABULARY_SHA256", "0"), \

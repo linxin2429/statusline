@@ -1,3 +1,5 @@
+import ctypes
+import gc
 import hashlib
 import json
 import os
@@ -9,6 +11,7 @@ from functools import cache
 from pathlib import Path
 
 import tiktoken
+import tiktoken.registry
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import unix_connect
 
@@ -55,6 +58,17 @@ def load_encoding(folder):
     # _mergeable_ranks，这份副本常驻约 27 MB，加载后释放。
     del encoding._mergeable_ranks
     return encoding
+
+
+def release_tokenizer():
+    # 释放分词器并把空闲堆内存交还系统，约 50 MB。下次需要时重新加载，约 0.3 秒。
+    load_encoding.cache_clear()
+    tiktoken.registry.ENCODINGS.pop("o200k_base", None)
+    gc.collect()
+    # malloc_trim 是 glibc 函数，其他 C 库上只释放对象。
+    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    if trim is not None:
+        trim(0)
 
 
 class Window:

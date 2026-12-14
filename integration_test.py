@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -228,9 +229,21 @@ status_line = ["model-with-reasoning", "project-name", "used-tokens"]
 
 def tearDownModule():
     try:
+        for pid in services():
+            os.kill(pid, signal.SIGTERM)
+        until(lambda: not services())
         daemon("stop")
     finally:
-        shutil.rmtree(HOME.parent)
+        # Daemon 停止命令返回后，子进程可能还在写入插件目录，短暂重试删除。
+        limit = time.monotonic() + 10
+        while True:
+            try:
+                shutil.rmtree(HOME.parent)
+                break
+            except OSError:
+                if time.monotonic() > limit:
+                    raise
+                time.sleep(.2)
 
 
 class ObserverTest(unittest.TestCase):
@@ -378,26 +391,26 @@ class ObserverTest(unittest.TestCase):
         self.assertIsNone(observer.label(HOME / "missing.sock", "working", VERSION))
 
 
-class ProviderTest(unittest.TestCase):
-    def setUp(self):
-        self.owner = Client("codex-tui")
-        self.addCleanup(self.owner.close)
-        self.process = subprocess.Popen([sys.executable, "-EsB", str(ROOT / "provider.py")], cwd=WORK,
+class Provider:
+    # 以 Codex 的方式启动状态栏进程：stdio MCP，只带少量环境变量。
+    def __init__(self, cwd):
+        self.process = subprocess.Popen([sys.executable, "-EsB", str(ROOT / "provider.py")], cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
                                              "CODEX_HOME": str(HOME)}, text=True)
-        self.addCleanup(self.stop)
         self.sequence = 0
+        self.stderr = None
         self.request("initialize", protocolVersion="2025-06-18")
 
     def stop(self):
         if self.process.stdin.closed:
-            return
+            return self.stderr
         self.process.stdin.close()
         self.process.wait(10)
         self.stderr = self.process.stderr.read()
         self.process.stderr.close()
         self.process.stdout.close()
+        return self.stderr
 
     def request(self, method, **params):
         self.sequence += 1
@@ -405,7 +418,7 @@ class ProviderTest(unittest.TestCase):
                                             "params": params}) + "\n")
         self.process.stdin.flush()
         response = json.loads(self.process.stdout.readline())
-        self.assertEqual(response["id"], self.sequence)
+        assert response["id"] == self.sequence, response
         return response
 
     def read(self, thread, state):
@@ -417,19 +430,71 @@ class ProviderTest(unittest.TestCase):
         return [c["children"][0] for c in json.loads(result["contents"][0]["text"])["children"]
                 if isinstance(c, dict)]
 
+    def mapped(self, name):
+        return name in Path(f"/proc/{self.process.pid}/maps").read_text()
+
+
+def services():
+    # 属于本次隔离 CODEX_HOME 的共享实时速率服务进程。
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if (entry.name.isdigit() and b"rate_service.py" in (entry / "cmdline").read_bytes() and
+                    f"CODEX_HOME={HOME}".encode() in (entry / "environ").read_bytes().split(b"\0")):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+class ProviderTest(unittest.TestCase):
+    def setUp(self):
+        self.owner = Client("codex-tui")
+        self.addCleanup(self.owner.close)
+        self.provider = Provider(WORK)
+        self.addCleanup(self.provider.stop)
+
+    def warm(self, provider, thread):
+        # 第一次读取启动共享服务，再读一次让服务为该会话建立观察连接。
+        provider.read(thread, "ready")
+        until(lambda: (HOME / "statusline-rate/rate.sock").exists())
+        provider.read(thread, "ready")
+        time.sleep(.3)
+
     def test_live_and_average(self):
         thread = self.owner.make()
-        self.assertEqual(self.read(thread, "ready"), [])
-        self.assertIn("token_rate", json.dumps(self.request("tools/list")))
-        self.assertIn("ui://token-rate/status", json.dumps(self.request("tools/call", name="token_rate")))
-        time.sleep(.3)
+        self.assertEqual(self.provider.read(thread, "ready"), [])
+        self.assertIn("token_rate", json.dumps(self.provider.request("tools/list")))
+        self.assertIn("ui://token-rate/status", json.dumps(self.provider.request("tools/call", name="token_rate")))
+        self.warm(self.provider, thread)
         Model.modes.append("long")
         self.owner.start(thread)
-        labels = self.owner.sample(lambda: self.read(thread, "working"))
+        labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(any(label and re.fullmatch(r"~\d+\.\d tok/s", label[0]) for label in labels), labels)
-        until(lambda: re.fullmatch(r"\d+\.\d tok/s avg", "".join(self.read(thread, "ready"))))
-        self.stop()
-        self.assertEqual(self.stderr, "")
+        until(lambda: re.fullmatch(r"\d+\.\d tok/s avg", "".join(self.provider.read(thread, "ready"))))
+        # 状态栏进程本身不加载分词器和 websockets。
+        self.assertFalse(self.provider.mapped("tiktoken"))
+        self.assertEqual(len(services()), 1)
+        self.assertEqual(self.provider.stop(), "")
+
+    def test_providers_share_one_service(self):
+        other_dir = WORK.parent / "project2"
+        other_dir.mkdir(exist_ok=True)
+        other = Provider(other_dir)
+        self.addCleanup(other.stop)
+        first, second = self.owner.make(), self.owner.make()
+        self.warm(self.provider, first)
+        self.warm(other, second)
+        Model.modes.extend(["long", "long"])
+        self.owner.start(first)
+        self.owner.start(second)
+        labels = self.owner.sample(lambda: (self.provider.read(first, "working"), other.read(second, "working")))
+        self.owner.finish()
+        self.assertTrue(any(a and a[0].startswith("~") for a, _ in labels), labels)
+        self.assertTrue(any(b and b[0].startswith("~") for _, b in labels), labels)
+        self.assertEqual(len(services()), 1)
+        self.assertFalse(other.mapped("tiktoken"))
+        self.assertEqual(other.stop(), "")
 
 
 @unittest.skipUnless(shutil.which("tmux"), "需要 tmux")

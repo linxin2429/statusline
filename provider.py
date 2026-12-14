@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -9,10 +10,10 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
-from live_rate import MIN_SAMPLE, Observer
+from codex_paths import HOME, RUN, SERVICE_LOG, SERVICE_SOCKET
 
-HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-SOCKET = HOME / "app-server-control/app-server-control.sock"
+# 每个工作目录都有一个状态栏进程，这里不导入分词器和 websockets。实时速率由共享的 rate_service.py 计算。
+ROOT = Path(__file__).resolve().parent
 URI = "ui://token-rate/status"
 TOOL = {
     "name": "token_rate",
@@ -23,7 +24,12 @@ TOOL = {
 }
 # 会话还没有记录时暂停查询 SQLite 的时长。状态变化时立即重新查询。
 LOOKUP_PAUSE = 10.0
-MIN_MESSAGE_MS = MIN_SAMPLE * 1000
+# 与 live_rate.MIN_SAMPLE 相同。
+MIN_MESSAGE_MS = 1000
+SERVICE_TIMEOUT = 3.0
+# 启动服务后等待它就绪的时长，以及启动失败后再次启动的间隔。
+SERVICE_GRACE = 3.0
+SERVICE_RETRY = 5.0
 reported = {}
 
 
@@ -44,7 +50,6 @@ def lookup(database, query, thread):
 class TurnRate:
     def __init__(self, thread):
         self.thread = thread
-        self.observer = Observer(thread)
         self.path = None
         self.offset = 0
         self.turn = None
@@ -137,6 +142,68 @@ def rate_for(thread):
     return TurnRate(thread)
 
 
+class RateService:
+    def __init__(self):
+        self.process = None
+        self.started_at = None
+
+    def label(self, thread, state, version):
+        try:
+            response = self.request({"thread": thread, "state": state, "version": version})
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
+            return self.start()
+        except (OSError, ValueError) as error:
+            report("实时速率服务请求失败", f"{type(error).__name__} {error}")
+            return "实时速率不可用"
+        self.started_at = None
+        report("实时速率服务请求失败", None)
+        report("实时速率服务不可用", None)
+        if "error" in response:
+            report("实时速率服务返回错误", response["error"])
+            return "实时速率不可用"
+        report("实时速率服务返回错误", None)
+        return response["label"]
+
+    def request(self, payload):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(SERVICE_TIMEOUT)
+            conn.connect(str(SERVICE_SOCKET))
+            conn.sendall(json.dumps(payload).encode() + b"\n")
+            with conn.makefile("rb") as stream:
+                reply = stream.readline()
+        if not reply:
+            # 服务正在空闲退出。
+            raise ConnectionResetError("服务已关闭连接")
+        return json.loads(reply)
+
+    def start(self):
+        now = time.monotonic()
+        if self.process is not None and self.process.poll() is not None:
+            self.process = None
+        if self.started_at is not None and now - self.started_at < SERVICE_RETRY:
+            if now - self.started_at < SERVICE_GRACE:
+                return None
+            report("实时速率服务不可用", f"启动后仍无法连接，见 {SERVICE_LOG}")
+            return "实时速率不可用"
+        failing = self.started_at is not None
+        try:
+            RUN.mkdir(mode=0o700, exist_ok=True)
+            with open(SERVICE_LOG, "ab") as log:
+                # 新会话组：服务被所有状态栏进程共用，不随当前进程退出。
+                self.process = subprocess.Popen([sys.executable, "-EsB", str(ROOT / "rate_service.py")],
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                                cwd="/", start_new_session=True)
+        except OSError as error:
+            report("实时速率服务不可用", f"无法启动 {error}")
+            self.started_at = now
+            return "实时速率不可用"
+        self.started_at = now
+        return "实时速率不可用" if failing else None
+
+
+service = RateService()
+
+
 @lru_cache(maxsize=16)
 def repository(cwd, minute):
     # 按分钟缓存，包括失败结果，避免每秒运行 git。
@@ -203,7 +270,7 @@ def statusline(snapshot):
     rate = rate_for(thread["id"])
     try:
         state = thread["agent"]["state"]
-        live = rate.observer.label(SOCKET, state, snapshot["app"]["cli_version"])
+        live = service.label(thread["id"], state, snapshot["app"]["cli_version"])
         rate.update(state)
         speed = live or rate.label(state)
         report("读取 Codex 计时失败", None)

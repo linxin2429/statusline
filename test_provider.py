@@ -1,8 +1,11 @@
 import io
 import json
+import socketserver
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -182,7 +185,7 @@ class RolloutTest(Quiet):
     def test_statusline_reports_read_errors_once(self):
         self.register(("one", 0))
         with patch.object(provider, "rate_for", return_value=self.rate), \
-                patch.object(self.rate.observer, "label", return_value=None), \
+                patch.object(provider.service, "label", return_value=None), \
                 patch.object(provider, "repository", return_value=None):
             for _ in range(3):
                 tree = provider.statusline(snapshot())
@@ -232,11 +235,11 @@ class RepositoryTest(Quiet):
 
 
 class StatuslineTest(Quiet):
-    def render(self, state, repo=None, observer=None, **thread):
+    def render(self, state, repo=None, live=None, **thread):
         rate = provider.TurnRate("a")
         rate.consume(dict(type="task_started", turn_id="one"))
         rate.consume(message("final", 24, 0, 1000))
-        with patch.object(rate.observer, "label", return_value=observer) as label, \
+        with patch.object(provider.service, "label", return_value=live) as label, \
                 patch.object(provider, "rate_for", return_value=rate), \
                 patch.object(rate, "refresh"), patch.object(provider, "repository", return_value=repo):
             tree = provider.statusline(state | {"thread": state["thread"] | thread})
@@ -249,17 +252,17 @@ class StatuslineTest(Quiet):
             rate.consume(dict(type="task_started", turn_id="one"))
             rate.consume(message("final", 24, 0, 1000))
             rate_for.return_value = rate
-            with patch.object(rate.observer, "label", return_value=None) as label, patch.object(rate, "refresh"), \
-                    patch.object(provider, "repository", return_value=("work", None)):
+            with patch.object(provider.service, "label", return_value=None) as label, \
+                    patch.object(rate, "refresh"), patch.object(provider, "repository", return_value=("work", None)):
                 result = provider.dispatch("resources/read", {
                     "uri": provider.URI, "_meta": {"com.openai/codex-statusline-state": state}})
-        label.assert_called_once_with(provider.SOCKET, "ready", "0.177.4")
+        label.assert_called_once_with("a", "ready", "0.177.4")
         self.assertEqual(texts(json.loads(result["contents"][0]["text"])),
                          ["GPT high", "150 used", "24.0 tok/s avg"])
 
     def test_live_rate_and_order(self):
         tree, _ = self.render(snapshot("working", items=("git-branch", "model-with-reasoning")),
-                              observer="~40.0 tok/s")
+                              live="~40.0 tok/s")
         self.assertEqual(texts(tree), ["~40.0 tok/s", "GPT high"])
 
     def test_context_and_branch(self):
@@ -291,6 +294,100 @@ class StatuslineTest(Quiet):
                               repo=("work", Path("/missing/HEAD")))
         self.assertEqual(texts(tree), ["24.0 tok/s avg", "work"])
         self.assertIn("状态栏分支读取失败", self.log.getvalue())
+
+
+class RateServiceClientTest(Quiet):
+    def setUp(self):
+        super().setUp()
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.run_dir = Path(temp.name) / "run"
+        self.socket = self.run_dir / "rate.sock"
+        for name, value in (("RUN", self.run_dir), ("SERVICE_SOCKET", self.socket),
+                            ("SERVICE_LOG", self.run_dir / "service.log")):
+            patcher = patch.object(provider, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = provider.RateService()
+        self.requests = []
+
+    def serve(self, reply):
+        requests = self.requests
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                requests.append(json.loads(self.rfile.readline()))
+                if reply is None:
+                    # 模拟卡住的服务。
+                    time.sleep(.5)
+                else:
+                    self.wfile.write(reply)
+
+        self.run_dir.mkdir(exist_ok=True)
+        server = socketserver.ThreadingUnixStreamServer(str(self.socket), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+    def test_round_trip(self):
+        self.serve(b'{"label": "~5.0 tok/s"}\n')
+        self.assertEqual(self.client.label("t", "working", "1.2"), "~5.0 tok/s")
+        self.assertEqual(self.requests, [{"thread": "t", "state": "working", "version": "1.2"}])
+
+    def test_service_errors(self):
+        for reply, logged in ((b'{"error": "ValueError o200k_base"}\n', "o200k_base"),
+                              (b"not json\n", "实时速率服务请求失败")):
+            self.socket.unlink(missing_ok=True)
+            self.serve(reply)
+            self.assertEqual(self.client.label("t", "working", "1"), "实时速率不可用")
+            self.assertIn(logged, self.log.getvalue())
+
+    def test_timeout(self):
+        self.serve(None)
+        with patch.object(provider, "SERVICE_TIMEOUT", .05):
+            self.assertEqual(self.client.label("t", "working", "1"), "实时速率不可用")
+        self.assertIn("TimeoutError", self.log.getvalue())
+
+    def test_start_wait_and_retry(self):
+        clock = [100.0]
+        with patch("provider.subprocess.Popen") as popen, patch("provider.time.monotonic", lambda: clock[0]):
+            popen.return_value.poll.return_value = None
+            self.assertIsNone(self.client.label("t", "working", "1"))
+            command = popen.call_args.args[0]
+            self.assertEqual(command[1:], ["-EsB", str(provider.ROOT / "rate_service.py")])
+            self.assertEqual((popen.call_args.kwargs["cwd"], popen.call_args.kwargs["start_new_session"]),
+                             ("/", True))
+            self.assertEqual(self.run_dir.stat().st_mode & 0o777, 0o700)
+            clock[0] = 102
+            self.assertIsNone(self.client.label("t", "working", "1"))
+            clock[0] = 104
+            for _ in range(2):
+                self.assertEqual(self.client.label("t", "working", "1"), "实时速率不可用")
+            self.assertEqual(self.log.getvalue().count("启动后仍无法连接"), 1)
+            self.assertEqual(popen.call_count, 1)
+            clock[0] = 106
+            popen.return_value.poll.return_value = 1
+            self.assertEqual(self.client.label("t", "working", "1"), "实时速率不可用")
+            self.assertEqual(popen.call_count, 2)
+        self.serve(b'{"label": null}\n')
+        self.assertIsNone(self.client.label("t", "ready", "1"))
+        self.assertIsNone(self.client.started_at)
+
+    def test_closed_connection_restarts(self):
+        self.serve(b"")
+        with patch("provider.subprocess.Popen") as popen:
+            self.assertIsNone(self.client.label("t", "working", "1"))
+        popen.assert_called_once()
+
+    def test_spawn_failure(self):
+        with patch("provider.subprocess.Popen", side_effect=PermissionError("denied")):
+            self.assertEqual(self.client.label("t", "working", "1"), "实时速率不可用")
+        self.assertIn("无法启动 denied", self.log.getvalue())
+
+    def test_message_threshold_matches_live_window(self):
+        import live_rate
+        self.assertEqual(provider.MIN_MESSAGE_MS, live_rate.MIN_SAMPLE * 1000)
 
 
 class ProtocolTest(Quiet):
