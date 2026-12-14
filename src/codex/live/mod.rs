@@ -7,17 +7,27 @@ mod window;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 
 use serde_json::Value;
 
-use super::{Log, now};
+use super::{Log, THREAD_STACK, now, spawn};
 use protocol::Error;
 pub(super) use window::MIN_SAMPLE;
 use window::Window;
 
-const STACK: usize = 256 * 1024;
 const LOG_KIND: &str = "状态栏实时速率";
+
+// 一次读取的实时速率。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Live {
+    // 会话不在生成，或样本不足：由状态文字或平均值代替。
+    Idle,
+    // 观察端连接中断或无法启动。
+    Unavailable,
+    // tok/s
+    Rate(f64),
+}
 
 #[derive(Clone, Copy)]
 struct Timing {
@@ -128,33 +138,31 @@ impl Observer {
         }
     }
 
-    pub(super) fn label(&mut self, socket: &Path, state: &str, version: &Value, now: f64) -> Option<String> {
+    // 续租并按需启动观察端线程。busy 表示会话正在生成，只有这时才读取速率窗口。
+    pub(super) fn sample(&mut self, socket: &Path, busy: bool, version: &Value, now: f64) -> Live {
         let shared = &self.shared;
         shared.deadline.set(now + shared.timing.lease);
-        let working = matches!(state, "working" | "thinking" | "waiting");
         let alive = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
         if !alive && now >= shared.retry_at.get() {
-            self.start(STACK, socket, working, version);
+            self.start(THREAD_STACK, socket, busy, version);
         }
-        if !working {
-            return None;
+        if !busy {
+            return Live::Idle;
         }
         if self.shared.error.load(Ordering::Relaxed) {
-            return Some("实时速率不可用".into());
+            return Live::Unavailable;
         }
-        let (text, duration) = self.shared.window().sample(now)?;
-        Some(format!("~{:.1} tok/s", crate::tokenizer::count(&text) as f64 / duration))
+        let Some((text, duration)) = self.shared.window().sample(now) else {
+            return Live::Idle;
+        };
+        Live::Rate(crate::tokenizer::count(&text) as f64 / duration)
     }
 
     // 启动观察端线程。线程 panic 时信息已由默认 hook 写入 stderr。资源不足无法创建线程时与连接失败一样，
     // 显示「实时速率不可用」并在重连间隔后重试。
     fn start(&mut self, stack: usize, socket: &Path, working: bool, version: &Value) {
         let (shared, socket, version) = (self.shared.clone(), socket.to_owned(), version.clone());
-        let spawned = thread::Builder::new()
-            .name("observer".into())
-            .stack_size(stack)
-            .spawn(move || session::run(&shared, &socket, working, &version));
-        match spawned {
+        match spawn("observer", stack, move || session::run(&shared, &socket, working, &version)) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
                 self.worker = None;
@@ -180,19 +188,20 @@ mod tests {
         observer.shared.window().add(100.0, " hel");
         observer.shared.window().add(101.4, "lo");
         let version = serde_json::json!("1");
-        assert_eq!(observer.label(Path::new("/none"), "working", &version, 101.5).as_deref(), Some("~0.7 tok/s"));
-        assert_eq!(observer.label(Path::new("/none"), "ready", &version, 101.5), None);
+        // " hello" 是 1 个 token，样本 1.5 秒。
+        assert_eq!(observer.sample(Path::new("/none"), true, &version, 101.5), Live::Rate(1.0 / 1.5));
+        assert_eq!(observer.sample(Path::new("/none"), false, &version, 101.5), Live::Idle);
     }
 
     #[test]
-    fn label_states() {
+    fn sample_states() {
         let mut observer = Observer::new("a".into());
         idle(&observer);
         let version = serde_json::json!("1");
-        assert_eq!(observer.label(Path::new("/none"), "working", &version, now()), None);
+        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Idle);
         observer.shared.error.store(true, Ordering::Relaxed);
-        assert_eq!(observer.label(Path::new("/none"), "thinking", &version, now()).as_deref(), Some("实时速率不可用"));
-        assert_eq!(observer.label(Path::new("/none"), "ready", &version, now()), None);
+        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Unavailable);
+        assert_eq!(observer.sample(Path::new("/none"), false, &version, now()), Live::Idle);
         assert!(observer.worker.is_none());
     }
 
@@ -201,11 +210,11 @@ mod tests {
         let mut observer = Observer::new("a".into());
         let version = serde_json::json!("1.2");
         observer.shared.retry_at.set(now() + 60.0);
-        observer.label(Path::new("/not-present"), "working", &version, now());
+        observer.sample(Path::new("/not-present"), true, &version, now());
         assert!(observer.worker.is_none());
         observer.shared.retry_at.set(0.0);
         let start = now();
-        observer.label(Path::new("/not-present"), "working", &version, start);
+        observer.sample(Path::new("/not-present"), true, &version, start);
         assert!((observer.shared.deadline.get() - start - TIMING.lease).abs() < 1e-9);
         observer.worker.take().unwrap().join().unwrap();
         assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
@@ -226,7 +235,7 @@ mod tests {
         let notes = observer.shared.notes();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].starts_with("无法创建观察端线程 "), "{notes:?}");
-        assert_eq!(observer.label(Path::new("/none"), "working", &version, now()).as_deref(), Some("实时速率不可用"));
+        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Unavailable);
         assert!(observer.worker.is_none());
     }
 }
