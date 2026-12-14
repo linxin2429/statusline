@@ -84,12 +84,16 @@ impl Read for RangeReader<'_> {
     }
 }
 
-/// 流式解析文件区间 [start, end) 的一行。I/O 错误向上报告，JSON 无效时为 None
-fn parse_range(file: &File, start: u64, end: u64, buf: &mut [u8]) -> io::Result<Option<Entry>> {
+/// 文件区间 [start, end) 上的 Reader，从文件开头读时跳过 BOM。buf 用作读缓冲
+pub fn range_reader<'a>(file: &'a File, start: u64, end: u64, buf: &'a mut [u8]) -> io::Result<impl Read + 'a> {
     let mut head = [0u8; 3];
     let body = if start == 0 && end >= 3 && read_full_at(file, &mut head, 0)? == 3 && head == BOM { 3 } else { start };
-    let mut reader = RangeReader { file, pos: body, end, buf, at: 0, len: 0 };
-    let mut de = serde_json::Deserializer::from_reader(&mut reader);
+    Ok(RangeReader { file, pos: body, end, buf, at: 0, len: 0 })
+}
+
+/// 流式解析文件区间 [start, end) 的一行。I/O 错误向上报告，JSON 无效时为 None
+fn parse_range(file: &File, start: u64, end: u64, buf: &mut [u8]) -> io::Result<Option<Entry>> {
+    let mut de = serde_json::Deserializer::from_reader(range_reader(file, start, end, buf)?);
     let parsed = serde::Deserialize::deserialize(&mut de).and_then(|e: Entry| de.end().map(|()| e));
     match parsed {
         Ok(e) => Ok(Some(e)),

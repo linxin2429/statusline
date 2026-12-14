@@ -1,9 +1,10 @@
 // session-name 的数据：transcript 中最后一条 `type: "custom-title"` 且 customTitle 为真值的记录。
 // transcript 只追加，按文件身份与已扫描到的完整行偏移做增量缓存，每次只读新增部分；
-// 只有含 `custom-title` 字样的行才回读并解析，内存与最长的匹配行成正比。
+// 只有含 `custom-title` 字样的行才回读并解析，且只取出 `type` 与 `customTitle` 两个字段，内存与行长无关。
 
 use super::{files, js_to_string, js_trim, js_truthy};
-use crate::claude::cache;
+use crate::claude::cache::{self, fnv1a};
+use crate::claude::widgets::transcript::jsonl;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::File;
@@ -13,6 +14,7 @@ use std::path::Path;
 
 const NEEDLE: &[u8] = b"custom-title";
 const CHUNK: usize = 64 * 1024;
+const KEYS: [&str; 2] = ["type", "customTitle"];
 
 #[derive(Serialize, Deserialize)]
 struct ScanCache {
@@ -26,20 +28,22 @@ struct ScanCache {
 }
 
 fn cache_name(path: &str) -> String {
-    // FNV-1a 64：只用于区分不同 transcript 的缓存文件
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in path.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("session-name/{h:016x}.json")
+    format!("session-name/{:016x}.json", fnv1a(path.as_bytes()))
 }
 
-/// 一行的标题：JSON 对象、`type === "custom-title"`、customTitle 为真值
-fn line_title(file: &File, start: u64, end: u64) -> io::Result<Option<String>> {
-    let mut buf = vec![0u8; (end - start) as usize];
-    file.read_exact_at(&mut buf, start)?;
-    let text = String::from_utf8_lossy(&buf);
-    let Some(fields) = files::pick(js_trim(&text), &["type", "customTitle"]) else {
+/// 一行的标题：JSON 对象、`type === "custom-title"`、customTitle 为真值。
+/// 不超过一个块的行整行读入，与原版一样先 trim 再解析；更长的行流式解析（只跳过 JSON 空白）
+fn line_title(file: &File, start: u64, end: u64, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
+    let len = (end - start) as usize;
+    let fields = if len <= CHUNK {
+        buf.resize(len, 0);
+        file.read_exact_at(buf, start)?;
+        files::pick(js_trim(&String::from_utf8_lossy(buf)), &KEYS)
+    } else {
+        buf.resize(CHUNK, 0);
+        files::pick_reader(jsonl::range_reader(file, start, end, buf)?, &KEYS)
+    };
+    let Some(fields) = fields else {
         return Ok(None);
     };
     match (&fields[0], &fields[1]) {
@@ -77,6 +81,7 @@ struct ScanResult {
 fn scan(file: &File, start: u64, mut title: Option<String>) -> io::Result<ScanResult> {
     let table = failure_table();
     let mut buf = vec![0u8; CHUNK];
+    let mut line_buf = Vec::new();
     let (mut pos, mut line_start) = (start, start);
     let (mut state, mut matched) = (0usize, false);
     loop {
@@ -87,7 +92,7 @@ fn scan(file: &File, start: u64, mut title: Option<String>) -> io::Result<ScanRe
         for (i, &b) in buf[..n].iter().enumerate() {
             if b == b'\n' {
                 let end = pos + i as u64;
-                if matched && let Some(t) = line_title(file, line_start, end)? {
+                if matched && let Some(t) = line_title(file, line_start, end, &mut line_buf)? {
                     title = Some(t);
                 }
                 line_start = end + 1;
@@ -107,35 +112,32 @@ fn scan(file: &File, start: u64, mut title: Option<String>) -> io::Result<ScanRe
         }
         pos += n as u64;
     }
-    let trailing = if matched { line_title(file, line_start, pos)? } else { None };
+    let trailing = if matched { line_title(file, line_start, pos, &mut line_buf)? } else { None };
     Ok(ScanResult { offset: line_start, title, trailing })
 }
 
 /// transcript 中最后一个会话标题；文件不可读时为 None（原版同样不显示）
-pub fn latest_title(transcript: &str) -> io::Result<Option<String>> {
-    let Ok(file) = File::open(Path::new(transcript)) else {
-        return Ok(None);
-    };
-    let Ok(meta) = file.metadata() else {
-        return Ok(None);
-    };
+pub fn latest_title(transcript: &str) -> Option<String> {
+    latest_title_with(transcript, &cache::path(&cache_name(transcript)))
+}
+
+fn latest_title_with(transcript: &str, cache_path: &Path) -> Option<String> {
+    let file = File::open(Path::new(transcript)).ok()?;
+    let meta = file.metadata().ok()?;
     if meta.is_dir() {
-        return Ok(None);
+        return None;
     }
-    let cache_path = cache::path(&cache_name(transcript));
-    let cached = cache::read_json::<ScanCache>(&cache_path)?
+    let cached = cache::load::<ScanCache>(cache_path)
         .filter(|c| c.path == transcript && c.dev == meta.dev() && c.ino == meta.ino() && c.offset <= meta.size());
     let (start, title) = cached.as_ref().map_or((0, None), |c| (c.offset, c.title.clone()));
-    let Ok(result) = scan(&file, start, title) else {
-        return Ok(None);
-    };
+    let result = scan(&file, start, title).ok()?;
     if cached.is_none_or(|c| c.offset != result.offset || c.title != result.title) {
         let entry =
             ScanCache { path: transcript.to_string(), dev: meta.dev(), ino: meta.ino(), offset: result.offset, title: result.title };
-        cache::write_json(&cache_path, &entry)?;
-        return Ok(result.trailing.or(entry.title));
+        cache::store(cache_path, &entry);
+        return result.trailing.or(entry.title);
     }
-    Ok(result.trailing.or(result.title))
+    result.trailing.or(result.title)
 }
 
 #[cfg(test)]
@@ -168,6 +170,26 @@ mod tests {
         let r2 = scan(&file, r.offset, r.title).unwrap();
         assert_eq!(r2.title.as_deref(), Some("42"));
         assert_eq!(r2.trailing.as_deref(), Some("tail"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn long_lines_and_unwritable_cache() {
+        let dir = std::env::temp_dir().join(format!("misc-session-name-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let pad = "custom-title ".repeat(CHUNK / 4);
+        // 超长行流式解析：带标题的行生效，只在文本中提到 custom-title 的行不生效
+        let titled = serde_json::json!({"pad": pad, "type": "custom-title", "customTitle": "long"});
+        let mention = serde_json::json!({"type": "user", "text": pad});
+        std::fs::write(&path, format!("\u{feff}{titled}\n{mention}\n")).unwrap();
+        let transcript = path.to_str().unwrap();
+        // 缓存路径的上级是普通文件：读写缓存失败，照常返回结果
+        std::fs::write(dir.join("cache"), "").unwrap();
+        assert_eq!(latest_title_with(transcript, &dir.join("cache/s.json")).as_deref(), Some("long"));
+        let cache_path = dir.join("ok/s.json");
+        assert_eq!(latest_title_with(transcript, &cache_path).as_deref(), Some("long"));
+        assert_eq!(latest_title_with(transcript, &cache_path).as_deref(), Some("long"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

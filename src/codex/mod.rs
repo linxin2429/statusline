@@ -8,7 +8,7 @@ mod status;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -40,13 +40,11 @@ pub fn run() -> ExitCode {
     }
 }
 
-// 静态链接 glibc 时不能调用 getpwuid 等 NSS 函数，主目录只取 HOME。
-fn codex_home() -> Result<PathBuf, &'static str> {
+fn codex_home() -> Result<PathBuf, String> {
     if let Some(home) = std::env::var_os("CODEX_HOME") {
         return Ok(PathBuf::from(home));
     }
-    let home = std::env::var_os("HOME").ok_or("缺少 HOME 和 CODEX_HOME 环境变量")?;
-    Ok(Path::new(&home).join(".codex"))
+    Ok(crate::sys::home_dir()?.join(".codex"))
 }
 
 fn serve(state: &mut State, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -153,6 +151,7 @@ impl<K: PartialEq, V> Lru<K, V> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::ops::Deref;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;

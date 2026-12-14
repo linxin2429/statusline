@@ -6,7 +6,7 @@
 
 mod blocks;
 mod entry;
-mod jsonl;
+pub(crate) mod jsonl;
 mod scan;
 
 use crate::claude::context::{
@@ -99,15 +99,16 @@ fn window_seconds(item: &Item) -> u32 {
     }
 }
 
-/// 子代理 transcript：`<dir>/subagents` 与 `<dir>/<stem>/subagents` 下被主文件引用的 `agent-<id>.jsonl`
+/// 子代理 transcript：`<dir>/subagents` 与 `<dir>/<stem>/subagents` 下被主文件引用的 `agent-<id>.jsonl`。
+/// 目录与原版的 `path.join` 一样按字面规范化（`..` 消去前一段）
 fn subagent_paths(transcript: &Path, ids: &BTreeSet<String>) -> Vec<PathBuf> {
     if ids.is_empty() {
         return Vec::new();
     }
     let dir = transcript.parent().unwrap_or(Path::new(""));
-    let mut candidates = vec![dir.join("subagents")];
+    let mut candidates = vec![paths::absolute(&dir.join("subagents"))];
     if let Some(stem) = transcript.file_stem() {
-        candidates.push(dir.join(stem).join("subagents"));
+        candidates.push(paths::absolute(&dir.join(stem).join("subagents")));
     }
     let mut out = Vec::new();
     for sub in candidates {

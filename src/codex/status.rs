@@ -1,4 +1,4 @@
-// 状态树，对应 provider.py 的 statusline。字段缺失与类型错误的归属照搬 Python 版：
+// 状态树：由 Codex 传来的状态栏快照生成各项内容。字段缺失与类型错误按所属项处理：
 // agent.state、app.cli_version 以及平均值、实时速率相关错误显示为「计时不可用」，其余返回 -32602。
 use std::path::Path;
 

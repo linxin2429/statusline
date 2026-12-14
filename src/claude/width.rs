@@ -76,7 +76,13 @@ pub fn cluster_width(cluster: &str) -> usize {
     if is_attached(first) || first == ZWJ {
         return 0;
     }
-    let base = first.width().unwrap_or(0);
+    let base = match first as u32 {
+        // 韩文填充符都是默认可忽略字符，原版计 0 宽
+        0x115F | 0x1160 | 0x3164 | 0xFFA0 => 0,
+        // 韩文字母的中声、终声：unicode-width 视为与前面的初声组成音节而计 0 宽，原版逐个计 1 宽
+        0x1161..=0x11FF | 0xD7B0..=0xD7FF => 1,
+        _ => first.width().unwrap_or(0),
+    };
     if base == 0 {
         return 0;
     }
@@ -144,6 +150,11 @@ mod tests {
         assert_eq!(text_width("█░▓│"), 4);
         assert_eq!(text_width("\u{a0}"), 1);
         assert_eq!(text_width("\t"), 0);
+        // 分解形式的韩文音节：初声 2、中声 1、终声 1
+        assert_eq!(text_width("\u{1100}\u{1161}\u{11A8}"), 4);
+        assert_eq!(text_width("\u{1100}\u{1160}"), 2);
+        assert_eq!(text_width("\u{D7B0}\u{D7CB}"), 2);
+        assert_eq!(text_width("\u{115F}\u{1160}\u{3164}\u{FFA0}"), 0);
     }
 
     #[test]

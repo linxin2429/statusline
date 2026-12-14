@@ -1,4 +1,4 @@
-// 平均值，对应 provider.py 的 TurnRate：从 SQLite 找到会话记录，流式读取 rollout 中最后一轮的消息计时。
+// 本轮平均速率：从 SQLite 找到会话记录，流式读取 rollout 中最后一轮的消息计时。
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};

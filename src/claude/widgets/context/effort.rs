@@ -1,17 +1,20 @@
 // thinking-effort 的数据来源：stdin effort.level → transcript 中最后一条设置思考力度/模型的本地命令输出 →
 // Claude 设置 effortLevel（原版 ThinkingEffort.ts、jsonl-metadata.ts）。
 //
-// transcript 只按需扫描，用 64 KiB 缓冲流式读取：只有含 `local-command-stdout>` 的行才回读并解析 JSON。
+// transcript 只按需扫描，用 64 KiB 缓冲流式读取：只有含 `local-command-stdout>` 的行才回读并解析 JSON，
+// 且只取出 `message.content` 字符串，内存与行长无关。
 // 扫描进度和结果缓存在 effort/<路径哈希>.json，下次只读新增的完整行。
 
 use crate::claude::ansi;
-use crate::claude::cache;
+use crate::claude::cache::{self, fingerprint, fnv1a};
 use crate::claude::paths;
 use crate::claude::status::StatusJson;
 use crate::claude::widgets::common::js_trim;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use crate::claude::widgets::transcript::jsonl;
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -24,8 +27,6 @@ const MODEL_SUFFIX: &str = " effort</local-command-stdout>";
 /// 候选行的原始 JSON 文本必含的片段（JSON.stringify 不转义这些字符）
 const MARKER: &[u8] = b"local-command-stdout>";
 const CHUNK: usize = 64 * 1024;
-/// 缓存记录的已处理末尾字节数，用于发现文件被改写
-const TAIL_LEN: u64 = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effort {
@@ -58,23 +59,22 @@ pub fn normalize(value: &str) -> Option<Effort> {
 }
 
 /// `resolveThinkingEffort`
-pub fn resolve(data: &StatusJson) -> io::Result<Option<Effort>> {
+pub fn resolve(data: &StatusJson) -> Option<Effort> {
     if let Some(Some(effort)) = &data.effort
         && let Some(level) = &effort.level
     {
         // level 为 null 时直接是 default，不再看 transcript 和设置
-        let Some(level) = level else { return Ok(None) };
+        let level = level.as_ref()?;
         if let Some(e) = normalize(level) {
-            return Ok(Some(e));
+            return Some(e);
         }
     }
-    if let Some(path) = data.transcript_path() {
-        let found = transcript_effort(Path::new(path), &cache_path(path))?;
-        if let Some(e) = found.and_then(|v| normalize(&v)) {
-            return Ok(Some(e));
-        }
+    if let Some(path) = data.transcript_path()
+        && let Some(e) = transcript_effort(Path::new(path), &cache_path(path)).and_then(|v| normalize(&v))
+    {
+        return Some(e);
     }
-    Ok(settings_effort())
+    settings_effort()
 }
 
 fn is_word(b: u8) -> bool {
@@ -110,11 +110,133 @@ fn model_effort_match(rest: &str) -> Option<&str> {
     Some(group)
 }
 
-/// 一行 transcript 是否决定结果：Some(匹配到的力度，可能没有)；None 表示继续向前找
-fn line_decision(line: &[u8]) -> Option<Option<String>> {
-    let text = String::from_utf8_lossy(line);
-    let entry: Value = serde_json::from_str(js_trim(&text)).ok()?;
-    let content = entry.get("message")?.get("content")?.as_str()?;
+/// JSON 值为对象时，把键 `key` 的值（重复键取最后一个）交给 `inner`；其他类型及其余字段跳过，结果为 None
+#[derive(Clone, Copy)]
+struct Field<S> {
+    key: &'static str,
+    inner: S,
+}
+
+/// JSON 值为字符串时取出，其他类型跳过，结果为 None
+#[derive(Clone, Copy)]
+struct Str;
+
+/// 一行 transcript 中顶层 `message.content`（仅当它是字符串）
+const CONTENT: Field<Field<Str>> = Field { key: "message", inner: Field { key: "content", inner: Str } };
+
+/// 两个 visitor 共用：数组逐项跳过，标量都不是要找的值
+macro_rules! skip_other_types {
+    () => {
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    };
+}
+
+impl<'de, S: DeserializeSeed<'de, Value = Option<String>> + Copy> DeserializeSeed<'de> for Field<S> {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de, S: DeserializeSeed<'de, Value = Option<String>> + Copy> Visitor<'de> for Field<S> {
+    type Value = Option<String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if key == self.key {
+                out = map.next_value_seed(self.inner)?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    skip_other_types!();
+}
+
+impl<'de> DeserializeSeed<'de> for Str {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Str {
+    type Value = Option<String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Some(v.to_string()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Some(v))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+
+    skip_other_types!();
+}
+
+/// 解析整个输入并确认没有多余内容。I/O 错误向上报告，JSON 无效时为 None
+fn parse_content<'de, R: serde_json::de::Read<'de>>(mut de: serde_json::Deserializer<R>) -> io::Result<Option<String>> {
+    match CONTENT.deserialize(&mut de).and_then(|v| de.end().map(|()| v)) {
+        Ok(v) => Ok(v),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 候选行 [start, end) 的 `message.content` 字符串。不超过一个块的行整行读入，与原版一样先 trim 再解析；
+/// 更长的行流式解析（只跳过 JSON 空白），只保留 content 字符串。buf 至少 CHUNK 字节
+fn line_content(file: &File, start: u64, end: u64, buf: &mut [u8]) -> io::Result<Option<String>> {
+    let len = (end - start) as usize;
+    if len <= CHUNK {
+        file.read_exact_at(&mut buf[..len], start)?;
+        let text = String::from_utf8_lossy(&buf[..len]);
+        return parse_content(serde_json::Deserializer::from_str(js_trim(&text)));
+    }
+    parse_content(serde_json::Deserializer::from_reader(jsonl::range_reader(file, start, end, buf)?))
+}
+
+/// content 是否决定结果：Some(匹配到的力度，可能没有)；None 表示继续向前找
+fn line_decision(content: &str) -> Option<Option<String>> {
     let visible = ansi::visible_text(content);
     let visible = js_trim(&visible);
     if let Some(rest) = visible.strip_prefix(EFFORT_PREFIX)
@@ -136,55 +258,41 @@ struct ScanCache {
     ino: u64,
     /// 已处理到的位置（紧跟在某个换行符之后）
     offset: u64,
-    /// offset 之前最多 TAIL_LEN 个字节
-    tail: Vec<u8>,
+    /// [0, offset) 的内容指纹（`cache::fingerprint`），用于发现文件被改写；缓存不保存 transcript 原文
+    fp: u64,
     /// 最后一条决定性行匹配到的力度（没有决定性行或它不含力度时为 None，两者对结果等价）
     found: Option<String>,
 }
 
 fn cache_path(transcript: &str) -> std::path::PathBuf {
     let abs = paths::absolute(Path::new(transcript));
-    // FNV-1a
-    let hash =
-        abs.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
-    cache::path(&format!("effort/{hash:016x}.json"))
+    cache::path(&format!("effort/{:016x}.json", fnv1a(abs.as_os_str().as_encoded_bytes())))
 }
 
 /// 增量扫描 transcript，返回最后一条决定性行匹配到的力度。transcript 读取失败与原版一样视为没有结果
-pub fn transcript_effort(path: &Path, cache_file: &Path) -> io::Result<Option<String>> {
-    let Ok(mut file) = File::open(path) else { return Ok(None) };
-    let Ok(meta) = file.metadata() else { return Ok(None) };
+pub fn transcript_effort(path: &Path, cache_file: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() {
-        return Ok(None);
+        return None;
     }
     let key = paths::absolute(path).to_string_lossy().into_owned();
-    let cached: Option<ScanCache> = cache::read_json(cache_file)?;
-    let resume = cached.filter(|c| {
-        c.path == key && c.dev == meta.dev() && c.ino == meta.ino() && c.offset <= meta.len() && tail_matches(&file, c.offset, &c.tail)
+    let resume = cache::load::<ScanCache>(cache_file).filter(|c| {
+        c.path == key
+            && c.dev == meta.dev()
+            && c.ino == meta.ino()
+            && c.offset <= meta.len()
+            && fingerprint(&file, c.offset).ok() == Some(c.fp)
     });
     let (start, found) = resume.as_ref().map_or((0, None), |c| (c.offset, c.found.clone()));
-    let Ok(scan) = scan(&mut file, start, found) else { return Ok(None) };
+    let scan = scan(&mut file, start, found).ok()?;
     let changed = resume.as_ref().is_none_or(|c| c.offset != scan.committed_offset || c.found != scan.committed);
     if changed && scan.committed_offset > 0 {
-        let tail_start = scan.committed_offset.saturating_sub(TAIL_LEN);
-        let mut tail = vec![0u8; (scan.committed_offset - tail_start) as usize];
-        if file.read_exact_at(&mut tail, tail_start).is_err() {
-            return Ok(None);
-        }
-        let entry =
-            ScanCache { path: key, dev: meta.dev(), ino: meta.ino(), offset: scan.committed_offset, tail, found: scan.committed.clone() };
-        cache::write_json(cache_file, &entry)?;
+        let fp = fingerprint(&file, scan.committed_offset).ok()?;
+        let entry = ScanCache { path: key, dev: meta.dev(), ino: meta.ino(), offset: scan.committed_offset, fp, found: scan.committed };
+        cache::store(cache_file, &entry);
     }
-    Ok(scan.result)
-}
-
-fn tail_matches(file: &File, offset: u64, tail: &[u8]) -> bool {
-    let len = tail.len() as u64;
-    if len != offset.min(TAIL_LEN) {
-        return false;
-    }
-    let mut buf = vec![0u8; tail.len()];
-    file.read_exact_at(&mut buf, offset - len).is_ok() && buf == tail
+    scan.result
 }
 
 struct Scan {
@@ -211,17 +319,17 @@ fn failure_table() -> [usize; MARKER.len()] {
     table
 }
 
-fn read_line_at(file: &File, start: u64, end: u64) -> io::Result<Vec<u8>> {
-    let mut buf = vec![0u8; (end - start) as usize];
-    file.read_exact_at(&mut buf, start)?;
-    Ok(buf)
-}
-
 fn scan(file: &mut File, start: u64, mut found: Option<String>) -> io::Result<Scan> {
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::Start(start))?;
     let table = failure_table();
     let mut buf = vec![0u8; CHUNK];
+    // 候选行的读缓冲，遇到第一条候选行时才分配
+    let mut line_buf = Vec::new();
+    let mut decide = |file: &File, start: u64, end: u64| -> io::Result<Option<Option<String>>> {
+        line_buf.resize(CHUNK, 0);
+        Ok(line_content(file, start, end, &mut line_buf)?.and_then(|c| line_decision(&c)))
+    };
     let mut pos = start;
     let mut line_start = start;
     let mut hit = false;
@@ -236,7 +344,7 @@ fn scan(file: &mut File, start: u64, mut found: Option<String>) -> io::Result<Sc
         for (i, &b) in buf[..n].iter().enumerate() {
             if b == b'\n' {
                 let end = pos + i as u64;
-                if hit && let Some(d) = line_decision(&read_line_at(file, line_start, end)?) {
+                if hit && let Some(d) = decide(file, line_start, end)? {
                     found = d;
                 }
                 line_start = end + 1;
@@ -257,7 +365,7 @@ fn scan(file: &mut File, start: u64, mut found: Option<String>) -> io::Result<Sc
         pos += n as u64;
     }
     let committed = found.clone();
-    if hit && let Some(d) = line_decision(&read_line_at(file, line_start, pos)?) {
+    if hit && let Some(d) = decide(file, line_start, pos)? {
         found = d;
     }
     Ok(Scan { committed_offset: line_start, committed, result: found })
@@ -302,7 +410,11 @@ mod tests {
     use std::io::Write;
 
     fn decide(content: &str) -> Option<Option<String>> {
-        line_decision(serde_json::json!({"message": {"content": content}}).to_string().as_bytes())
+        line_decision(&content_of(&serde_json::json!({"message": {"content": content}}).to_string())?)
+    }
+
+    fn content_of(line: &str) -> Option<String> {
+        parse_content(serde_json::Deserializer::from_str(line)).unwrap()
     }
 
     #[test]
@@ -330,8 +442,12 @@ mod tests {
         assert_eq!(decide("<local-command-stdout>Set model to Opus</local-command-stdout>"), Some(None));
         assert_eq!(decide("<local-command-stdout>Set model to Opus with  max effort</local-command-stdout>"), Some(None));
         assert_eq!(decide("<local-command-stdout>set model to Opus with max effort</local-command-stdout>"), None);
-        assert_eq!(line_decision(br#"{"message":{"content":[{"type":"text"}]}}"#), None);
-        assert_eq!(line_decision(br#"[{"content":"<local-command-stdout>Set model to x</local-command-stdout>"}]"#), None);
+        assert_eq!(content_of(r#"{"message":{"content":[{"type":"text"}]}}"#), None);
+        assert_eq!(content_of(r#"[{"content":"<local-command-stdout>Set model to x</local-command-stdout>"}]"#), None);
+        assert_eq!(content_of(r#"{"message":{"content":"a"},"message":{"content":"b","x":[1,{"y":null}]}}"#).as_deref(), Some("b"));
+        assert_eq!(content_of(r#"{"message":{"content":"a"},"message":"s"}"#), None);
+        assert_eq!(content_of(r#"{"message":{"content":"a"}} x"#), None);
+        assert_eq!(content_of(r#""str""#), None);
     }
 
     #[test]
@@ -345,26 +461,60 @@ mod tests {
         let mut f = File::create(&t).unwrap();
         write!(f, "{}{}{}", line("<local-command-stdout>Set effort level to low</local-command-stdout>"), big, line("hi")).unwrap();
         let s = |v: &str| Some(v.to_string());
-        assert_eq!(transcript_effort(&t, &c).unwrap(), s("low"));
-        let saved: ScanCache = cache::read_json(&c).unwrap().unwrap();
+        assert_eq!(transcript_effort(&t, &c), s("low"));
+        let saved: ScanCache = cache::load(&c).unwrap();
         assert_eq!(saved.offset, std::fs::metadata(&t).unwrap().len());
         assert_eq!(saved.found, s("low"));
         // 末尾未换行的行参与结果但不写入缓存
         write!(f, "{}", line("<local-command-stdout>Set model to Opus</local-command-stdout>").trim_end()).unwrap();
-        assert_eq!(transcript_effort(&t, &c).unwrap(), None);
-        assert_eq!(cache::read_json::<ScanCache>(&c).unwrap().unwrap(), saved);
+        assert_eq!(transcript_effort(&t, &c), None);
+        assert_eq!(cache::load::<ScanCache>(&c).unwrap(), saved);
         writeln!(f).unwrap();
         write!(f, "{}", line("<local-command-stdout>Set effort level to xhigh</local-command-stdout>")).unwrap();
-        assert_eq!(transcript_effort(&t, &c).unwrap(), s("xhigh"));
+        assert_eq!(transcript_effort(&t, &c), s("xhigh"));
         // 文件被改写（变短）时从头扫描
         drop(f);
         std::fs::write(&t, line("<local-command-stdout>Set effort level to medium</local-command-stdout>")).unwrap();
-        assert_eq!(transcript_effort(&t, &c).unwrap(), s("medium"));
-        // 同样长度但内容不同：尾部校验不一致，从头扫描
+        assert_eq!(transcript_effort(&t, &c), s("medium"));
+        // 同样长度但内容不同：指纹不一致，从头扫描
         std::fs::write(&t, line("<local-command-stdout>Set effort level to maxxxx</local-command-stdout>")).unwrap();
-        assert_eq!(transcript_effort(&t, &c).unwrap(), s("maxxxx"));
-        assert_eq!(transcript_effort(&dir.join("missing"), &c).unwrap(), None);
-        assert_eq!(transcript_effort(&dir, &c).unwrap(), None);
+        assert_eq!(transcript_effort(&t, &c), s("maxxxx"));
+        assert_eq!(transcript_effort(&dir.join("missing"), &c), None);
+        assert_eq!(transcript_effort(&dir, &c), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn long_candidate_lines_are_streamed() {
+        let dir = std::env::temp_dir().join(format!("statusline-effort-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.jsonl");
+        let c = dir.join("cache/e.json");
+        let pad = "y".repeat(3 * CHUNK);
+        // 超长行：content 是字符串且是决定性行；工具结果数组中带标记的超长行不是决定性行
+        let decisive = serde_json::json!({"pad": pad, "message": {"content": "<local-command-stdout>Set effort level to high</local-command-stdout>"}});
+        let tool = serde_json::json!({"message": {"content": [{"type": "tool_result", "content": format!("{pad}<local-command-stdout>Set effort level to low</local-command-stdout>")}]}});
+        std::fs::write(&t, format!("\u{feff}{decisive}\n{tool}\n")).unwrap();
+        assert_eq!(transcript_effort(&t, &c).as_deref(), Some("high"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unwritable_cache_still_resolves() {
+        let dir = std::env::temp_dir().join(format!("statusline-effort-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.jsonl");
+        std::fs::write(
+            &t,
+            format!(
+                "{}\n",
+                serde_json::json!({"message": {"content": "<local-command-stdout>Set effort level to high</local-command-stdout>"}})
+            ),
+        )
+        .unwrap();
+        // 缓存路径的上级是普通文件
+        std::fs::write(dir.join("cache"), "").unwrap();
+        assert_eq!(transcript_effort(&t, &dir.join("cache/e.json")).as_deref(), Some("high"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

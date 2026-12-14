@@ -42,7 +42,9 @@ flowchart LR
 - 用量 API 等 HTTPS 请求调用系统 `curl`，凭据经 stdin 传入，不在进程内链接 TLS 库。
 - Claude Code 侧不复刻 V8/ICU：JSON 用 serde_json，显示宽度用 unicode-width 加简单的簇规则，时区经 glibc 读系统 tzdb。
 - 终端宽度只读 /proc 与 TIOCGWINSZ，不启动 ps/stty/tput。
-- 缓存放在 `$HOME/.cache/statusline/`；技能记录沿用 `$HOME/.cache/ccstatusline/skills/`，git-review 缓存沿用 `$HOME/.cache/ccstatusline/git-review/`，与原版互通。
+- 缓存放在 `$HOME/.cache/statusline/`；技能记录沿用 `$HOME/.cache/ccstatusline/skills/`，git-review 缓存沿用 `$HOME/.cache/ccstatusline/git-review/`，与原版互通。缓存目录按 0700、文件按 0600 创建；读写失败只写日志，不影响渲染；新建缓存文件时清理同目录 30 天未更新的文件。
+- 主目录取 `HOME`，未设置时解析 /etc/passwd（静态 glibc 不能用 NSS）；`HOME` 为空或是相对路径时报错退出，不把配置、凭据和缓存落到项目目录。
+- 观察端处理完超过 256 KiB 的消息后换新连接：tungstenite 的读缓冲按最大一帧扩容且不缩小。
 
 ### 模块
 
@@ -73,7 +75,8 @@ flowchart LR
 - [x] Claude Code 六组 widget（git、context、transcript、usage、misc、jj）。
 - [x] Codex 模式，与 Claude Code 部分合并到分支 `rust-provider`；删除 Python 实现及其测试。
 - [x] 验证：`cargo test --release` 212 项通过（1 项需本地 rollout 数据，默认忽略）；clippy 无警告；对照 506 个用例 PASS 473、DEVIATION 24、VOLATILE 9、FAIL 0；Codex 集成测试 9 项通过。
-- [ ] 评审、生成中的内存测量、切换 Codex 与 Claude Code 的配置、并入 `main`。
+- [x] 第一轮评审修复：缓存读写失败降级、主目录解析、transcript 与 git 路径交给操作系统解析、韩文字母宽度、观察端大消息后换连接、git/gh 子进程读管道受同一期限约束、缓存权限、effort 与 session-name 的长行流式解析、缓存清理。修复后 `cargo test --release` 227 项通过；对照 511 个用例 PASS 476、DEVIATION 26、VOLATILE 9、FAIL 0；Codex 集成测试 9 项通过。
+- [ ] 生成中的内存测量、切换 Codex 与 Claude Code 的配置、并入 `main`。
 
 ## 内存
 
@@ -95,6 +98,9 @@ Python 版 Codex 状态栏：每个工作目录一个 `provider.py` 进程，分
 | --- | --- |
 | Codex 状态栏，三个进程初始化后空闲 | 每个 RSS 2.5 MB / PSS 0.9 MB，合计 PSS 2.7 MB |
 | Claude Code 单次渲染，12 个 widget（含 git、transcript、5 小时块、用量），transcript 21 MB | 峰值 RSS：无缓存 5.0 MB、有缓存 3.1 MB；原版 node 分别为 377 MB、294 MB |
+
+| Codex 状态栏，观察端收到一条 12 MB 通知后继续显示实时速率 | RSS 3.8 MB 并保持（换连接前一直保持在 15.8 MB） |
+| 单次渲染，transcript 含一条 54 MB 的候选行（thinking-effort 的工具结果行、session-name 的超长行） | 峰值 RSS 3.1 MB，与只显示模型名时的 2.8 MB 接近；整行读入时分别为 108 MB、56 MB |
 
 空进程常驻 1.2 MB、私有 76 KB。三个会话同时生成时的内存尚未测量。
 

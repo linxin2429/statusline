@@ -112,7 +112,9 @@ custom-command stdin 中的数字必须按 JS `Number.prototype.toString` 输出
 
 实测：`session_id = "/../../x"` 时读取的是 `$HOME/.cache/ccstatusline/x.jsonl`，即使 `skills/skills-` 目录不存在（用例 `10-gaps-08`）。
 
-`os.homedir()`：只要设置了 `HOME`，就原样使用，空串也照用（随后 `path.join("", ".cache", …)` 得到相对进程 cwd 的路径，用例 `10-gaps-12`）。没有设置 `HOME` 时才回退到 passwd 中的家目录。Rust 不能用会把空 `HOME` 视为未设置的函数（如新版 `std::env::home_dir`），应按 `var_os("HOME")` → `getpwuid_r` 的顺序自己实现。
+`os.homedir()`：只要设置了 `HOME`，就原样使用，空串也照用（随后 `path.join("", ".cache", …)` 得到相对进程 cwd 的路径，用例 `10-gaps-12`）。没有设置 `HOME` 时才回退到 passwd 中的家目录。
+
+本程序的处理：没有设置 `HOME` 时解析 /etc/passwd 中当前 uid 的家目录（静态 glibc 不能调用 `getpwuid_r`）；`HOME` 为空或是相对路径时报错退出，不让配置（含 custom-command）、凭据和缓存从项目目录读写。`session_id` 含 `/` 或 NUL 时不拼接技能记录路径，`--hook` 不写文件，渲染时视为没有技能记录。这两处与原版的差异登记在 `deviations.txt`（`10-gaps-12`、`10-gaps-08`）。
 
 ### 2.5 失败与退出码
 

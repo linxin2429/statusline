@@ -4,23 +4,19 @@
 
 use super::entry::{Entry, Kind, Stop};
 use super::jsonl;
+use crate::claude::cache::{self, fingerprint, fnv1a};
 use crate::claude::context::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
-use crate::claude::{cache, paths};
+use crate::claude::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io;
+use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 /// 缓存格式版本，结构变化时递增
 const VERSION: u32 = 1;
-const FINGERPRINT_LEN: usize = 64;
-/// 长期未更新的缓存文件在新建缓存时清理
-const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
 /// 速度窗口上限（毫秒）：早于最新时间戳这么久的请求不会落进任何窗口
 const MAX_WINDOW_MS: i64 = 120_000;
 /// Invalid Date 在缓存中的编码（有效日期的范围是 ±8.64e15）
@@ -59,40 +55,24 @@ struct CacheFileRef<'a, S> {
     state: &'a S,
 }
 
-/// FNV-1a 64 位哈希，用作缓存文件名
-pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
-}
-
-/// [0, offset) 的开头与结尾各最多 64 字节的哈希，用来确认缓存对应的前缀没有被改写
-fn fingerprint(file: &File, offset: u64) -> io::Result<u64> {
-    let len = (offset as usize).min(FINGERPRINT_LEN);
-    let mut buf = [0u8; 2 * FINGERPRINT_LEN];
-    file.read_exact_at(&mut buf[..len], 0)?;
-    file.read_exact_at(&mut buf[len..2 * len], offset - len as u64)?;
-    Ok(fnv1a(&buf[..2 * len]))
-}
-
 /// 缓存文件位置：`<cache_root>/<DIR>/<路径哈希>.json`
 fn cache_file<S: Sink>(cache_root: &Path, abs: &Path) -> PathBuf {
     cache_root.join(S::DIR).join(format!("{:016x}.json", fnv1a(abs.as_os_str().as_bytes())))
 }
 
 /// 增量扫描 path，缓存放在 cache_root 下。文件不存在、不是普通文件或读取出错时为 None
-/// （原版捕获异常后按无数据处理）
+/// （原版捕获异常后按无数据处理）。文件按原路径交给操作系统解析（`..` 跟在符号链接后时与字面规范化结果不同）；
+/// 字面规范化的路径只用作缓存键，缓存另外校验 inode 与内容指纹
 pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
-    let abs = paths::absolute(path);
-    let file = File::open(&abs).ok()?;
+    let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() {
         return None;
     }
+    let abs = paths::absolute(path);
     let path_str = abs.to_string_lossy();
     let cache_path = cache_file::<S>(cache_root, &abs);
-    let cached = cache::read_json::<CacheFile<S>>(&cache_path).unwrap_or_else(|e| {
-        eprintln!("statusline: 读取 transcript 缓存 {} 失败: {e}", cache_path.display());
-        None
-    });
+    let cached = cache::load::<CacheFile<S>>(&cache_path);
     let resume = cached.filter(|c| {
         c.v == VERSION
             && c.path == path_str
@@ -131,31 +111,9 @@ pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
             fp: fingerprint(&file, committed).ok()?,
             state: saved.as_ref().unwrap_or(&state),
         };
-        let fresh = start == 0 && !cache_path.exists();
-        if let Err(e) = cache::write_json(&cache_path, &record) {
-            eprintln!("statusline: 写入 transcript 缓存 {} 失败: {e}", cache_path.display());
-        } else if fresh && let Some(dir) = cache_path.parent() {
-            prune_stale(dir, &cache_path);
-        }
+        cache::store(&cache_path, &record);
     }
     Some(state)
-}
-
-/// 删除目录中长期未更新的缓存（新建缓存文件时顺带执行）
-fn prune_stale(dir: &Path, keep: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).unwrap_or_default() > STALE_AFTER);
-        if stale
-            && path != keep
-            && let Err(e) = fs::remove_file(&path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            eprintln!("statusline: 清理过期缓存 {} 失败: {e}", path.display());
-        }
-    }
 }
 
 fn enc_date(d: Option<i64>) -> i64 {
@@ -535,6 +493,7 @@ impl Sink for SubagentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn feed_all<S: Sink>(lines: &str) -> S {
         let mut s = S::default();
@@ -658,7 +617,7 @@ mod tests {
         let last = last.unwrap();
         assert_eq!(last.agents.iter().collect::<Vec<_>>(), ["a1"]);
         assert_eq!(last.compaction().count, 1);
-        let cached: CacheFile<MainState> = cache::read_json(&cache_path).unwrap().unwrap();
+        let cached: CacheFile<MainState> = cache::load(&cache_path).unwrap();
         assert_eq!(cached.offset, written.len() as u64);
         let duration = |s: &MainState| speed_collection(&[&s.speed], &[]).session_average.total_duration_ms;
         assert_eq!(duration(&last), 40000.0);
@@ -670,6 +629,26 @@ mod tests {
         assert_eq!(duration(&scan(&path, &root).unwrap()), 0.0);
         assert!(scan::<MainState>(&home.join("missing.jsonl"), &root).is_none());
         assert!(scan::<MainState>(&home, &root).is_none());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn path_resolved_by_os() {
+        // link/../t.jsonl：操作系统解析到 real/t.jsonl，字面规范化会得到另一个 t.jsonl
+        let home = std::env::temp_dir().join(format!("statusline-scan-link-{}", std::process::id()));
+        let root = home.join("cache");
+        fs::create_dir_all(home.join("real/sub")).unwrap();
+        std::os::unix::fs::symlink(home.join("real/sub"), home.join("link")).unwrap();
+        let usage = |n: u32| format!("{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}\n");
+        fs::write(home.join("real/t.jsonl"), usage(1000)).unwrap();
+        fs::write(home.join("t.jsonl"), usage(5)).unwrap();
+        for _ in 0..2 {
+            let s: MainState = scan(&home.join("link/../t.jsonl"), &root).unwrap();
+            assert_eq!(s.token_metrics().input_tokens, 1000.0);
+            // 字面路径相同的另一个文件共用缓存键，inode 不同时从头扫描
+            let s: MainState = scan(&home.join("t.jsonl"), &root).unwrap();
+            assert_eq!(s.token_metrics().input_tokens, 5.0);
+        }
         fs::remove_dir_all(&home).unwrap();
     }
 }

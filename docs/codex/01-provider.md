@@ -82,4 +82,4 @@ BPE：整段是 token 时直接计 1；否则用 tiktoken `_byte_pair_merge` 的
 ## 构建
 
 - 发布构建：`opt-level=3`、`lto=true`、`codegen-units=1`、`strip=true`、静态链接 glibc 且不生成 PIE（`-C target-feature=+crt-static -C relocation-model=static`），通过 `.cargo/config.toml` 的 `[build] target` 只作用于目标产物。实测空进程常驻 1.2 MB、私有 76 KB；动态链接为 2.0 MB、私有约 150–220 KB。
-- 静态 glibc 下不要调用 `getpwuid` 等 NSS 函数：主目录只取 `HOME` 环境变量。
+- 静态 glibc 下不要调用 `getpwuid` 等 NSS 函数：主目录取 `HOME`，未设置时直接解析 /etc/passwd；`HOME` 为空或不是绝对路径时报错退出（`sys::home_dir`）。

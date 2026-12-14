@@ -3,9 +3,9 @@
 
 use super::entry::Ts;
 use super::jsonl;
-use super::scan::fnv1a;
+use crate::claude::cache::{self, fnv1a};
 use crate::claude::context::BlockMetrics;
-use crate::claude::{cache, paths};
+use crate::claude::paths;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
@@ -26,17 +26,14 @@ pub fn cached_block_metrics(now: i64, cache_root: &Path) -> Option<BlockMetrics>
     let config_dir = paths::absolute(&paths::claude_config_dir());
     let key = config_dir.to_string_lossy();
     let path = cache_root.join("block").join(format!("{:016x}.json", fnv1a(config_dir.as_os_str().as_bytes())));
-    match cache::read_json::<BlockCache>(&path) {
-        Ok(Some(c)) if c.config_dir == key && now <= c.start_ms + BLOCK_MS => {
-            return Some(BlockMetrics { start_ms: c.start_ms, last_activity_ms: now });
-        }
-        Ok(_) => {}
-        Err(e) => eprintln!("statusline: 读取块缓存 {} 失败: {e}", path.display()),
+    if let Some(c) = cache::load::<BlockCache>(&path)
+        && c.config_dir == key
+        && now <= c.start_ms + BLOCK_MS
+    {
+        return Some(BlockMetrics { start_ms: c.start_ms, last_activity_ms: now });
     }
     let block = find_block(&config_dir, now)?;
-    if let Err(e) = cache::write_json(&path, &BlockCache { start_ms: block.start_ms, config_dir: key.into_owned() }) {
-        eprintln!("statusline: 写入块缓存 {} 失败: {e}", path.display());
-    }
+    cache::store(&path, &BlockCache { start_ms: block.start_ms, config_dir: key.into_owned() });
     Some(block)
 }
 

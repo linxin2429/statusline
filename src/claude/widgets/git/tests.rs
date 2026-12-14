@@ -384,3 +384,15 @@ fn cwd_fallback_order() {
     let ctx = f.ctx();
     assert_eq!(r(&ctx, r#"{"type":"git-branch"}"#), "⎇ cur");
 }
+
+#[test]
+fn cwd_through_symlink() {
+    // git 在 chdir 后按物理路径查找仓库：符号链接本身、以及 `链接/..` 都要由操作系统解析
+    let d =
+        TempDir::new("symlink", &format!("mkdir repo other && cd repo && {INIT} && mkdir sub && cd ../other && ln -s ../repo/sub link"));
+    for cwd in [d.path("other/link"), d.path("other/link/..")] {
+        let f = Fixture::new(&stdin_for(&cwd));
+        let ctx = f.ctx();
+        assert_eq!(r(&ctx, r#"{"type":"git-branch"}"#), "⎇ main", "{cwd}");
+    }
+}

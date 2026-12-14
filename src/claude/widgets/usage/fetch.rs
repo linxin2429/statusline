@@ -193,10 +193,16 @@ fn lock_error_name(e: UsageError) -> &'static str {
     }
 }
 
-/// 写锁失败时与原版一样静默忽略：锁只用于减少并发请求
+/// 写锁失败时与原版一样不影响结果，只写日志：锁只用于减少并发请求
 fn write_lock(store: &Store, blocked_until: i64, error: UsageError) {
     let body = format!("{{\"blockedUntil\":{blocked_until},\"error\":\"{}\"}}", lock_error_name(error));
-    let _ = cache::write_atomic(&store.lock_file, body.as_bytes());
+    write_logged(&store.lock_file, body.as_bytes());
+}
+
+fn write_logged(path: &Path, bytes: &[u8]) {
+    if let Err(e) = cache::write_atomic(path, bytes) {
+        eprintln!("statusline: 写入 {} 失败: {e}", path.display());
+    }
 }
 
 /// `readActiveUsageLock`：合法的 JSON 锁按 blockedUntil 判断（error 缺省为 timeout）；
@@ -274,9 +280,12 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
         }
     };
     // 与原版一样，缓存写入失败不影响本次结果
-    let _ = cache::write_atomic(&store.cache_file, serialize_cache(&data, current_hash).as_bytes());
-    if data.satisfies_all(required) {
-        let _ = fs::remove_file(&store.lock_file);
+    write_logged(&store.cache_file, serialize_cache(&data, current_hash).as_bytes());
+    if data.satisfies_all(required)
+        && let Err(e) = fs::remove_file(&store.lock_file)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("statusline: 删除 {} 失败: {e}", store.lock_file.display());
     }
     data
 }

@@ -1,5 +1,4 @@
-// 实时速率，对应 live_rate.py 的 Window 与 Observer：以 TUI 的身份连接共享 App Server，
-// 只读订阅当前会话，按最近 5 秒的消息增量估算生成速度。
+// 实时速率：以 TUI 的身份连接共享 App Server，只读订阅当前会话，按最近 5 秒的消息增量估算生成速度。
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt;
@@ -40,6 +39,9 @@ const UNUSED_NOTIFICATIONS: [&str; 8] = [
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSE_TIMEOUT: f64 = 0.5;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+// tungstenite 的读缓冲按最大一帧扩容且不会缩小，连接存续期间一直占用。
+// 处理完超过此大小的消息后关闭连接、立即重连，常驻内存不超过这个量级。
+const RECYCLE_AFTER: usize = 256 * 1024;
 const READ_BUFFER: usize = 8 * 1024;
 const STACK: usize = 256 * 1024;
 
@@ -129,6 +131,7 @@ impl Shared {
     }
 
     fn fail(&self, error: &Error, notes: &mut Notes) {
+        self.reset();
         self.retry_at.set(now() + self.timing.reconnect);
         self.error.store(true, Ordering::Relaxed);
         notes.note(format!("连接中断 {error}"));
@@ -259,21 +262,30 @@ impl From<tungstenite::Error> for Error {
     }
 }
 
-fn run(shared: &Shared, socket: &Path, working: bool, version: &Value, notes: &mut Notes) {
-    let stream = match UnixStream::connect(socket) {
-        Ok(stream) => stream,
-        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
-            // 内嵌模式或 Daemon 未运行时没有共享连接，实时速率不适用，保留状态文字。
-            shared.retry_at.set(now() + shared.timing.reconnect);
-            shared.error.store(false, Ordering::Relaxed);
-            notes.note("未连接共享 App Server".into());
-            return;
+fn run(shared: &Shared, socket: &Path, mut working: bool, version: &Value, notes: &mut Notes) {
+    loop {
+        let stream = match UnixStream::connect(socket) {
+            Ok(stream) => stream,
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+                // 内嵌模式或 Daemon 未运行时没有共享连接，实时速率不适用，保留状态文字。
+                shared.retry_at.set(now() + shared.timing.reconnect);
+                shared.error.store(false, Ordering::Relaxed);
+                notes.note("未连接共享 App Server".into());
+                shared.reset();
+                return;
+            }
+            Err(error) => return shared.fail(&error.into(), notes),
+        };
+        let ws = match handshake(stream) {
+            Ok(ws) => ws,
+            Err(error) => return shared.fail(&error, notes),
+        };
+        match observe(shared, ws, working, version, notes) {
+            // 换新连接后，原先已订阅的会话先只读确认再恢复订阅。
+            Some(joined) if now() < shared.deadline.get() => working = joined,
+            Some(_) => return shared.reset(),
+            None => return,
         }
-        Err(error) => return shared.fail(&error.into(), notes),
-    };
-    match handshake(stream) {
-        Ok(ws) => observe(shared, ws, working, version, notes),
-        Err(error) => shared.fail(&error, notes),
     }
 }
 
@@ -290,15 +302,27 @@ fn handshake(stream: UnixStream) -> Result<WebSocket<UnixStream>, Error> {
     Ok(ws)
 }
 
-// 连接建立后的完整会话：监听到租约到期或出错，然后关闭连接并释放窗口。
-fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &Value, notes: &mut Notes) {
+// 一次连接的会话结束方式。
+#[derive(Debug, PartialEq)]
+enum End {
+    // 租约到期，已退订。
+    Expired,
+    // 刚处理完一条大消息，需要换新连接继续观察。
+    Recycle,
+}
+
+// 一条连接上的完整会话：监听到租约到期、出错或需要换连接，然后关闭连接。
+// 需要换连接时返回是否已订阅会话，窗口保留；其他情况释放窗口并返回 None。
+fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &Value, notes: &mut Notes) -> Option<bool> {
     let mut session = Session::new(shared, ws, notes);
     let result = session.listen(working, version);
     session.close();
-    if let Err(error) = result {
-        shared.fail(&error, &mut *session.notes);
+    match result {
+        Ok(End::Recycle) => return Some(session.joined),
+        Ok(End::Expired) => shared.reset(),
+        Err(error) => shared.fail(&error, &mut *session.notes),
     }
-    shared.reset();
+    None
 }
 
 // 保留字段是否出现：null 也算出现。
@@ -452,7 +476,7 @@ impl<'s> Session<'s> {
         }
     }
 
-    fn listen(&mut self, working: bool, version: &Value) -> Result<(), Error> {
+    fn listen(&mut self, working: bool, version: &Value) -> Result<End, Error> {
         let mut active = false;
         let mut attempts = 0;
         self.send(
@@ -464,7 +488,8 @@ impl<'s> Session<'s> {
             let now = now();
             let deadline = self.shared.deadline.get();
             if now >= deadline {
-                return self.leave();
+                self.leave()?;
+                return Ok(End::Expired);
             }
             if self.resume_at.is_some_and(|at| now >= at) {
                 self.attach()?;
@@ -476,76 +501,84 @@ impl<'s> Session<'s> {
             let Some(message) = self.recv(wait - now)? else {
                 continue;
             };
-            let body: &[u8] = match &message {
-                Message::Text(text) => text.as_bytes(),
-                Message::Binary(bytes) => &bytes[..],
-                _ => unreachable!("recv 只返回文本或二进制消息"),
-            };
-            let event: Envelope = serde_json::from_slice(body).map_err(|_| Error::Format("消息不是 JSON 对象"))?;
-
-            if let Some(method) = event.method {
-                // 此连接永远不处理任何服务端请求，包括返回 method not found。
-                if event.id.is_some() {
-                    continue;
-                }
-                self.notification(text(Some(method)).as_deref(), event.params, &mut active, &mut attempts)?;
-                continue;
-            }
-
-            let id = event.id.ok_or(Error::Format("响应缺少 id"))?;
-            let id: u64 = parse(id, "响应 id")?;
-            let index = self.pending.iter().position(|(key, _, _)| *key == id).ok_or(Error::Format("未知响应 id"))?;
-            let (_, method, _) = self.pending.remove(index);
-            if let Some(error) = event.error {
-                let error: RpcError = parse(error, "error")?;
-                let code = error.code.ok_or(Error::Format("error.code"))?;
-                let code = display(&serde_json::from_str(code.get()).map_err(|_| Error::Format("error.code"))?);
-                if method == "initialize" {
-                    return Err(Error::Protocol(format!("initialize 失败，错误码 {code}")));
-                }
-                self.notes.note(format!("{method} 失败，错误码 {code}"));
-                if method == "thread/resume" {
-                    // 新会话的首轮可能还没有写出记录，会话仍在运行时稍后重试。
-                    self.joined = false;
-                    attempts += 1;
-                    if active && attempts < RESUME_ATTEMPTS {
-                        self.resume_at = Some(super::now() + self.shared.timing.resume_retry);
-                    }
-                }
-                continue;
-            }
-            match method {
-                "initialize" => {
-                    self.ws.send(Message::text(r#"{"method":"initialized","params":{}}"#))?;
-                    self.shared.error.store(false, Ordering::Relaxed);
-                    self.notes.last = None;
-                    // 中途打开或重连时先只读确认，不对空闲或已卸载的线程执行 resume。
-                    if working {
-                        let thread = self.shared.thread_id.clone();
-                        self.send("thread/read", json!({"threadId": thread, "includeTurns": false}))?;
-                    }
-                }
-                "thread/read" | "thread/resume" => {
-                    let result: ThreadResult = parse(event.result.ok_or(Error::Format("响应缺少 result"))?, "result")?;
-                    let thread = result.thread.ok_or(Error::Format("result.thread"))?;
-                    if text(thread.id).as_deref() != Some(self.shared.thread_id.as_str()) {
-                        return Err(Error::Format("会话不匹配"));
-                    }
-                    if method == "thread/resume" {
-                        self.notes.last = None;
-                    }
-                    let running = status_type(thread.status, "thread.status.type")?;
-                    if method == "thread/read" && running {
-                        active = true;
-                        self.attach()?;
-                    } else if method == "thread/resume" && !running {
-                        active = false;
-                        self.leave()?;
-                    }
-                }
-                _ => {}
+            let large = message.len() > RECYCLE_AFTER;
+            self.handle(&message, working, &mut active, &mut attempts)?;
+            if large {
+                return Ok(End::Recycle);
             }
         }
+    }
+
+    fn handle(&mut self, message: &Message, working: bool, active: &mut bool, attempts: &mut u32) -> Result<(), Error> {
+        let body: &[u8] = match message {
+            Message::Text(text) => text.as_bytes(),
+            Message::Binary(bytes) => &bytes[..],
+            _ => unreachable!("recv 只返回文本或二进制消息"),
+        };
+        let event: Envelope = serde_json::from_slice(body).map_err(|_| Error::Format("消息不是 JSON 对象"))?;
+
+        if let Some(method) = event.method {
+            // 此连接永远不处理任何服务端请求，包括返回 method not found。
+            if event.id.is_some() {
+                return Ok(());
+            }
+            return self.notification(text(Some(method)).as_deref(), event.params, active, attempts);
+        }
+
+        let id = event.id.ok_or(Error::Format("响应缺少 id"))?;
+        let id: u64 = parse(id, "响应 id")?;
+        let index = self.pending.iter().position(|(key, _, _)| *key == id).ok_or(Error::Format("未知响应 id"))?;
+        let (_, method, _) = self.pending.remove(index);
+        if let Some(error) = event.error {
+            let error: RpcError = parse(error, "error")?;
+            let code = error.code.ok_or(Error::Format("error.code"))?;
+            let code = display(&serde_json::from_str(code.get()).map_err(|_| Error::Format("error.code"))?);
+            if method == "initialize" {
+                return Err(Error::Protocol(format!("initialize 失败，错误码 {code}")));
+            }
+            self.notes.note(format!("{method} 失败，错误码 {code}"));
+            if method == "thread/resume" {
+                // 新会话的首轮可能还没有写出记录，会话仍在运行时稍后重试。
+                self.joined = false;
+                *attempts += 1;
+                if *active && *attempts < RESUME_ATTEMPTS {
+                    self.resume_at = Some(super::now() + self.shared.timing.resume_retry);
+                }
+            }
+            return Ok(());
+        }
+        match method {
+            "initialize" => {
+                self.ws.send(Message::text(r#"{"method":"initialized","params":{}}"#))?;
+                self.shared.error.store(false, Ordering::Relaxed);
+                self.notes.last = None;
+                // 中途打开或重连时先只读确认，不对空闲或已卸载的线程执行 resume。
+                if working {
+                    let thread = self.shared.thread_id.clone();
+                    self.send("thread/read", json!({"threadId": thread, "includeTurns": false}))?;
+                }
+            }
+            "thread/read" | "thread/resume" => {
+                let result: ThreadResult = parse(event.result.ok_or(Error::Format("响应缺少 result"))?, "result")?;
+                let thread = result.thread.ok_or(Error::Format("result.thread"))?;
+                if text(thread.id).as_deref() != Some(self.shared.thread_id.as_str()) {
+                    return Err(Error::Format("会话不匹配"));
+                }
+                if method == "thread/resume" {
+                    self.notes.last = None;
+                }
+                let running = status_type(thread.status, "thread.status.type")?;
+                if method == "thread/read" && running {
+                    *active = true;
+                    self.attach()?;
+                } else if method == "thread/resume" && !running {
+                    *active = false;
+                    self.leave()?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn notification(
@@ -555,7 +588,7 @@ impl<'s> Session<'s> {
         active: &mut bool,
         attempts: &mut u32,
     ) -> Result<(), Error> {
-        // 与 Python 的 `params or {}` 相同：缺失、null 或空值都没有 threadId。
+        // 缺失、null 或空值（空对象、空数组、0、false、空串）都视为没有 threadId。
         let params: Params = match params {
             Some(raw) if !matches!(raw.get(), "null" | "{}" | "[]" | "0" | "false" | "\"\"") => parse(raw, "params")?,
             _ => return Ok(()),
@@ -788,7 +821,7 @@ mod tests {
 
     struct Outcome {
         seen: Seen,
-        result: Result<(), Error>,
+        result: Result<End, Error>,
         joined: bool,
         notes: Notes,
         shared: Arc<Shared>,
@@ -1144,6 +1177,57 @@ mod tests {
         let timing = Timing { rpc_timeout: 0.02, ..FAST };
         let outcome = listen(script, false, "1", timing, 5.0);
         assert!(matches!(outcome.result, Err(Error::Timeout)));
+    }
+
+    fn large(thread: &str) -> Value {
+        let output = "y".repeat(RECYCLE_AFTER + 1);
+        json!({"method": "item/completed", "params": {"threadId": thread, "turnId": "x",
+               "item": {"id": "c", "type": "commandExecution", "aggregatedOutput": output}}})
+    }
+
+    #[test]
+    fn large_message_ends_connection() {
+        // 任何会话的大消息都会让读缓冲扩容，处理完即结束这条连接，之后的消息留给新连接。
+        let script = Script::new(
+            vec![status("a", "active"), started("t", "m"), delta("t", "m", " one"), large("other"), delta("t", "m", " two")],
+            vec![("thread/resume", vec![thread_result("active", "a")])],
+        )
+        .stop(|_, _| false);
+        let outcome = quick(script, false);
+        assert_eq!(outcome.result.unwrap(), End::Recycle);
+        assert!(outcome.joined);
+        assert!(!outcome.seen.methods().contains(&"thread/unsubscribe"));
+        assert_eq!(outcome.shared.window().text(), " one");
+    }
+
+    #[test]
+    fn recycled_connection_resumes_subscription() {
+        let temp = temp_dir("recycle");
+        let socket = temp.join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let observer = Observer::with_timing("a".into(), FAST);
+        observer.shared.deadline.set(now() + 5.0);
+        let shared = observer.shared.clone();
+        let handle = thread::spawn(move || {
+            let (first, _) = listener.accept().unwrap();
+            let script = Script::new(vec![status("a", "active"), large("a")], vec![("thread/resume", vec![thread_result("active", "a")])])
+                .stop(|_, _| false);
+            let before = daemon(shared.clone(), first, script);
+            let (second, _) = listener.accept().unwrap();
+            let script = Script::new(
+                vec![],
+                vec![("thread/read", vec![thread_result("active", "a")]), ("thread/resume", vec![thread_result("active", "a")])],
+            )
+            .stop(|sent, _| sent.iter().any(|m| m["method"] == "thread/resume"));
+            (before, daemon(shared, second, script))
+        });
+        let mut notes = Notes::default();
+        run(&observer.shared, &socket, false, &json!("1"), &mut notes);
+        let (before, after) = handle.join().unwrap();
+        assert_eq!(before.methods(), ["initialize", "initialized", "thread/resume"]);
+        assert_eq!(&after.methods()[..4], ["initialize", "initialized", "thread/read", "thread/resume"]);
+        assert!(!observer.shared.error.load(Ordering::Relaxed));
+        assert!(notes.log.is_empty());
     }
 
     #[test]

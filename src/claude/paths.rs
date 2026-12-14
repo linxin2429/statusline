@@ -2,10 +2,20 @@
 
 use crate::sys;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
-/// `$HOME`
-pub fn home_dir() -> PathBuf {
-    PathBuf::from(sys::home_dir())
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// 解析主目录（见 `sys::home_dir`）并记下，入口在读写任何文件之前调用
+pub fn init_home() -> Result<(), String> {
+    let home = sys::home_dir()?;
+    HOME.get_or_init(|| home);
+    Ok(())
+}
+
+/// 主目录（绝对路径）
+pub fn home_dir() -> &'static Path {
+    HOME.get_or_init(|| sys::home_dir().expect("入口已用 init_home 校验主目录"))
 }
 
 /// 默认的 ccstatusline 配置路径 `$HOME/.config/ccstatusline/settings.json`

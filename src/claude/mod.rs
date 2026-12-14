@@ -52,6 +52,10 @@ fn compose_output(lines: &[String], config_error: bool, colors: &colors::Colors)
 
 /// Claude Code 模式入口，`args` 不含程序名。返回退出码
 pub fn run(mut args: Vec<String>) -> i32 {
+    if let Err(e) = paths::init_home() {
+        eprintln!("statusline: 无法确定主目录: {e}");
+        return 1;
+    }
     if let Some(i) = args.iter().position(|a| a == widgets::git::REVIEW_REFRESH_FLAG) {
         return widgets::git::refresh_review_cache_from_cli(&args[i + 1..]);
     }

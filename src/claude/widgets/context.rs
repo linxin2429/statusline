@@ -5,7 +5,7 @@
 mod effort;
 mod window;
 
-use crate::claude::context::{RenderContext, RenderError, TokenMetrics, WidgetResult, lazy};
+use crate::claude::context::{RenderContext, RenderError, TokenMetrics, WidgetResult};
 use crate::claude::fmt::{format_tokens, round, to_fixed};
 use crate::claude::settings::Item;
 use crate::claude::widgets::common::{is_js_space, raw_or_labeled, slider_bar, usage_progress_bar};
@@ -52,7 +52,7 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
             .filter(|n| !n.is_empty())
             .map(|n| raw_or_labeled(item, "风格: ", n)),
         "thinking-effort" => {
-            let e = lazy(&ctx.context.effort, || Ok(effort::resolve(ctx.data)?))?;
+            let e = ctx.context.effort.get_or_init(|| effort::resolve(ctx.data));
             Some(raw_or_labeled(item, "思考: ", &effort::format(e.as_ref())))
         }
         "version" => ctx.data.version.as_deref().filter(|v| !v.is_empty()).map(|v| raw_or_labeled(item, "v", v)),

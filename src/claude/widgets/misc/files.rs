@@ -1,5 +1,5 @@
 // misc 组读取的 Claude 文件：`.claude.json` 中的账户邮箱、分层 settings 中的 sandbox/voice 开关、
-// sessions 目录中的远程控制状态。读取失败按原版降级为“不显示”；本程序自己的缓存读写错误照常报告。
+// sessions 目录中的远程控制状态。读取失败按原版降级为“不显示”；本程序自己的缓存读写失败只写日志。
 
 use crate::claude::{cache, paths};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -81,7 +81,8 @@ pub fn pick(text: &str, keys: &[&str]) -> Option<Vec<Option<Value>>> {
     picked
 }
 
-fn pick_reader(reader: impl io::Read, keys: &[&str]) -> Option<Vec<Option<Value>>> {
+/// 同 `pick`，从 Reader 流式解析（不处理 JS trim 的非 JSON 空白）
+pub fn pick_reader(reader: impl io::Read, keys: &[&str]) -> Option<Vec<Option<Value>>> {
     let mut de = serde_json::Deserializer::from_reader(reader);
     let picked = PickSeed(keys).deserialize(&mut de).ok()?;
     de.end().ok()?;
@@ -108,13 +109,14 @@ struct FileStamp {
 }
 
 /// `.claude.json` 的 `oauthAccount.emailAddress`（非空字符串）。文件可能有数 MB，流式解析并按文件状态缓存结果
-pub fn account_email() -> io::Result<Option<String>> {
-    let path = paths::claude_json_path();
-    let Ok(meta) = fs::metadata(&path) else {
-        return Ok(None);
-    };
+pub fn account_email() -> Option<String> {
+    account_email_at(&paths::claude_json_path(), &cache::path("claude-account-email.json"))
+}
+
+fn account_email_at(path: &Path, cache_path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
     if meta.is_dir() {
-        return Ok(None);
+        return None;
     }
     let stamp = FileStamp {
         path: path.to_string_lossy().into_owned(),
@@ -124,15 +126,12 @@ pub fn account_email() -> io::Result<Option<String>> {
         mtime: meta.mtime(),
         mtime_nsec: meta.mtime_nsec(),
     };
-    let cache_path = cache::path("claude-account-email.json");
-    if let Some(cached) = cache::read_json::<EmailCache>(&cache_path)?
+    if let Some(cached) = cache::load::<EmailCache>(cache_path)
         && cached.stamp == stamp
     {
-        return Ok(cached.email);
+        return cached.email;
     }
-    let Ok(file) = fs::File::open(&path) else {
-        return Ok(None);
-    };
+    let file = fs::File::open(path).ok()?;
     let picked = pick_reader(BufReader::with_capacity(64 * 1024, file), &["oauthAccount"]);
     let email = match picked.and_then(|mut v| v.remove(0)) {
         Some(Value::Object(account)) => match account.get("emailAddress") {
@@ -142,8 +141,8 @@ pub fn account_email() -> io::Result<Option<String>> {
         _ => None,
     };
     let entry = EmailCache { stamp, email };
-    cache::write_json(&cache_path, &entry)?;
-    Ok(entry.email)
+    cache::store(cache_path, &entry);
+    entry.email
 }
 
 // ---------- 分层 settings：sandbox、voice ----------
@@ -213,5 +212,21 @@ mod tests {
         assert_eq!(pick(r#"{"a":1} x"#, &["a"]), None);
         assert_eq!(pick(r#"{"a":1,"b":}"#, &["a"]), None);
         assert_eq!(pick(" {\"a\":\"v\"}\r\n", &["a"]), Some(vec![Some(json!("v"))]));
+    }
+
+    #[test]
+    fn email_with_unwritable_cache() {
+        let dir = std::env::temp_dir().join(format!("statusline-email-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let claude_json = dir.join(".claude.json");
+        fs::write(&claude_json, r#"{"oauthAccount":{"emailAddress":"a@b.c"}}"#).unwrap();
+        // 缓存路径的上级是普通文件：读写缓存失败，照常返回结果
+        fs::write(dir.join("cache"), "").unwrap();
+        assert_eq!(account_email_at(&claude_json, &dir.join("cache/email.json")).as_deref(), Some("a@b.c"));
+        let cache_path = dir.join("ok/email.json");
+        assert_eq!(account_email_at(&claude_json, &cache_path).as_deref(), Some("a@b.c"));
+        assert!(cache_path.exists());
+        assert_eq!(account_email_at(&claude_json, &cache_path).as_deref(), Some("a@b.c"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

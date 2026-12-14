@@ -33,10 +33,10 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
         "session-name" => session_name(item, ctx)?,
         "claude-session-id" => ctx.data.session_id().map_or_else(String::new, |id| common::raw_or_labeled(item, "会话 ID: ", id)),
         "claude-account-email" => {
-            let email = lazy(&ctx.misc.account_email, || Ok(files::account_email()?))?;
+            let email = ctx.misc.account_email.get_or_init(files::account_email);
             email.as_deref().map_or_else(String::new, |e| common::raw_or_labeled(item, "账户: ", e))
         }
-        "skills" => skills_text(item, skills_metrics(ctx)?),
+        "skills" => skills_text(item, skills_metrics(ctx)),
         "vim-mode" => vim_mode(item, ctx),
         "sandbox-status" => {
             let enabled = *lazy(&ctx.misc.sandbox, || Ok(files::layered_enabled(settings_cwd(ctx), "sandbox")))?;
@@ -62,12 +62,8 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
 }
 
 /// 本会话的技能使用统计（`--hook` 写入的记录）；stdin 没有 session_id 时为 None
-pub fn skills_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c SkillsMetrics>, RenderError> {
-    lazy(&ctx.shared.skills, || match ctx.data.session_id() {
-        Some(id) => Ok(Some(skills::get_skills_metrics(id)?)),
-        None => Ok(None),
-    })
-    .map(Option::as_ref)
+pub fn skills_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SkillsMetrics> {
+    ctx.shared.skills.get_or_init(|| ctx.data.session_id().map(skills::get_skills_metrics)).as_ref()
 }
 
 // ---------- JS 语义的小工具 ----------
@@ -132,7 +128,7 @@ fn session_name(item: &Item, ctx: &RenderContext) -> WidgetResult {
     let Some(path) = ctx.data.transcript_path() else {
         return Ok(String::new());
     };
-    let title = lazy(&ctx.misc.session_title, || Ok(session_name::latest_title(path)?))?;
+    let title = ctx.misc.session_title.get_or_init(|| session_name::latest_title(path));
     Ok(title.as_deref().map_or_else(String::new, |t| common::raw_or_labeled(item, "会话: ", t)))
 }
 

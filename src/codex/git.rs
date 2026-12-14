@@ -1,13 +1,13 @@
-// git 与 gh 查询，对应 provider.py 的 repository 和 pull_request。缓存与日志由调用方处理。
-use std::io::{self, Read};
+// git 与 gh 查询：项目名与 HEAD 文件位置、当前分支打开的 PR 链接。缓存与日志由调用方处理。
+use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::status::display;
+use crate::sys;
 
 #[derive(Clone)]
 pub(crate) struct Repository {
@@ -22,38 +22,20 @@ struct Output {
     stderr: String,
 }
 
-// 等待子进程结束，超时后 kill 并 wait。输出都很短，进程结束后再读取管道。
+// 运行命令并收集 stdout 与 stderr。读取管道和等待退出共用一个期限，超时后结束子进程。
 fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let limit = Instant::now() + timeout;
-    let mut pause = Duration::from_millis(1);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= limit {
-            kill(&mut child)?;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("超过 {} 秒未结束", timeout.as_secs())));
-        }
-        thread::sleep(pause.min(limit.saturating_duration_since(Instant::now())));
-        pause = (pause * 2).min(Duration::from_millis(20));
-    };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    child.stdout.take().expect("stdout 为管道").read_to_end(&mut stdout)?;
-    child.stderr.take().expect("stderr 为管道").read_to_end(&mut stderr)?;
+    let captured = sys::run_capture_all(command, timeout).map_err(|error| match error.kind() {
+        io::ErrorKind::TimedOut => io::Error::new(io::ErrorKind::TimedOut, format!("超过 {} 秒未结束", timeout.as_secs())),
+        _ => error,
+    })?;
     Ok(Output {
-        success: status.success(),
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        success: captured.status.success(),
+        stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
     })
 }
 
-fn kill(child: &mut Child) -> io::Result<()> {
-    child.kill()?;
-    child.wait().map(drop)
-}
-
-// 与 Python Path.name 相同：最后一个路径分量，根目录为空串。
+// 路径的最后一个分量，根目录为空串。
 fn name(path: &str) -> String {
     match Path::new(path).components().next_back() {
         Some(Component::Normal(name)) => name.to_string_lossy().into_owned(),
@@ -108,6 +90,7 @@ pub(super) fn pull_request(gh: &Path, cwd: &Path) -> Result<Option<Value>, Strin
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
 
     use super::*;
 
@@ -175,6 +158,20 @@ mod tests {
         let gh = script(&temp, "slow", "exec sleep 5");
         let started = Instant::now();
         assert!(pull_request(&gh, &temp).unwrap_err().contains("超过 2 秒"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn pipes_are_read_under_the_timeout() {
+        let _serial = serial();
+        let temp = crate::codex::tests::temp_dir("gh-pipes");
+        // stderr 超过管道缓冲区时照常成功
+        let noisy = script(&temp, "noisy", "head -c 100000 /dev/zero >&2; echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
+        assert!(pull_request(&noisy, &temp).unwrap().is_some());
+        // 后台进程仍持有 stdout 时按超时返回，不等它结束
+        let held = script(&temp, "held", "(sleep 6) & echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
+        let started = Instant::now();
+        assert!(pull_request(&held, &temp).unwrap_err().contains("超过 2 秒"));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

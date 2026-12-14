@@ -6,7 +6,7 @@ use crate::sys;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 一个会话的技能使用统计
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,20 +17,31 @@ pub struct SkillsMetrics {
     pub last_skill: Option<String>,
 }
 
-/// 会话的技能记录文件
-pub fn skills_file_path(session_id: &str) -> PathBuf {
-    paths::absolute(&paths::home_dir().join(".cache/ccstatusline/skills").join(format!("skills-{session_id}.jsonl")))
+/// 会话的技能记录文件。session_id 含 `/` 或 NUL 时为 None：文件名不能离开 skills 目录
+pub fn skills_file_path(session_id: &str) -> Option<PathBuf> {
+    if session_id.contains(['/', '\0']) {
+        return None;
+    }
+    Some(paths::absolute(&paths::home_dir().join(".cache/ccstatusline/skills").join(format!("skills-{session_id}.jsonl"))))
 }
 
-/// 逐行读取技能记录；文件不存在时为空统计，无法解析的行跳过
-pub fn get_skills_metrics(session_id: &str) -> io::Result<SkillsMetrics> {
-    let file = match fs::File::open(skills_file_path(session_id)) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SkillsMetrics::default()),
-        Err(e) => return Err(e),
-    };
+/// 逐行读取技能记录，无法解析的行跳过。文件不存在或读取失败时与原版一样为空统计（失败写日志）
+pub fn get_skills_metrics(session_id: &str) -> SkillsMetrics {
+    skills_file_path(session_id).map(|path| metrics_at(&path)).unwrap_or_default()
+}
+
+fn metrics_at(path: &Path) -> SkillsMetrics {
+    read_metrics(path).unwrap_or_else(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("statusline: 读取技能记录 {} 失败: {e}", path.display());
+        }
+        SkillsMetrics::default()
+    })
+}
+
+fn read_metrics(path: &Path) -> io::Result<SkillsMetrics> {
     let mut skills: Vec<String> = Vec::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(fs::File::open(path)?);
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -109,7 +120,10 @@ pub fn handle_hook_input(input: &str) -> io::Result<()> {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
-    let path = skills_file_path(&session_key);
+    let Some(path) = skills_file_path(&session_key) else {
+        eprintln!("statusline: session_id 含路径分隔符，不记录技能调用");
+        return Ok(());
+    };
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -136,5 +150,31 @@ mod tests {
         assert_eq!(slash_command(" /x"), None);
         assert_eq!(slash_command("/"), None);
         assert_eq!(slash_command("/x\u{3000}y"), Some("x"));
+    }
+
+    #[test]
+    fn session_id_stays_in_skills_dir() {
+        assert!(skills_file_path("/../../x").is_none());
+        assert!(skills_file_path("a\0b").is_none());
+        assert_eq!(skills_file_path("..").unwrap().file_name().unwrap(), "skills-...jsonl");
+        assert_eq!(get_skills_metrics("../x"), SkillsMetrics::default());
+        let hook = r#"{"session_id":"/../../../../../../tmp/escaped","hook_event_name":"UserPromptSubmit","prompt":"/review"}"#;
+        handle_hook_input(hook).unwrap();
+        assert!(!Path::new("/tmp/escaped.jsonl").exists());
+    }
+
+    #[test]
+    fn unreadable_record_is_empty() {
+        // 记录路径是目录：读取失败，按原版返回空统计
+        let dir = std::env::temp_dir().join(format!("statusline-skills-{}.jsonl", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let metrics = metrics_at(&dir);
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(metrics, SkillsMetrics::default());
+        let file = std::env::temp_dir().join(format!("statusline-skills-{}-ok.jsonl", std::process::id()));
+        fs::write(&file, "{\"skill\":\"a\",\"session_id\":\"s\"}\nbad\n").unwrap();
+        let metrics = metrics_at(&file);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(metrics.total_invocations, 1);
     }
 }

@@ -1,4 +1,5 @@
-// MCP JSON-RPC：每行一个请求，错误码与 provider.py 一致。
+// MCP JSON-RPC：每行一个请求。错误码按 JSON-RPC：解析失败 -32700、请求无效 -32600、方法不存在 -32601、
+// 参数无效 -32602、内部错误 -32603。
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};

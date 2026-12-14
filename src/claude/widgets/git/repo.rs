@@ -166,8 +166,9 @@ pub struct Repo {
 impl Repo {
     pub fn new(ctx: &RenderContext) -> Repo {
         let cwd = resolve_cwd(ctx.data).map(str::to_string);
+        // git 在 chdir 后从物理路径向上查找仓库，这里同样先让操作系统解析符号链接与 `..`
         let dir = match &cwd {
-            Some(c) => Some(paths::absolute(Path::new(c))),
+            Some(c) => fs::canonicalize(c).ok(),
             None => std::env::current_dir().ok(),
         };
         // cwd 不存在或不是目录时 git 无法启动，与原版一样按失败处理
@@ -361,16 +362,15 @@ impl Drop for Repo {
         }
         if let Some(p) = &self.persist {
             let file = CacheFile { cwd: p.key.clone(), head: p.head, index: p.index, entries: self.entries.take() };
-            // 写缓存失败不影响已输出的结果，与原版一样忽略
-            let _ = cache::write_json(&p.path, &file);
+            cache::store(&p.path, &file);
         }
     }
 }
 
 /// 读取持久缓存；cwd 或 HEAD/index 的 mtime 不一致时整份作废。读取失败按未命中处理（与原版相同）
 fn load_entries(p: &Persist) -> Entries {
-    match cache::read_json::<CacheFile>(&p.path) {
-        Ok(Some(f)) if f.cwd == p.key && f.head == p.head && f.index == p.index => f.entries,
+    match cache::load::<CacheFile>(&p.path) {
+        Some(f) if f.cwd == p.key && f.head == p.head && f.index == p.index => f.entries,
         _ => Entries::default(),
     }
 }
