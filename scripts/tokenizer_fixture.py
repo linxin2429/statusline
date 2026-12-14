@@ -172,7 +172,7 @@ def directed_texts():
         "😀" * 64, "中文" * 100, "1" * 100, "!@#$%^&*()" * 30, "ab12" * 80,
         "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk=" * 6,
     ]
-    for name in ["provider.py", "live_rate.py", "docs/codex/01-provider.md", "docs/ccstatusline/02-render-engine.md"]:
+    for name in ["integration_test.py", "src/codex/live.rs", "docs/codex/01-provider.md", "docs/ccstatusline/02-render-engine.md"]:
         content = (ROOT / name).read_text(encoding="utf-8")
         texts.append(content[:6000])
     return texts

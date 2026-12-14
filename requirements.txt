@@ -1,2 +1,5 @@
+# 只用于测试，状态栏本身是 Rust 可执行文件，运行时不需要 Python。
+# scripts/tokenizer_fixture.py 用它生成 tests/tokenizer/ 下的分词对照数据
 tiktoken==0.12.0
+# integration_test.py 用它连接 App Server 的 WebSocket
 websockets==16.1.1
