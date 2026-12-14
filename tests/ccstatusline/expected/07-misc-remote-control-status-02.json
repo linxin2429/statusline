@@ -1,0 +1,22 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[38;5;188micon:\u001b[39m\u001b[38;5;26m📡 ○\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+raw:\u001b[39m\u001b[38;5;26m○\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+nf:\u001b[39m\u001b[38;5;26m\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+nf+raw:\u001b[39m\u001b[38;5;26m\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text:\u001b[39m\u001b[38;5;26m📡 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+raw:\u001b[39m\u001b[38;5;26moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+nf:\u001b[39m\u001b[38;5;26m 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+nf+raw:\u001b[39m\u001b[38;5;26moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext:\u001b[39m\u001b[38;5;26m关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext+raw:\u001b[39m\u001b[38;5;26moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword:\u001b[39m\u001b[38;5;26m远程 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword+raw:\u001b[39m\u001b[38;5;26moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mlabel-check:\u001b[39m\u001b[38;5;26m远程 ❌\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mlabel-check+raw:\u001b[39m\u001b[38;5;26m❌\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mlabel-mark:\u001b[39m\u001b[38;5;26m远程 ✗\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mlabel-mark+raw:\u001b[39m\u001b[38;5;26m✗\u001b[39m",
+    ""
+  ]
+}

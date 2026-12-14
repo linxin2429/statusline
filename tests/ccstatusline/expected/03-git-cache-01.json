@@ -1,0 +1,18 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mbranch=\u001b]8;;https://github.com/cached/repo/tree/cached-branch\u001b\\⎇ cached-branch\u001b]8;;\u001b\\",
+    "\u001b[0msha=abc1234",
+    "\u001b[0mchanges=(+5,-0)",
+    "\u001b[0mfiles=S:2",
+    "\u001b[0munstaged=M:1",
+    "\u001b[0muntracked=?:1",
+    "\u001b[0mstatus=+*?",
+    "\u001b[0mab=↑3↓4",
+    "\u001b[0mroot=cached-root",
+    "\u001b[0mwt=𖠰 cachedwt",
+    "\u001b[0mconflicts=⚠ 0",
+    "\u001b[0mowner=cached/repo",
+    ""
+  ]
+}

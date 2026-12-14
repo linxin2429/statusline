@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mpr=\u001b]8;;https://github.com/acme/widgets/pull/42\u001b\\PR #42\u001b]8;;\u001b\\ OPEN Fix login",
+    "\u001b[0mpr-raw=\u001b]8;;https://github.com/acme/widgets/pull/42\u001b\\#42\u001b]8;;\u001b\\ OPEN Fix login",
+    "\u001b[0mpr-nostatus=\u001b]8;;https://github.com/acme/widgets/pull/42\u001b\\PR #42\u001b]8;;\u001b\\ Fix login",
+    "\u001b[0mpr-notitle=\u001b]8;;https://github.com/acme/widgets/pull/42\u001b\\PR #42\u001b]8;;\u001b\\ OPEN",
+    "\u001b[0mpr-bare=\u001b]8;;https://github.com/acme/widgets/pull/42\u001b\\#42\u001b]8;;\u001b\\",
+    "\u001b[0mci=✗1 ●2 ✓3",
+    "\u001b[0mci-raw=failing",
+    ""
+  ]
+}

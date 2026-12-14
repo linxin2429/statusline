@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mpr=\u001b]8;;https://github.com/acme/widgets/pull/3\u001b\\PR #3\u001b]8;;\u001b\\ CHANGES_REQ 1234567890123456789012345678�…",
+    "\u001b[0mpr-raw=\u001b]8;;https://github.com/acme/widgets/pull/3\u001b\\#3\u001b]8;;\u001b\\ CHANGES_REQ 1234567890123456789012345678�…",
+    "\u001b[0mpr-nostatus=\u001b]8;;https://github.com/acme/widgets/pull/3\u001b\\PR #3\u001b]8;;\u001b\\ 1234567890123456789012345678�…",
+    "\u001b[0mpr-notitle=\u001b]8;;https://github.com/acme/widgets/pull/3\u001b\\PR #3\u001b]8;;\u001b\\ CHANGES_REQ",
+    "\u001b[0mpr-bare=\u001b]8;;https://github.com/acme/widgets/pull/3\u001b\\#3\u001b]8;;\u001b\\",
+    "\u001b[0mci=✓4",
+    "\u001b[0mci-raw=passing",
+    ""
+  ]
+}
