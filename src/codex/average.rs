@@ -12,6 +12,8 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 // 会话还没有记录时暂停查询 SQLite 的时长。状态变化时立即重新查询。
 const LOOKUP_PAUSE: f64 = 10.0;
+// 读取出错后暂停重试的时长，期间沿用这次的错误，不重复解析同一条坏记录。状态变化时立即重试。
+pub(super) const ERROR_PAUSE: f64 = 10.0;
 // 与实时速率的最短样本相同。
 const MIN_MESSAGE_MS: i64 = (super::live::MIN_SAMPLE * 1000.0) as i64;
 const READ_BUFFER: usize = 8 * 1024;
@@ -63,6 +65,8 @@ pub(super) struct TurnRate {
     pub(super) messages: Vec<(String, Option<(i64, i64)>)>,
     pub(super) state: Option<String>,
     pub(super) paused_until: f64,
+    // 最近一次读取的错误，暂停期间沿用。
+    failure: Option<Error>,
     #[cfg(test)]
     pub(super) lookups: usize,
 }
@@ -77,6 +81,7 @@ impl TurnRate {
             messages: Vec::new(),
             state: None,
             paused_until: 0.0,
+            failure: None,
             #[cfg(test)]
             lookups: 0,
         }
@@ -129,15 +134,19 @@ impl TurnRate {
         Ok(())
     }
 
-    pub(super) fn update(&mut self, home: &Path, state: &str, now: f64) -> Result<(), Error> {
+    pub(super) fn update(&mut self, home: &Path, state: &str, now: f64) -> Result<(), &Error> {
         if self.state.as_deref() != Some(state) {
             self.state = Some(state.to_owned());
             self.paused_until = 0.0;
+            self.failure = None;
         }
         if state == "ready" && now >= self.paused_until {
-            self.refresh(home, now)?;
+            self.failure = self.refresh(home, now).err();
+            if self.failure.is_some() {
+                self.paused_until = now + ERROR_PAUSE;
+            }
         }
-        Ok(())
+        self.failure.as_ref().map_or(Ok(()), Err)
     }
 
     fn refresh(&mut self, home: &Path, now: f64) -> Result<(), Error> {
@@ -663,5 +672,28 @@ pub(super) mod tests {
         let home = temp_dir("nodb");
         let mut rate = TurnRate::new("a".into());
         assert!(matches!(rate.update(&home, "ready", 0.0), Err(Error::Sql(_))));
+        // 暂停期间不再查询，沿用同一个错误。
+        assert!(matches!(rate.update(&home, "ready", 1.0), Err(Error::Sql(_))));
+        assert_eq!(rate.lookups, 1);
+    }
+
+    #[test]
+    fn errors_pause_retries() {
+        let rollout = Rollout::new();
+        let head = record(&task_started("one"));
+        rollout.write(&[head.clone(), b"noise\n".to_vec()].concat());
+        rollout.register(&[("one", Some(0))]);
+        let mut rate = TurnRate::new("a".into());
+        assert!(matches!(rate.update(&rollout.home, "ready", 0.0), Err(Error::Format(_))));
+        // 暂停期间不重新读取文件：文件已删除，仍是原来的格式错误。
+        fs::remove_file(&rollout.path).unwrap();
+        assert!(matches!(rate.update(&rollout.home, "ready", ERROR_PAUSE - 1.0), Err(Error::Format(_))));
+        // 暂停到期后重试。
+        assert!(matches!(rate.update(&rollout.home, "ready", ERROR_PAUSE), Err(Error::Io(_))));
+        // 状态变化时清除错误并立即重试。
+        rollout.write(&[head, record(&message("m", Some(30), Some(0), Some(1500)))].concat());
+        assert!(rate.update(&rollout.home, "working", ERROR_PAUSE + 1.0).is_ok());
+        assert!(rate.update(&rollout.home, "ready", ERROR_PAUSE + 1.0).is_ok());
+        assert_eq!(rate.label("ready"), "20.0 tok/s avg");
     }
 }

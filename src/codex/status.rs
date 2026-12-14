@@ -553,10 +553,12 @@ mod tests {
         }
         assert!(texts.contains(&"计时不可用".into()));
         assert_eq!(state.log.lines.iter().filter(|line| line.starts_with("读取 Codex 计时失败")).count(), 1);
-        // 记录出现后恢复。
+        // 记录出现后，出错暂停到期时恢复。
         std::fs::write(&rollout.path, [record(&task_started("one")), record(&message("m", Some(30), Some(0), Some(1500)))].concat())
             .unwrap();
-        assert!(texts_of(statusline(&mut state, &snapshot("ready", &ITEMS), NOW)).contains(&"20.0 tok/s avg".into()));
+        assert!(texts_of(statusline(&mut state, &snapshot("ready", &ITEMS), NOW + 1.0)).contains(&"计时不可用".into()));
+        let later = NOW + crate::codex::average::ERROR_PAUSE;
+        assert!(texts_of(statusline(&mut state, &snapshot("ready", &ITEMS), later)).contains(&"20.0 tok/s avg".into()));
     }
 
     fn texts_of(result: Result<Value, Invalid>) -> Vec<Value> {
