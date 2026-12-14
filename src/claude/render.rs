@@ -4,6 +4,7 @@
 use super::ansi;
 use super::colors::{self, ColorLevel, Colors};
 use super::context::{RenderContext, RenderError};
+use super::fmt;
 use super::gradient;
 use super::settings::{Dim, FlexMode, Item, Merge, PaddingSide, Settings};
 use super::widgets;
@@ -79,7 +80,7 @@ pub fn render_lines(ctx: &RenderContext) -> Result<Vec<String>, RenderError> {
             continue;
         }
         let line = render_status_line(items, ctx, &indices, pre, &max_widths)?;
-        if ansi::visible_text(&line).trim().is_empty() {
+        if fmt::js_trim(&ansi::visible_text(&line)).is_empty() {
             continue;
         }
         out.push(line);

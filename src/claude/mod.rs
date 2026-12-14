@@ -99,7 +99,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let Some(input) = read_stdin() else {
         return 1;
     };
-    if input.trim().is_empty() {
+    if fmt::js_trim(&input).is_empty() {
         eprintln!("statusline: stdin 没有输入");
         return 1;
     }
@@ -198,6 +198,9 @@ mod tests {
     fn minimalist_and_empty_lines() {
         let s = format!(r#"{{"colorLevel":0,"lines":[[{}],[{}],[]]}}"#, text("a", ""), text("b", "B"));
         assert_eq!(lines(&s), vec!["B"]);
+        // 按 JS trim 判断空行：只含 U+FEFF 的行不输出，只含 U+0085 的行输出
+        let s = format!(r#"{{"colorLevel":0,"lines":[[{}],[{}]]}}"#, text("a", "\u{FEFF}"), text("b", "\u{85}"));
+        assert_eq!(lines(&s), vec!["\u{85}"]);
     }
 
     #[test]
