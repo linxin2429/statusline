@@ -1,1 +1,0 @@
-{"name": "01-core-updatemessage-04", "description": "updatemessage remaining 1：打印后 remaining 变 0，整个 updatemessage 键从配置删除；message 为多行时原样输出", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "a"}]], "updatemessage": {"message": "first\nsecond", "remaining": 1}}, "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

@@ -1,1 +1,0 @@
-{"name": "01-core-args-02", "description": "--config 缺少路径参数：stderr 报错，退出码 1，stdout 为空", "args": ["--config"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}

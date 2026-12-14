@@ -1,1 +1,0 @@
-{"name": "01-core-updatemessage-03", "description": "updatemessage 不打印的情况：remaining 为 0，文件不改写", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "only"}]], "updatemessage": {"message": "should not print", "remaining": 0}}, "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

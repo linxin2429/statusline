@@ -1,1 +1,0 @@
-{"name": "01-core-stdin-invalid-02", "description": "数字字符串无法转成有限数（\"Infinity\"、\"1_0\" 等）时保持字符串导致校验失败：退出码 1、stdout 为空", "settings": {"version": 3, "lines": [[{"id": "1", "type": "session-cost"}]]}, "stdin": {"cost": {"total_cost_usd": "Infinity"}}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

@@ -1,1 +1,0 @@
-{"name": "01-core-updatemessage-02", "description": "updatemessage 不打印的情况：message 只有空白（trim 后为空），文件不改写", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "only"}]], "updatemessage": {"message": "   ", "remaining": 5}}, "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

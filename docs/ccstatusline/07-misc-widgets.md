@@ -4,11 +4,11 @@
 
 通用约定：
 
-- widget 的 `render(item, context, settings)` 返回字符串或 `null`。返回 `null` 或空串时，renderer 把该 widget 视为未渲染（不输出、不参与分隔符）。颜色、粗体、padding、分隔符、截断、最终 `\x1b[0m` 前缀以及空格替换为 U+00A0 都由 renderer 处理，见 `02-render-*`。
+- widget 的 `render(item, context, settings)` 返回字符串或 `null`。返回 `null` 或空串时，renderer 把该 widget 视为未渲染（不输出、不参与分隔符）。颜色、粗体、padding、分隔符、截断、最终 `\x1b[0m` 前缀以及空格替换为 U+00A0 都由 renderer 处理，见 `02-render-engine.md`。
 - `context.isPreview` 只在 TUI 中为 true。所有 preview 分支、`getEditorDisplay`、`handleEditorAction`、`renderEditor`、`getCustomKeybinds`、`supportsColors`、`supportsRawValue`、`getDescription`、`getDisplayName`、`getCategory` 都只服务 TUI，Rust 实现可以忽略。
-- `minimalistMode=true` 时，renderer 以 `{...item, rawValue: true}` 调用 render（见 `01-core-minimalist`），本文所有 “rawValue” 分支都受它影响。
+- `minimalistMode=true` 时，renderer 以 `{...item, rawValue: true}` 调用 render（见 `01-core-config-main.md`），本文所有 “rawValue” 分支都受它影响。
 - metadata 是 `Record<string,string>`，布尔开关只认字符串 `"true"`（`isMetadataFlagEnabled(item,key) => item.metadata?.[key] === "true"`）。
-- `context.data` 是 stdin JSON 经 zod `StatusJSONSchema.safeParse` 之后的结果（见 `01-core-stdin-*`），字段类型已校验：`session_id`、`transcript_path`、`cwd`、`workspace.project_dir`、`workspace.current_dir`、`vim.mode` 只可能是 string 或缺失（`vim` 可为 `null`）。
+- `context.data` 是 stdin JSON 经 zod `StatusJSONSchema.safeParse` 之后的结果（见 `01-core-config-main.md`），字段类型已校验：`session_id`、`transcript_path`、`cwd`、`workspace.project_dir`、`workspace.current_dir`、`vim.mode` 只可能是 string 或缺失（`vim` 可为 `null`）。
 - JS 字符串按 UTF-16 code unit 计长度和下标。凡是用到 `.length`、`[i]`、`substring` 的地方，Rust 实现必须按 UTF-16 code unit 计算，下文会逐处标出。
 - JS `String.prototype.trim()` 去掉的字符集合与 Rust `str::trim()` 不同。JS 去掉：U+0009、U+000A、U+000B、U+000C、U+000D、U+0020、U+00A0、U+1680、U+2000–U+200A、U+2028、U+2029、U+202F、U+205F、U+3000、U+FEFF。Rust 的 `trim()` 多去 U+0085，少去 U+FEFF。下文所说的 “trim” 都指 JS 语义，需要单独实现 `js_trim`。
 
@@ -385,8 +385,6 @@ function formatBytes(bytes) {
 
 注意阈值判断用原始字节数，所以 `1023.6M` 这类值会显示为 `1024M`，而不是 `1.0G`。
 
-用例 `07-misc-free-memory-01` 依赖机器内存，标为 volatile。
-
 ## current-working-dir
 
 源码 `src/widgets/CurrentWorkingDir.tsx`、`src/widgets/shared/symbol-override.tsx`。
@@ -485,7 +483,7 @@ function renderOsc8Link(url2, text) {
 - `url`、`text` 先做 JS trim。`label`：text 非空用 text，否则 url 非空用 url，否则 `无 URL`。非 raw 前加 `🔗 `（U+1F517 + 空格）。
 - URL 按 WHATWG URL 标准解析（Rust 可用 `url` crate），协议为 `http:`、`https:`，或 `file:` 且 pathname 不是 `/` 时有效。有效时输出 OSC 8：`ESC ] 8 ; ; <href> ESC \ <text> ESC ] 8 ; ; ESC \`；`href` 是规范化后的 URL（例如 `https://Example.COM` → `https://example.com/`，`HTTP://example.com:80/x/../y` → `http://example.com/y`，路径中的空格编码为 `%20`）。label 仍是 trim 后的原始字符串，不规范化。
 - `stripControlChars` 按码点删除 U+0000–U+001F 与 U+007F–U+009F，只用于有效 URL 分支；无效 URL 时原样返回 displayText。
-- OSC 序列在宽度计算、截断中的处理见 `02-render-*` 和 `src/utils/ansi.ts`。
+- OSC 序列在宽度计算、截断中的处理见 `02-render-engine.md` 和 `src/utils/ansi.ts`。
 
 ## custom-text
 
@@ -548,10 +546,10 @@ return null;
 - 序列化是 JS `JSON.stringify`：无空白，数字用 JS 最短格式（`1.0` → `1`），字符串只转义 `"`、`\`、控制字符（`\b\f\n\r\t` 用短形式，其余 `\u00XX` 小写十六进制），非 ASCII 原样输出。
 - schema 键顺序：`hook_event_name, session_id, transcript_path, cwd, model{id, display_name}, workspace{current_dir, project_dir}, version, output_style{name}, effort{level}, cost{total_cost_usd, total_duration_ms, total_api_duration_ms, total_lines_added, total_lines_removed}, context_window{context_window_size, total_input_tokens, total_output_tokens, current_usage{input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens}, used_percentage, remaining_percentage}, vim{mode}, worktree{name, path, branch, original_cwd, original_branch}, rate_limits{five_hour, seven_day, seven_day_sonnet, seven_day_opus}`（各周期为 `{used_percentage, resets_at}`）。
 
-用例 `07-misc-custom-command-02` 的实测输出：
+例如命令为 `cat` 时的实测输出：
 
 ```json
-{"hook_event_name":"Status","session_id":"s1","cwd":"$WORK","model":{"id":"claude-opus","display_name":"Opus"},"workspace":{"current_dir":"$WORK","project_dir":"$WORK"},"cost":{"total_cost_usd":1.5,"total_duration_ms":12000},"context_window":{"current_usage":{"input_tokens":5},"used_percentage":null},"vim":null,"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1700000000}},"zzz_extra":{"keep":true,"n":1}}
+{"hook_event_name":"Status","session_id":"s1","cwd":"/work","model":{"id":"claude-opus","display_name":"Opus"},"workspace":{"current_dir":"/work","project_dir":"/work"},"cost":{"total_cost_usd":1.5,"total_duration_ms":12000},"context_window":{"current_usage":{"input_tokens":5},"used_percentage":null},"vim":null,"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1700000000}},"zzz_extra":{"keep":true,"n":1}}
 ```
 
 Rust 实现应在解析 stdin 时保留这个规范化结果（或单独实现序列化），不能直接转发原始 stdin。
@@ -589,31 +587,10 @@ Rust 实现应在解析 stdin 时保留这个规范化结果（或单独实现�
 
 ### preserveColors 在 renderer 中的特殊处理
 
-细节见 `02-render-*`，这里只列与本 widget 相关的规则：
+细节见 `02-render-engine.md`，这里只列与本 widget 相关的规则：
 
 - 非 powerline：内容原样输出，不加前景色、背景色、粗体、dim；若 `maxWidth > 0` 且可见宽度大于 `maxWidth`，用 `truncateStyledText(content, maxWidth, {ellipsis: false})` 再截断一次。由于第 3 步已按含转义序列的长度截断，实测 `\x1b[31mredredred\x1b[0m`、maxWidth 12 → `\x1b[31mredr...`（结尾没有 reset）。
 - powerline：不应用主题前景色、粗体、dim 和渐变，但应用背景色；设置了 `overrideForegroundColor`（非 `none`）时先用 `/\x1b\[[0-9;]*m/g` 删除内容中的 SGR 序列。
-
-## 用例
-
-| 文件 | 覆盖点 |
-|---|---|
-| `07-misc-session-name-01..05` | 倒序查找、空 title 跳过、非法行、raw、minimalist、非字符串 title、文件不存在、CRLF |
-| `07-misc-claude-session-id-01..02` | label/raw、自定义颜色、空 session_id |
-| `07-misc-claude-account-email-01..05` | `$HOME/.claude.json`、`CLAUDE_CONFIG_DIR` 为目录/文件/不存在、空邮箱 |
-| `07-misc-skills-01..04` | 三种模式、raw、listLimit、未知 mode、无效行过滤、空数据、hideWhenEmpty、无 session_id、空串 skill |
-| `07-misc-vim-mode-01..05` | 五种 format × nerdFont、未知 format、NORMAL/INSERT/其他模式、vim=null、空 mode |
-| `07-misc-sandbox-status-01..07` | 三种 format × raw × nerdFont、分层优先级、跳过无效层、无文件、非法 JSON、cwd 来源优先级、`CLAUDE_CONFIG_DIR` |
-| `07-misc-voice-status-01..04` | 四种 format × raw × nerdFont、null 层、无文件、非对象 voice |
-| `07-misc-remote-control-status-01..03` | 六种 format × raw × nerdFont、文件名排序、跳过无效文件、无匹配 |
-| `07-misc-free-memory-01` | 格式（volatile） |
-| `07-misc-current-working-dir-01..11` | 符号前缀、abbreviateHome 边界、segments（含 `~` 段、非法值）、fishStyle、Windows 路径、相对路径、非 BMP 字符、根目录 |
-| `07-misc-link-01..02` | OSC 8、URL 规范化、raw、file URL、无效协议、无 URL、空白 text |
-| `07-misc-custom-text-01`、`07-misc-custom-symbol-01` | 原样输出、未设置、颜色 |
-| `07-misc-custom-command-01..07` | trim、去 ANSI、多行、stderr、环境变量、stdin JSON 规范化、maxWidth、preserveColors、退出码、信号、超时、非法 timeout、进程 cwd、后台进程占用管道 |
-| `07-misc-minimalist-01` | minimalistMode 对本组 widget 的影响 |
-
-所有用例都设置了 `CCSTATUSLINE_WIDTH`：原版会沿父进程链查找 TTY 宽度（`ps -o tty=`），不设置时结果取决于运行测试的终端。`07-misc-custom-command-06` 假设原版进程的 cwd 是 `$WORK`。
 
 ## 覆盖的 src 模块
 
@@ -645,4 +622,4 @@ Rust 实现应在解析 stdin 时保留这个规范化结果（或单独实现�
 3. `HOME` 设为空串时 `os.homedir()` 的返回值（以及 abbreviateHome/fishStyle 的结果）未验证。
 4. macOS 的 `vm_stat` 分支无法在本机验证，只依据源码描述。
 5. `--hook` 由 TUI 按 `statusLine.command` 生成。如果 statusLine 改为 Rust 二进制，需要重新用 TUI 同步 hook，或让 Rust 二进制兼容原命令名，否则技能记录仍由原版写入（文件格式相同，不影响读取）。
-6. `url` crate 与 Node 的 WHATWG URL 实现可能在 IDNA 等少见输入上有差异，只验证了用例中的常见形式。
+6. `url` crate 与 Node 的 WHATWG URL 实现可能在 IDNA 等少见输入上有差异，只验证了常见形式。

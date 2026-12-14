@@ -39,7 +39,7 @@
 | `worktree-branch` | GitWorktreeBranchWidget | `yellow` | 否 | 无 | 不调用 git |
 | `worktree-original-branch` | GitWorktreeOriginalBranchWidget | `yellow` | 否 | 无 | 不调用 git |
 
-所有 widget 的 `supportsColors()` 都返回 `true`。颜色、背景、粗体、padding、分隔符、整行 `\x1b[0m` 前缀、空格替换为 NBSP（U+00A0）等由通用渲染器处理，见渲染规格。`render()` 返回 `null` 与返回 `""` 在渲染器中等价（`render(...) ?? ""`），都表示该 widget 不显示。实测 colorLevel 2 下 `gray` 没有产生颜色序列（见用例 `03-git-colors-01`），这是颜色模块的映射行为。
+所有 widget 的 `supportsColors()` 都返回 `true`。颜色、背景、粗体、padding、分隔符、整行 `\x1b[0m` 前缀、空格替换为 NBSP（U+00A0）等由通用渲染器处理，见渲染规格。`render()` 返回 `null` 与返回 `""` 在渲染器中等价（`render(...) ?? ""`），都表示该 widget 不显示。实测 colorLevel 2 下 `gray` 没有产生颜色序列，这是颜色模块的映射行为。
 
 ### 1.1 用到的 widget item 字段
 
@@ -81,7 +81,7 @@ stdin schema（`StatusJSONSchema`）要求这些字段为字符串、`worktree` 
 | 字段 | 用途 |
 | --- | --- |
 | `gitCacheTtlSeconds` | 数字，schema 限定 0..60，默认 5。见 2.3 |
-| `minimalistMode` | 为真时渲染器对每个 item 传入 `{ ...widget, rawValue: true }`，所以所有读取 `rawValue` 的 Git widget 都按 rawValue 渲染（见用例 `03-git-minimalist-01`） |
+| `minimalistMode` | 为真时渲染器对每个 item 传入 `{ ...widget, rawValue: true }`，所以所有读取 `rawValue` 的 Git widget 都按 rawValue 渲染 |
 | `lines` | 只要任意一行含 `type === "git-ci-status"` 的 item，`context.gitReviewNeedsChecks = true`，影响 `git-review` 的缓存读取，见 5.5 |
 
 ### 1.4 可以忽略的部分
@@ -182,7 +182,7 @@ function runGitArgs(args, context, cacheCommand) {
 {"version":1,"cwd":"/abs/cwd 或 null","entries":{"<token>":{"output":"字符串或 null","createdAt":1797222689605,"headMtimeMs":1797222689317.0613,"indexMtimeMs":1797222689319.9458}}}
 ```
 
-- `cwd` 是 `resolveGitCwd` 返回的原字符串（或 `null`）。读取时整个文件的 `cwd` 必须与当前 cwd 严格相等（`cache.cwd !== (cwd ?? null)` 即不可用，例如多了尾部 `/` 也不行，用例 `03-git-cache-03`）。
+- `cwd` 是 `resolveGitCwd` 返回的原字符串（或 `null`）。读取时整个文件的 `cwd` 必须与当前 cwd 严格相等（`cache.cwd !== (cwd ?? null)` 即不可用，例如多了尾部 `/` 也不行）。
 - 读取校验（`readPersistentCache`）：JSON 解析失败、不是对象、`version !== 1`、`cwd` 不是字符串也不是 `null`、`entries` 不是对象，都视为没有缓存。`entries` 中只保留满足 `output` 为字符串或 `null`、`createdAt` 为数字、`headMtimeMs`/`indexMtimeMs` 为数字或 `null` 的条目。
 - 新鲜度：
 
@@ -204,7 +204,7 @@ function isCacheEntryFresh(entry, metadata, ttlMs, now2) {
 }
 ```
 
-  注意 `ttlMs === 0` 表示**永不按时间过期**，只靠 HEAD/index mtime 失效（用例 `03-git-cache-01`），不是“禁用缓存”。小数秒（如 2.5）按毫秒相乘。
+  注意 `ttlMs === 0` 表示**永不按时间过期**，只靠 HEAD/index mtime 失效，不是“禁用缓存”。小数秒（如 2.5）按毫秒相乘。
 - 写入（`writePersistentCacheEntry`）：每次缓存未命中执行完命令后，重新读取文件；若文件可用且 `cwd` 相同则在其 `entries` 上增改该键，否则新建 `{version:1,cwd,entries:{}}`（丢弃旧条目）。写入方式：`mkdir -p` 目录，写到临时文件 `${cachePath}.${process.pid}.${Date.now()}.tmp`，再 `rename` 覆盖。所有写入错误静默忽略。旧条目不会被清理。
 - 条目的 `createdAt` 是执行前取的 `Date.now()`（整数毫秒），`headMtimeMs`/`indexMtimeMs` 来自执行前计算的 metadata。
 
@@ -298,7 +298,7 @@ for (let index = 0; index < entries.length; index += 1) {
 //   同样在 rename/copy 时 index += 1
 ```
 
-注意：`.` 在 JS 正则中不匹配行结束符，但条目以 NUL 分隔，第二字符不会是换行。冲突条目（如 `UU`、`AA`）同时计入 staged 与 unstaged（用例 `03-git-conflicts-01`：3 个冲突文件得到 `S:3`、`M:3`）。`git status` 默认的未跟踪模式会把全新目录折叠为一条 `dir/`。
+注意：`.` 在 JS 正则中不匹配行结束符，但条目以 NUL 分隔，第二字符不会是换行。冲突条目（如 `UU`、`AA`）同时计入 staged 与 unstaged（例如 3 个冲突文件得到 `S:3`、`M:3`）。`git status` 默认的未跟踪模式会把全新目录折叠为一条 `dir/`。
 
 `getGitAheadBehind`：
 
@@ -356,7 +356,7 @@ function parseRemoteUrl(url2) {
 }
 ```
 
-要点（均有用例 `03-git-origin-*`）：
+要点：
 
 - 不含 `://` 时按 scp 风格匹配：可选 `user@`，host 为第一个 `:` 之前的部分，path 去掉可选 `.git` 和一个结尾 `/`（惰性匹配，`a/b.git/` 得到 `b`）。scp 匹配成功但 owner 为空（如 `github.com:acme`）直接返回 `null`，不再尝试 URL 解析。不匹配（如 `../remote.git`，没有冒号）则进入 `new URL`，解析失败返回 `null`。
 - URL 形式只接受 `http`/`https`/`ssh`/`git`。http(s) 的 host 用 `URL.host`（含非默认端口，如 `git.example.com:8080`；默认端口被 WHATWG URL 去掉），ssh/git 用 `URL.hostname`（不含端口）。userinfo 被丢弃。http(s) 是 WHATWG 的 special scheme，host 会被转为小写、默认端口（80/443）被去掉（`https://GitHub.COM:443/a/b` → `github.com`）；ssh/git 是非 special scheme，hostname 保持原大小写（`ssh://git@GitLab.Example.com:22/a/b` → `GitLab.Example.com`）。scp 风格的 host 也保持原样。
@@ -392,7 +392,7 @@ function getForkStatus(context) {
 ```
 
 - 名为 `upstream` 的远程存在但 URL 无法解析时，回退到跟踪远程。
-- 跟踪远程按名字长度降序（稳定排序，等长保持 `git remote` 的字母序）做前缀匹配，`a/b` 优先于 `a`（用例 `03-git-upstream-02`）。
+- 跟踪远程按名字长度降序（稳定排序，等长保持 `git remote` 的字母序）做前缀匹配，`a/b` 优先于 `a`。
 - fork 判断只看名为 `origin` 与 `upstream` 的远程，只比较 owner、repo（区分大小写），不比较 host。
 
 ### 3.4 网页 URL
@@ -414,7 +414,7 @@ function applyMaxWidth(text, maxWidth) {
 }
 ```
 
-`truncateStyledText` 属于 ansi 规格。对这里的纯文本：可见宽度不超过 `maxWidth` 时原样返回；`maxWidth <= 3` 时返回 `maxWidth` 个 `.`；否则按显示簇累加宽度，保留宽度和不超过 `maxWidth - 3` 的前缀，再加 `...`（用例 `03-git-branch-01`：`maxWidth: 10` 得到 `⎇ featu...`，`3` 得到 `...`，`2` 得到 `..`）。
+`truncateStyledText` 属于 ansi 规格。对这里的纯文本：可见宽度不超过 `maxWidth` 时原样返回；`maxWidth <= 3` 时返回 `maxWidth` 个 `.`；否则按显示簇累加宽度，保留宽度和不超过 `maxWidth - 3` 的前缀，再加 `...`（例如 `maxWidth: 10` 得到 `⎇ featu...`，`3` 得到 `...`，`2` 得到 `..`）。
 
 ### 4.2 OSC 8 链接（`src/utils/hyperlink.ts`）
 
@@ -507,7 +507,7 @@ if (needsRefresh) scheduleRefresh(cwd2, cachePath, includeChecks, deps);
 return cached2 === "miss" ? null : cached2.data;
 ```
 
-渲染从不同步调用 gh/glab：缓存缺失时返回 `null`，过期或缺 checks 时仍返回旧数据，同时安排后台刷新（用例 `03-git-review-09`、`03-git-review-10`）。
+渲染从不同步调用 gh/glab：缓存缺失时返回 `null`，过期或缺 checks 时仍返回旧数据，同时安排后台刷新。
 
 ### 5.4 后台刷新与锁
 
@@ -643,7 +643,7 @@ function truncateTitle(title, maxWidth) {
 }
 ```
 
-`title.length` 与 `slice` 按 **UTF-16 码元**计算，不是字符或显示宽度。中文每字 1 个码元，emoji 等增补平面字符 2 个。若第 29 个码元是高代理项，`slice(0, 29)` 会留下孤立代理项，Node 输出时编码为 U+FFFD（`EF BF BD`）（用例 `03-git-review-03`）。Rust 需要先把标题转为 UTF-16 码元序列处理，再把孤立代理项替换为 U+FFFD。
+`title.length` 与 `slice` 按 **UTF-16 码元**计算，不是字符或显示宽度。中文每字 1 个码元，emoji 等增补平面字符 2 个。若第 29 个码元是高代理项，`slice(0, 29)` 会留下孤立代理项，Node 输出时编码为 U+FFFD（`EF BF BD`）。Rust 需要先把标题转为 UTF-16 码元序列处理，再把孤立代理项替换为 U+FFFD。
 
 ## 6. 各 widget 渲染算法
 
@@ -682,7 +682,7 @@ if (isLink) {                         // linkToRepo === "true"，或 linkToRepo 
 return displayText;
 ```
 
-截断在链接包装之前，所以省略号在链接文本内。尚无提交的仓库也能取到分支名（用例 `03-git-branch-03`）。无 origin 时输出纯文本。
+截断在链接包装之前，所以省略号在链接文本内。尚无提交的仓库也能取到分支名。无 origin 时输出纯文本。
 
 ### 6.3 `git-changes` / `git-insertions` / `git-deletions`
 
@@ -801,7 +801,7 @@ getGitWorktree(context) {
 }
 ```
 
-`rev-parse --git-dir` 在仓库根目录输出相对的 `.git`，在子目录输出绝对路径。子模块的 git-dir 为 `<super>/.git/modules/<name>`，返回 `null`，输出 `𖠰 无 Git`（用例 `03-git-worktree-05`）。
+`rev-parse --git-dir` 在仓库根目录输出相对的 `.git`，在子目录输出绝对路径。子模块的 git-dir 为 `<super>/.git/modules/<name>`，返回 `null`，输出 `𖠰 无 Git`。
 
 ### 6.12 `git-ahead-behind`
 
@@ -890,38 +890,7 @@ Rust 可以更省的地方（不改变输出）：
 - 只为布局中实际出现的 widget 执行对应命令；`git-review` 与 `git-ci-status` 共用一次 ref 计算和缓存读取（输出一致，但锁只尝试一次——原版第二次尝试必然因锁存在而放弃，结果相同）。
 - 后台刷新子进程是自身可执行文件，不常驻；git-review 的 JSON 很小。
 
-## 9. 对照用例
-
-全部位于 `tests/ccstatusline/cases/`，每个 widget 一行，行首用 `custom-text` 写 `<标签>=` 以区分（widget 返回 `null` 时该行只剩标签）。除 `03-git-colors-01` 外 `colorLevel` 都为 0。setup 中提交时间固定为 `2024-01-01T00:00:00Z`，所以 SHA 稳定。每个用例都用原版在隔离 HOME 下跑过两遍，输出一致。
-
-| 用例 | 覆盖点 |
-| --- | --- |
-| `03-git-nogit-01..04` | 非 git 目录各 widget 默认文本、hideNoGit/hideNoRemote/hideWhenNotFork、rawValue、cwd 不存在 |
-| `03-git-branch-01..04` | 前缀、rawValue、character、maxWidth、linkToRepo/linkToGitHub、detached、空仓库、无 origin、带端口 https 远程、中文分支编码 |
-| `03-git-changes-01..03` | 暂存+未暂存合计、干净仓库、仅删除 |
-| `03-git-status-01..02` | porcelain 解析（MM、rename、删除、未跟踪目录）、计数、标志、符号覆盖、干净仓库 |
-| `03-git-conflicts-01` | 冲突计数、git-status 冲突符号 |
-| `03-git-ahead-behind-01..03` | 领先落后、rawValue、符号槽位、相等返回 null、无 upstream |
-| `03-git-sha-01` | 无提交仓库 |
-| `03-git-root-dir-01` | 目录名、IDE 链接三种来源、非法模式、编码、maxWidth |
-| `03-git-worktree-01..05` | 仓库根、子目录、linked worktree、bare 仓库 worktree、子模块 |
-| `03-git-origin-01..10` | 远程 URL 各种形式 |
-| `03-git-upstream-01..05` | upstream 远程、跟踪远程、fork 判断、ownerOnlyWhenFork |
-| `03-git-review-01..10` | PR/MR 缓存读取、状态标签、标题截断、旧格式、空文件、data=null、detached 键、缺缓存与过期时的后台刷新、CI 输出 |
-| `03-git-cache-01..05` | git-cache 命中（TTL=0）、TTL 过期、cwd 不一致、mtime 不一致、`gitdir:` 文件 |
-| `03-git-cwd-01..02` | cwd 回退顺序 |
-| `03-git-wtmode-01..04` | worktree-* 四个 widget |
-| `03-git-minimalist-01` | minimalistMode 对 Git widget 的影响 |
-| `03-git-colors-01` | 默认颜色 |
-
-用例对运行环境的假设：
-
-- `$WORK` 不位于任何 git 仓库之内（否则向上查找会找到外层仓库，非 git 用例的输出会变化）；`$WORK` 的目录名为 `work`（`03-git-minimalist-01`、`03-git-colors-01` 的根目录名）。
-- `git` 2.x 可用，`git init -b` 可用，`git submodule add` 用 `-c protocol.file.allow=always`。
-- `03-git-review-09`、`03-git-review-10` 会让原版在后台启动刷新子进程。在隔离 HOME 中 gh 没有登录凭据，`gh pr view` 会直接失败，不访问网络；输出与子进程结果无关。验证时我用会失败的 gh/glab/ssh 假脚本挡在 PATH 前面。
-- git-review 用例的 setup 用 `printf '%s\0%s' "$WORK" "<ref>" | sha256sum` 计算缓存文件名，要求 stdin 的 `cwd` 与 setup 中的 `$WORK` 替换为同一字符串。git-cache 用例同理（哈希的是 `$WORK/.git` 或 `gitdir:` 解析结果）。
-
-## 10. 覆盖的 src 模块
+## 9. 覆盖的 src 模块
 
 - `src/utils/git.ts`
 - `src/utils/git-remote.ts`
@@ -935,12 +904,12 @@ Rust 可以更省的地方（不改变输出）：
 - `src/widgets/GitBranch.ts`、`GitChanges.ts`、`GitInsertions.ts`、`GitDeletions.ts`、`GitStagedFiles.ts`、`GitUnstagedFiles.ts`、`GitUntrackedFiles.ts`、`GitCiStatus.ts`、`GitCleanStatus.ts`、`GitRootDir.ts`、`GitPr.ts`、`GitWorktree.ts`、`GitStatus.ts`、`GitStaged.ts`、`GitUnstaged.ts`、`GitUntracked.ts`、`GitAheadBehind.ts`、`GitConflicts.ts`、`GitSha.ts`、`GitOriginOwner.ts`、`GitOriginRepo.ts`、`GitOriginOwnerRepo.ts`、`GitUpstreamOwner.ts`、`GitUpstreamRepo.ts`、`GitUpstreamOwnerRepo.ts`、`GitIsFork.ts`、`GitWorktreeMode.ts`、`GitWorktreeName.ts`、`GitWorktreeBranch.ts`、`GitWorktreeOriginalBranch.ts`
 - 主入口中与本部分相关的片段：`handleGitReviewRefresh`、`context.gitCacheTtlSeconds` / `gitReviewNeedsChecks` 的构造
 
-## 11. 仍不确定的点
+## 10. 仍不确定的点
 
 1. `git diff --shortstat` 在装有 git 翻译且 locale 非英文时会本地化，原版正则会得到 0。本机 git 没有翻译文件，未能实测；规格要求 Rust 不改 locale 以保持一致。
 2. gh/glab 的真实输出只用假脚本模拟。`statusCheckRollup` 条目字段（`status`/`conclusion`/`state`）按原版代码与 gh 文档推断；glab `mr view --output json` 的字段（`iid`、`web_url`、`title`、`state`）同样未用真实 glab 验证。
-3. 后台刷新的时序（子进程何时写缓存）不影响本次输出，但影响下一次渲染；没有设计跨两次运行的对照用例。
+3. 后台刷新的时序（子进程何时写缓存）不影响本次输出，但影响下一次渲染。
 4. git-review 缓存中由外部写入的不规范数据（如 `checks.failing` 为字符串、`checks.state` 不在符号表中会输出 `undefined0`、`title` 缺失导致崩溃）只按代码描述，Rust 是否要逐一复现这些 JS 隐式转换行为需要主流程决定；正常路径写出的缓存不会出现这些情况。
 5. `maxWidth` 为非整数（如 5.5）时 `truncateStyledText` 的行为依赖 ansi 模块的宽度比较，未单独测试。
 6. 原版在 `stdout` 超过 1 MiB 时失败的结论来自 Node `execFileSync` 默认 `maxBuffer`，没有构造超大仓库实测。
-7. `$WORK` 位于符号链接路径下（如 macOS 的 `/tmp`）时，`rev-parse --show-toplevel` 返回真实路径，`git-root-dir` 的链接会与 `$WORK` 字符串不同；用例在 Linux `/tmp` 下运行，不受影响。
+7. cwd 位于符号链接路径下（如 macOS 的 `/tmp`）时，`rev-parse --show-toplevel` 返回真实路径，`git-root-dir` 的链接会与 cwd 字符串不同。

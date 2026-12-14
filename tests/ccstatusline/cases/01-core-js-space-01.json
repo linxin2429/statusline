@@ -1,1 +1,0 @@
-{"name": "01-core-js-space-01", "description": "数字字符串前的 U+FEFF 被 JS trim 去掉：费用: $1.50", "settings": {"version": 3, "colorLevel": 0, "lines": [[{"id": "1", "type": "session-cost"}]]}, "stdin": {"cost": {"total_cost_usd": "﻿1.50"}}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

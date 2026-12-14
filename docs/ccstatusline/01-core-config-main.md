@@ -173,7 +173,7 @@ flowchart TD
 - 文件不存在：`SettingsSchema.parse({})` 的结果按 §4.3 格式写入配置路径（自动 `mkdir -p` 父目录），stderr `Default settings written to <path>`。写入失败只打印 `Failed to write default settings: ...`，仍返回默认值，且**不算加载错误**（无徽标）。
 - 加载错误（`lastLoadError` 非 null）的三种情况都返回内存默认值，文件保持不变，渲染时显示配置错误徽标（§5.3）。错误配置中的 `colorLevel` 等一律不生效。
 - 读取用 `readFile(utf-8)`，不剥离 BOM：带 BOM 的文件 `JSON.parse` 失败，走 invalid JSON 分支。非法 UTF-8 字节不报错，逐个替换为 U+FFFD（与 Rust `String::from_utf8_lossy` 一致，见 10 §2.1）。路径是目录时读失败（EISDIR），走 could not be read 分支。
-- 迁移后写回失败（目录不可写、临时文件名超长等）同样落入外层 `catch`：返回内存默认值并记为 could not be read，显示徽标，不输出迁移生成的 updatemessage（用例 `10-gaps-07`）。
+- 迁移后写回失败（目录不可写、临时文件名超长等）同样落入外层 `catch`：返回内存默认值并记为 could not be read，显示徽标，不输出迁移生成的 updatemessage。
 - 返回值是 zod 解析结果（已填默认值、已丢弃未知键），再把每个 item 的 `type` 经 `LEGACY_WIDGET_TYPE_ALIASES = { "git-pr": "git-review" }` 替换。
 
 ### 4.1 迁移（`migrations.ts`）
@@ -238,7 +238,7 @@ function detectVersion(data) {
 3. `tput cols 2>/dev/null`（stdin 为管道、stderr 忽略）的正整数结果。
 4. 否则 null。
 
-`COLUMNS` 环境变量不起作用（只可能经 `tput` 间接生效，但第 2 步通常已命中祖先进程的真实 TTY）。**对照用例必须设置 `CCSTATUSLINE_WIDTH`**，否则结果取决于运行者的终端。
+`COLUMNS` 环境变量不起作用（只可能经 `tput` 间接生效，但第 2 步通常已命中祖先进程的真实 TTY）。
 
 ### 5.3 逐行输出
 
@@ -300,7 +300,7 @@ if (settings.updatemessage?.message && settings.updatemessage.message.trim() !==
 - 原样打印 message + `\n`：不加 `\x1b[0m`、不做 NBSP 替换、多行原样输出。
 - remaining 按 JS 浮点算术递减（1.5 → 0.5 继续显示，下一次 -0.5 删除）。
 - `saveSettings(s)`：以 `{ ...s, version: 3 }` 按 §4.2/§4.3 写回配置（即 zod 规范化后的全部字段，包括已替换的 legacy 类型、已填的默认值，未知键消失）；然后 `syncWidgetHooks(s)`，其任何异常被吞掉（§7）。
-- 写回配置本身失败时异常**不被吞掉**：它沿 `renderMultipleLines` 抛到 `main` 的 `catch`，stderr 打印 `Error parsing JSON: ...`，退出码 1；此时状态行和 message 已经输出，hook 同步不执行（用例 `10-gaps-06`）。
+- 写回配置本身失败时异常**不被吞掉**：它沿 `renderMultipleLines` 抛到 `main` 的 `catch`，stderr 打印 `Error parsing JSON: ...`，退出码 1；此时状态行和 message 已经输出，hook 同步不执行。
 - 配置错误时 settings 是默认值，没有 updatemessage，不会写文件。
 
 ### 5.5 用量预取 `prefetchUsageDataIfNeeded`（细节见用量规格）
@@ -497,15 +497,9 @@ JSON.stringify({ timestamp: new Date().toISOString(), session_id: sessionId, ski
 
 `src/types/ColorLevel.ts`、`src/types/FlexMode.ts`、`src/types/PowerlineConfig.ts`、`src/types/Widget.ts`、`src/types/Settings.ts`、`src/types/StatusJSON.ts`、`src/utils/guid.ts`、`src/utils/migrations.ts`、`src/utils/config.ts`、`src/utils/clone-settings.ts`（仅 TUI 使用的深拷贝，渲染不涉及）、`src/utils/claude-settings.ts`（渲染相关部分；安装/卸载/命令检测/`claude --version`/refreshInterval 属于 TUI 与安装器）、`src/widgets/index.ts`、`src/utils/widget-manifest.ts`、`src/utils/widgets.ts`、`src/utils/hooks.ts`、`src/utils/hook-handler.ts`、`src/utils/skills.ts`、`src/utils/usage-prefetch.ts`、`src/utils/terminal.ts`（`getTerminalWidth`、`getPackageVersion`）、`src/utils/separator-index.ts`、`src/utils/powerline-theme-index.ts`、`src/ccstatusline.ts`；以及 `src/utils/renderer.ts` 中的 `buildConfigWarningBadge`、`preRenderAllWidgets`、`countPowerlineStartCapSlots`。
 
-## 11. 对照用例说明
-
-用例在 `tests/ccstatusline/cases/01-core-*.json`。`settings` 为 JSON 值时序列化后写入配置文件；为字符串时作为文件原文（`01-core-config-invalid-04` 的内容是 JSON 字符串字面量，按任一方式写入都得到相同结果）。`stdin` 为字符串时作为原始字节送入（`01-core-stdin-invalid-03/04`）。`stdin-invalid-*` 期望 stdout 为空、退出码 1。所有用例均设置 `CCSTATUSLINE_WIDTH=120`。
-
-`--hook` 模式无法用当前用例格式表达（需要命令行参数），已手工验证 §8 行为；技能读取由 `01-core-skills-*` 通过 `setup` 预写文件覆盖。
-
-## 12. 仍不确定的点
+## 11. 仍不确定的点
 
 - 配置文件改写（迁移、updatemessage 递减）与 Claude settings 的 hook 同步是渲染路径上的真实副作用。若 Rust 版作为 `statusLine.command`，hook 命令会变成 `<Rust 命令> --hook`；是否完整复刻 hook 同步（含 `.bak`）需要实现时决定，stdout 不受影响。
-- 写回配置时的 JS 数字格式（如 `1e+21`）与键序只在极端输入下与常见 JSON 库不同，对照脚本目前只比较 stdout，未逐字节验证写回文件。
+- 写回配置时的 JS 数字格式（如 `1e+21`）与键序只在极端输入下与常见 JSON 库不同。
 - `getRemoteControlStatus` 遍历 `sessions/` 的顺序依赖文件系统；多个文件匹配同一 sessionId 时结果可能与原版不同（原版本身也不稳定）。
 - zod 错误信息文字（stderr）未规定；如需一致需复刻 zod v4 的 issue 格式。

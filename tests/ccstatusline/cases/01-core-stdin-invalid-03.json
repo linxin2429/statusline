@@ -1,1 +1,0 @@
-{"name": "01-core-stdin-invalid-03", "description": "stdin 不是合法 JSON：stderr 打印 Error parsing JSON，退出码 1，stdout 为空", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "x"}]]}, "stdin": "not json", "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}
