@@ -52,7 +52,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 ## 测试
 
 - 单元测试在各模块的 `tests` 子模块中，覆盖 Python 单元测试的场景。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon 回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
-- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。
+- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
 
 ## 分词器
 
