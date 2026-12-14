@@ -44,8 +44,17 @@ def tokenizer():
     folder = verified_vocabulary()
     if folder is None:
         raise ValueError("o200k_base 词表校验失败")
+    return load_encoding(folder)
+
+
+@cache
+def load_encoding(folder):
     os.environ["TIKTOKEN_CACHE_DIR"] = str(folder)
-    return tiktoken.get_encoding("o200k_base")
+    encoding = tiktoken.get_encoding("o200k_base")
+    # 分词只用 Rust 侧的 CoreBPE。tiktoken 0.12 只在序列化未注册的编码时读取 Python 侧的
+    # _mergeable_ranks，这份副本常驻约 27 MB，加载后释放。
+    del encoding._mergeable_ranks
+    return encoding
 
 
 class Window:

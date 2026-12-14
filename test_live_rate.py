@@ -1,9 +1,13 @@
+import base64
 import hashlib
 import io
 import json
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+import tiktoken
 
 import live_rate
 from live_rate import CLIENT, Observer, Window, tokenizer
@@ -105,6 +109,18 @@ class TokenizerTests(unittest.TestCase):
         with patch.object(observer, "worker"), patch("live_rate.time.monotonic", return_value=101.5):
             self.assertEqual(observer.label(None, "working", "1"), "~0.7 tok/s")
             self.assertIsNone(observer.label(None, "ready", "1"))
+
+    def test_python_ranks_released_without_changing_tokens(self):
+        encoding = tokenizer()
+        self.assertIs(tokenizer(), encoding)
+        self.assertFalse(hasattr(encoding, "_mergeable_ranks"))
+        data = (live_rate.verified_vocabulary() / live_rate.VOCABULARY).read_bytes()
+        ranks = {base64.b64decode(token): int(rank) for token, rank in
+                 (line.split() for line in data.splitlines() if line)}
+        reference = tiktoken.Encoding("reference", pat_str=encoding._pat_str, mergeable_ranks=ranks,
+                                      special_tokens=encoding._special_tokens)
+        text = Path(live_rate.__file__).read_text() + "中文与 English 混合的速率估算文本。🙂\n" * 20
+        self.assertEqual(encoding.encode_ordinary(text), reference.encode_ordinary(text))
 
     def test_checksum_failure_is_checked_once(self):
         live_rate.verified_vocabulary.cache_clear()
