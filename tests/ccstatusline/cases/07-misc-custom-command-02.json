@@ -1,0 +1,88 @@
+{
+  "name": "custom-command stdin JSON",
+  "description": "stdin 为 zod 解析后的状态 JSON 的 JSON.stringify：未知顶层键保留但移到已知键之后，已知嵌套对象中的未知键被删除，数字字符串被转为数字",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "421",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "420",
+          "type": "custom-command",
+          "commandPath": "cat"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "zzz_extra": {
+      "keep": true,
+      "n": 1.0
+    },
+    "cwd": "$WORK",
+    "session_id": "s1",
+    "workspace": {
+      "project_dir": "$WORK",
+      "added_dirs": [
+        "/x"
+      ],
+      "current_dir": "$WORK"
+    },
+    "cost": {
+      "total_cost_usd": "1.50",
+      "unknown": 1,
+      "total_duration_ms": " 12e3 "
+    },
+    "model": {
+      "display_name": "Opus",
+      "id": "claude-opus",
+      "extra": 1
+    },
+    "context_window": {
+      "current_usage": {
+        "input_tokens": "5",
+        "foo": 2
+      },
+      "used_percentage": null
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": "42.5",
+        "resets_at": 1700000000
+      }
+    },
+    "vim": null,
+    "hook_event_name": "Status"
+  },
+  "env": {
+    "COLUMNS": "3000",
+    "CCSTATUSLINE_WIDTH": "3000"
+  },
+  "volatile": false
+}

@@ -1,0 +1,89 @@
+{
+  "name": "vim-mode 其他模式字符串",
+  "description": "非 NORMAL/INSERT 取 mode[0]",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "106",
+          "type": "custom-text",
+          "customText": "D:",
+          "color": "white"
+        },
+        {
+          "id": "105",
+          "type": "vim-mode"
+        }
+      ],
+      [
+        {
+          "id": "108",
+          "type": "custom-text",
+          "customText": "L:",
+          "color": "white"
+        },
+        {
+          "id": "107",
+          "type": "vim-mode",
+          "metadata": {
+            "format": "letter"
+          }
+        }
+      ],
+      [
+        {
+          "id": "110",
+          "type": "custom-text",
+          "customText": "W:",
+          "color": "white"
+        },
+        {
+          "id": "109",
+          "type": "vim-mode",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "vim": {
+      "mode": "VISUAL LINE"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

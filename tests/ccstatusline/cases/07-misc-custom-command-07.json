@@ -1,0 +1,58 @@
+{
+  "name": "custom-command 后台进程占用 stdout",
+  "description": "超时计时到 stdout 管道 EOF 为止：sh 已正常退出但后台子进程仍持有 stdout 时，到期判为 [超时]，已有输出丢弃",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "451",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "450",
+          "type": "custom-command",
+          "commandPath": "(sleep 2 &) ; echo bg",
+          "timeout": 300
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

@@ -1,0 +1,41 @@
+{
+  "name": "invalid-json-stdin",
+  "description": "stdin 不是 JSON：stdout 为空，退出码 1",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "model"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": "not json",
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

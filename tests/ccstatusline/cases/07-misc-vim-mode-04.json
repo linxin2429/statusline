@@ -1,0 +1,57 @@
+{
+  "name": "vim-mode 缺失",
+  "description": "vim 缺失、vim 为 null、mode 缺失均返回 null",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "112",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "111",
+          "type": "vim-mode"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "vim": null
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

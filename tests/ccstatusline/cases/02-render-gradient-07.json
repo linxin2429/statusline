@@ -1,0 +1,51 @@
+{
+  "name": "02-render-gradient-07",
+  "description": "overrideForegroundColor 渐变在截断之后应用：截断后的文本和省略号参与渐变",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "187",
+          "type": "custom-text",
+          "customText": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+          "color": "red"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 3,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "overrideForegroundColor": "gradient:summer"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "16"
+  },
+  "volatile": false
+}

@@ -1,0 +1,63 @@
+{
+  "name": "05-transcript-cachetimer-05",
+  "description": "只有 sidechain/无关记录 -> 无数据；assistant 无 usage 视为有缓存活动但无 timestamp 也跳过",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "cache-timer"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "cache-timer",
+          "rawValue": true
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "cat > 't.jsonl' <<'EOF'\n{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"cache_read_input_tokens\":3,\"cache_creation_input_tokens\":0}},\"isSidechain\":true}\n{\"type\":\"assistant\",\"message\":{\"content\":\"x\"}}\n{\"type\":\"summary\",\"summary\":\"s\"}\nEOF\n",
+  "volatile": false
+}

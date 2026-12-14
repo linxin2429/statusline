@@ -1,0 +1,54 @@
+{
+  "name": "05-transcript-sessionclock-11",
+  "description": "无 cost 且无 transcript_path -> 0分",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "session-clock"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

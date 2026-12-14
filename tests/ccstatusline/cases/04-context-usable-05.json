@@ -1,0 +1,28 @@
+{
+  "name": "04-context-usable-05",
+  "description": "仅 transcript：用模型推断窗口",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-percentage-usable"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "transcript_path": "$WORK/t.jsonl",
+    "model": {
+      "id": "claude-opus-4-6[1m]"
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "setup": "cat > t.jsonl <<'JSONL_EOF'\n{\"type\": \"assistant\", \"timestamp\": \"2026-01-01T00:00:00.000Z\", \"message\": {\"stop_reason\": null, \"usage\": {\"input_tokens\": 100, \"output_tokens\": 5, \"cache_read_input_tokens\": 1000, \"cache_creation_input_tokens\": 200}}}\n{\"type\": \"assistant\", \"timestamp\": \"2026-01-01T00:00:01.000Z\", \"message\": {\"stop_reason\": \"end_turn\", \"usage\": {\"input_tokens\": 100, \"output_tokens\": 50, \"cache_read_input_tokens\": 1000, \"cache_creation_input_tokens\": 200}}}\n{\"type\": \"assistant\", \"isSidechain\": true, \"timestamp\": \"2026-01-01T00:00:05.000Z\", \"message\": {\"stop_reason\": \"tool_use\", \"usage\": {\"input_tokens\": 7, \"output_tokens\": 3, \"cache_read_input_tokens\": 0, \"cache_creation_input_tokens\": 0}}}\n{not json\n{\"type\": \"assistant\", \"isApiErrorMessage\": true, \"timestamp\": \"2026-01-01T00:00:06.000Z\", \"message\": {\"stop_reason\": \"stop_sequence\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": 1, \"cache_read_input_tokens\": 0, \"cache_creation_input_tokens\": 0}}}\n{\"type\": \"user\", \"timestamp\": \"2026-01-01T00:00:02.000Z\", \"message\": {\"role\": \"user\", \"content\": \"hi\"}}\n{\"type\": \"assistant\", \"timestamp\": \"2026-01-01T00:00:04.000Z\", \"message\": {\"stop_reason\": null, \"usage\": {\"input_tokens\": 10, \"output_tokens\": 2, \"cache_read_input_tokens\": 2000, \"cache_creation_input_tokens\": 300}}}\nJSONL_EOF\n",
+  "volatile": false
+}

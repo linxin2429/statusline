@@ -1,0 +1,182 @@
+{
+  "name": "current-working-dir abbreviateHome 与 segments",
+  "description": "HOME 精确匹配→~；需以 / 为边界；segments 计数包含 '~' 段；段数不超过时不变；segments 非数字忽略",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "320",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "319",
+          "type": "current-working-dir",
+          "metadata": {
+            "abbreviateHome": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "322",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "321",
+          "type": "current-working-dir",
+          "metadata": {
+            "abbreviateHome": "true",
+            "segments": "2"
+          }
+        }
+      ],
+      [
+        {
+          "id": "324",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "323",
+          "type": "current-working-dir",
+          "metadata": {
+            "abbreviateHome": "true",
+            "segments": "3"
+          }
+        }
+      ],
+      [
+        {
+          "id": "326",
+          "type": "custom-text",
+          "customText": "D:",
+          "color": "white"
+        },
+        {
+          "id": "325",
+          "type": "current-working-dir",
+          "metadata": {
+            "abbreviateHome": "true",
+            "segments": "4"
+          }
+        }
+      ],
+      [
+        {
+          "id": "328",
+          "type": "custom-text",
+          "customText": "E:",
+          "color": "white"
+        },
+        {
+          "id": "327",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "2"
+          }
+        }
+      ],
+      [
+        {
+          "id": "330",
+          "type": "custom-text",
+          "customText": "F:",
+          "color": "white"
+        },
+        {
+          "id": "329",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "2x"
+          }
+        }
+      ],
+      [
+        {
+          "id": "332",
+          "type": "custom-text",
+          "customText": "G:",
+          "color": "white"
+        },
+        {
+          "id": "331",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "abc"
+          }
+        }
+      ],
+      [
+        {
+          "id": "334",
+          "type": "custom-text",
+          "customText": "H:",
+          "color": "white"
+        },
+        {
+          "id": "333",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "-1"
+          }
+        }
+      ],
+      [
+        {
+          "id": "336",
+          "type": "custom-text",
+          "customText": "I:",
+          "color": "white"
+        },
+        {
+          "id": "335",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "0"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$HOME/a/b/c",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

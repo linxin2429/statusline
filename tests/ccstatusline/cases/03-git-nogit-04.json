@@ -1,0 +1,61 @@
+{
+  "name": "03-git-nogit-04",
+  "description": "cwd 指向不存在的目录：git 子进程启动失败（ENOENT）按失败处理，与非 git 目录输出相同",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "branch="
+        },
+        {
+          "type": "git-branch",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "owner="
+        },
+        {
+          "type": "git-origin-owner",
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "fork="
+        },
+        {
+          "type": "git-is-fork",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "pr="
+        },
+        {
+          "type": "git-review",
+          "id": "W3"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK/does-not-exist"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

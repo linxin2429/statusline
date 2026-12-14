@@ -1,0 +1,81 @@
+{
+  "name": "06-usage-absolute-02",
+  "description": "UTC 12 小时制午夜与正午：0 点显示 12:xx AM，12 点显示 12:xx PM；timezone=UTC 显式",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "type": "reset-timer",
+          "metadata": {
+            "absolute": "true",
+            "hour12": "true",
+            "timezone": "UTC"
+          },
+          "id": "1"
+        },
+        {
+          "type": "separator",
+          "id": "2"
+        },
+        {
+          "type": "weekly-reset-timer",
+          "metadata": {
+            "absolute": "true",
+            "hour12": "true",
+            "compact": "true"
+          },
+          "id": "3"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 0,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "06-usage",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 1,
+        "resets_at": 1773273900
+      },
+      "seven_day": {
+        "used_percentage": 1,
+        "resets_at": 1773317100
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "HTTPS_PROXY": "http://127.0.0.1:9"
+  },
+  "volatile": false
+}

@@ -1,0 +1,64 @@
+{
+  "name": "05-transcript-speed-04",
+  "description": "transcript_path 指向不存在的文件：全会话与窗口指标均为空指标，显示 —",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "output-speed"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "input-speed",
+          "metadata": {
+            "windowSeconds": "30"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/missing.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

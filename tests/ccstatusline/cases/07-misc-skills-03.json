@@ -1,0 +1,65 @@
+{
+  "name": "skills 无 session_id",
+  "description": "stdin 无 session_id 时 skillsMetrics 为 null，行为同空数据",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "72",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "71",
+          "type": "skills"
+        }
+      ],
+      [
+        {
+          "id": "74",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "73",
+          "type": "skills",
+          "metadata": {
+            "mode": "count"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

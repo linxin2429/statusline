@@ -1,0 +1,41 @@
+{
+  "name": "02-render-main-01",
+  "description": "settings 不符合 schema（lines 为空数组）：使用默认设置并在第一行前加 '⚠ invalid config | ' 徽章（默认 colorLevel=2）",
+  "settings": {
+    "version": 3,
+    "lines": [],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-x",
+      "display_name": "Opus 4 (1M context)"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

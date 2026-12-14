@@ -1,0 +1,10 @@
+{
+  "name": "gaps duplicate json keys",
+  "description": "settings 与 stdin 中的重复键都以最后一次出现为准（整个 lines、整个 model 对象被替换，item 内 customText 取后者），不报错",
+  "settings": "{\"version\":3,\"colorLevel\":0,\"colorLevel\":2,\"lines\":[[{\"id\":\"1\",\"type\":\"custom-text\",\"customText\":\"first\"}]],\"lines\":[[{\"id\":\"1\",\"type\":\"custom-text\",\"customText\":\"first\",\"customText\":\"second\"},{\"id\":\"2\",\"type\":\"model\",\"rawValue\":true}]]}",
+  "stdin": "{\"model\":\"A\",\"model\":{\"display_name\":\"B\",\"display_name\":\"C\"}}\n",
+  "env": {
+    "CCSTATUSLINE_WIDTH": "120"
+  },
+  "volatile": false
+}

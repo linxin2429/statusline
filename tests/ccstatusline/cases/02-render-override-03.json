@@ -1,0 +1,62 @@
+{
+  "name": "02-render-override-03",
+  "description": "powerline 下 overrideForegroundColor 覆盖主题前景色，overrideBackgroundColor 被忽略",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "204",
+          "type": "custom-text",
+          "customText": "A"
+        },
+        {
+          "id": "205",
+          "type": "custom-text",
+          "customText": "B"
+        },
+        {
+          "id": "206",
+          "type": "custom-text",
+          "customText": "C"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false,
+      "theme": "nord"
+    },
+    "overrideForegroundColor": "hex:123456",
+    "overrideBackgroundColor": "bgRed"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

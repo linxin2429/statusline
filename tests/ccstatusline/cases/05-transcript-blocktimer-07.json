@@ -1,0 +1,71 @@
+{
+  "name": "05-transcript-blocktimer-07",
+  "description": "CLAUDE_CONFIG_DIR 指定配置目录：扫描 $CLAUDE_CONFIG_DIR/projects；超过 5 小时无活动 -> null -> 0时 0分；用 rate_limits 缺 resets_at 触发回退（依赖当前时间）",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "block-timer"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "block-timer",
+          "metadata": {
+            "display": "progress-short"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl",
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 5
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CLAUDE_CONFIG_DIR": "$HOME/alt"
+  },
+  "setup": "NOW=$(date +%s)\niso() { date -u -d \"@$1\" +%Y-%m-%dT%H:%M:%S.000Z; }\nmkdir -p \"$HOME/alt/projects/p\" \"$HOME/.claude/projects/p\"\nprintf '{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$(iso $((NOW - 6*3600)))\" > \"$HOME/alt/projects/p/a.jsonl\"\nprintf '{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$(iso $((NOW - 600)))\" > \"$HOME/.claude/projects/p/a.jsonl\"\n",
+  "volatile": true
+}

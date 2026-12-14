@@ -1,0 +1,57 @@
+{
+  "name": "02-render-gradient-11",
+  "description": "powerline 中 overrideForegroundColor 为无效渐变：不覆盖前景色，widget 渐变色取第一个色标",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "194",
+          "type": "custom-text",
+          "customText": "A b",
+          "color": "red"
+        },
+        {
+          "id": "195",
+          "type": "custom-text",
+          "customText": "   ",
+          "color": "gradient:ff0000-00ff00"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ">"
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "overrideForegroundColor": "gradient:ff0000"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

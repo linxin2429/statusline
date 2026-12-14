@@ -1,0 +1,65 @@
+{
+  "name": "04-context-percentage-10",
+  "description": "默认颜色（colorLevel 2）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 2,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-percentage"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "context-percentage-usable"
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "context-bar"
+        },
+        {
+          "id": "s6",
+          "type": "separator"
+        },
+        {
+          "id": "7",
+          "type": "context-length"
+        },
+        {
+          "id": "s8",
+          "type": "separator"
+        },
+        {
+          "id": "9",
+          "type": "context-window"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "context_window_size": 200000,
+      "used_percentage": 30,
+      "current_usage": {
+        "input_tokens": 50000,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 10000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

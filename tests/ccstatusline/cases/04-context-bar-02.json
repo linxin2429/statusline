@@ -1,0 +1,63 @@
+{
+  "name": "04-context-bar-02",
+  "description": "rawValue 与 formatTokens(…, 0)：18500 → 19k（进位）、999500 → 1.0M",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-bar",
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "context-bar",
+          "metadata": {
+            "display": "progress"
+          },
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "context-bar",
+          "metadata": {
+            "display": "slider"
+          },
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "context-bar",
+          "metadata": {
+            "display": "slider-only"
+          },
+          "rawValue": true
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "context_window_size": 999500,
+      "current_usage": {
+        "input_tokens": 18500,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

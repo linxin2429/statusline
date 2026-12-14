@@ -1,0 +1,72 @@
+{
+  "name": "session-name 最后一个非空 custom-title",
+  "description": "从 transcript 末尾向前找第一条 type=custom-title 且 customTitle 非空的记录；跳过空行、非法 JSON、空 customTitle；label 与 rawValue；默认色 cyan",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "2",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "1",
+          "type": "session-name"
+        }
+      ],
+      [
+        {
+          "id": "4",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "3",
+          "type": "session-name",
+          "rawValue": true,
+          "color": "yellow",
+          "bold": true
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "printf '%s\\n' '{\"type\":\"user\",\"message\":\"hi\"}' '{\"type\":\"custom-title\",\"customTitle\":\"first-title\"}' 'not json' '{\"type\":\"custom-title\",\"customTitle\":\"中文 名称\"}' '   ' '{\"type\":\"custom-title\",\"customTitle\":\"\"}' '{\"type\":\"assistant\"}' '' > t.jsonl"
+}

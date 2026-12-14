@@ -1,0 +1,68 @@
+{
+  "name": "02-render-gradient-06",
+  "description": "overrideForegroundColor 渐变在 colorLevel=1 时不生效，widget 保留自身前景色",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "183",
+          "type": "custom-text",
+          "customText": "Hello",
+          "color": "red"
+        },
+        {
+          "id": "184",
+          "type": "separator"
+        },
+        {
+          "id": "185",
+          "type": "custom-text",
+          "customText": "World",
+          "backgroundColor": "bgRed"
+        }
+      ],
+      [
+        {
+          "id": "186",
+          "type": "custom-text",
+          "customText": "中文 😀 end"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "overrideForegroundColor": "gradient:rainbow"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

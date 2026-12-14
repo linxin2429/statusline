@@ -1,0 +1,49 @@
+{
+  "name": "08-jj-root-dir-06",
+  "description": "cwd 选择：data.cwd 只含空白时跳过，使用 workspace.current_dir",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "jj-root-dir"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "   ",
+    "workspace": {
+      "current_dir": "$WORK/cur/dir-a",
+      "project_dir": "$WORK/proj/dir-b"
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "PATH": "$WORK/bin:/usr/bin:/bin"
+  },
+  "setup": "mkdir -p bin fakejj\ncat > bin/jj <<'FAKEJJ'\n#!/bin/sh\nd=$(dirname \"$0\")/../fakejj\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> \"$d/calls.log\"\nW='if(target.current_working_copy(), name ++ \"\n\")'\nif [ \"$#\" = 1 ] && [ \"$1\" = root ]; then k=root\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|heads(::@ & bookmarks())|--template|bookmarks\" ]; then k=bookmarks\nelif [ \"$#\" = 4 ] && [ \"$1|$2|$3\" = \"workspace|list|--template\" ] && [ \"$4\" = \"$W\" ]; then k=workspace\nelif [ \"$#\" = 2 ] && [ \"$1|$2\" = \"diff|--stat\" ]; then k=diffstat\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|@|-T|description.first_line()\" ]; then k=description\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|@|-T|change_id.shortest()\" ]; then k=revision\nelse exit 99; fi\nif [ -f \"$d/$k.pwd\" ]; then pwd -P; exit 0; fi\n[ -f \"$d/$k\" ] || exit 1\ncat \"$d/$k\"\nFAKEJJ\nchmod +x bin/jj\nmkdir -p repo\nmkdir -p cur/dir-a proj/dir-b\n: > fakejj/root.pwd",
+  "volatile": false
+}

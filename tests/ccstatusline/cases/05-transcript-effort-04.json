@@ -1,0 +1,56 @@
+{
+  "name": "05-transcript-effort-04",
+  "description": "effort 行的 \\b 为 ASCII 词边界：'high_x' 匹配失败继续向前；'auto' 属未知级别 -> auto?",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "thinking-effort"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "cat > 't.jsonl' <<'EOF'\n{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set effort level to auto</local-command-stdout>\"}}\n{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set effort level to high_x</local-command-stdout>\"}}\nEOF\n",
+  "volatile": false
+}

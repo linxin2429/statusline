@@ -1,0 +1,59 @@
+{
+  "name": "sandbox-status cwd 来源优先级",
+  "description": "取 workspace.project_dir（非空白）优先于 cwd；project_dir 为空白时用 cwd",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "164",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "163",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "s",
+    "cwd": "$WORK/b",
+    "workspace": {
+      "project_dir": "$WORK/a",
+      "current_dir": "$WORK/b"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "mkdir -p a/.claude b/.claude; printf '%s' '{\"sandbox\":{\"enabled\":true}}' > a/.claude/settings.json; printf '%s' '{\"sandbox\":{\"enabled\":false}}' > b/.claude/settings.json"
+}

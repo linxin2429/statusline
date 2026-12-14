@@ -1,0 +1,74 @@
+{
+  "name": "current-working-dir 根目录与空 cwd",
+  "description": "cwd='/' 时 fishStyle 输出 '/'，segments 不变",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "370",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "369",
+          "type": "current-working-dir",
+          "metadata": {
+            "fishStyle": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "372",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "371",
+          "type": "current-working-dir",
+          "metadata": {
+            "segments": "1"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "/",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

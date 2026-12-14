@@ -1,0 +1,55 @@
+{
+  "name": "03-git-review-06",
+  "description": "空缓存文件表示无 PR：缓存文件为空串（trim 后）视为 data=null 且新鲜：输出 (无 PR)，hideNoGit 时 null；不触发刷新",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "pr="
+        },
+        {
+          "type": "git-review",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "pr-hide="
+        },
+        {
+          "type": "git-review",
+          "metadata": {
+            "hideNoGit": "true"
+          },
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "pr-raw="
+        },
+        {
+          "type": "git-review",
+          "rawValue": true,
+          "id": "W2"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q -b main . && echo hi > a.txt && git add a.txt && git commit -q -m init && git remote add origin git@github.com:acme/widgets.git && mkdir -p \"$HOME/.cache/ccstatusline/git-review\" && H=$(printf '%s\\0%s' \"$WORK\" \"branch:main\" | sha256sum | cut -c1-16) && printf '%s' '' > \"$HOME/.cache/ccstatusline/git-review/git-review-$H.json\"",
+  "volatile": false
+}

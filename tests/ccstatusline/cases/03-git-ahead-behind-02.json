@@ -1,0 +1,41 @@
+{
+  "name": "03-git-ahead-behind-02",
+  "description": "与 upstream 相同：git-ahead-behind：领先落后均为 0 时返回 null（包括 rawValue）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "main-equal="
+        },
+        {
+          "type": "git-ahead-behind",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "main-equal-raw="
+        },
+        {
+          "type": "git-ahead-behind",
+          "rawValue": true,
+          "id": "W1"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK/repo"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q --bare -b main remote.git && git init -q -b main repo && cd repo && git remote add origin ../remote.git && git commit -q --allow-empty -m c1 && git push -q -u origin main 2>/dev/null",
+  "volatile": false
+}

@@ -1,0 +1,107 @@
+{
+  "name": "03-git-origin-10",
+  "description": "origin 解析: https://h.example/o x/r%41：git-origin-*：URL 解析会把空格编码为 %20，已有百分号编码保持不变",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "owner="
+        },
+        {
+          "type": "git-origin-owner",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "repo="
+        },
+        {
+          "type": "git-origin-repo",
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "owner-repo="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "owner-link="
+        },
+        {
+          "type": "git-origin-owner",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "repo-link="
+        },
+        {
+          "type": "git-origin-repo",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "owner-repo-link="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "owner-repo-hide="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "metadata": {
+            "hideNoRemote": "true"
+          },
+          "id": "W6"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "git init -q -b main . && git remote add origin 'https://h.example/o x/r%41'",
+  "volatile": false
+}

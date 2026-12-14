@@ -8,3 +8,4 @@ __pycache__/
 /encodings/*
 !/encodings/fb374d419588a4632f3f557e76b4b70aebbca790
 /.worktree/
+/target/

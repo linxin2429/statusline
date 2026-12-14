@@ -1,0 +1,145 @@
+{
+  "name": "03-git-branch-01",
+  "description": "分支名与选项：git-branch：默认前缀 ⎇、rawValue、character 覆盖（空串去掉前缀和空格）、maxWidth 截断（省略号 ...、宽度<=3 时全为点）、linkToRepo 与旧键 linkToGitHub 的 OSC8 链接（分支名中 / 分段编码、# 等字符 encodeURIComponent）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "default="
+        },
+        {
+          "type": "git-branch",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "raw="
+        },
+        {
+          "type": "git-branch",
+          "rawValue": true,
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "char-empty="
+        },
+        {
+          "type": "git-branch",
+          "character": "",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "char-custom="
+        },
+        {
+          "type": "git-branch",
+          "character": "🌿",
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "maxw10="
+        },
+        {
+          "type": "git-branch",
+          "maxWidth": 10,
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "maxw3="
+        },
+        {
+          "type": "git-branch",
+          "maxWidth": 3,
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "maxw2-raw="
+        },
+        {
+          "type": "git-branch",
+          "maxWidth": 2,
+          "rawValue": true,
+          "id": "W6"
+        }
+      ],
+      [
+        {
+          "id": "L7",
+          "type": "custom-text",
+          "customText": "link="
+        },
+        {
+          "type": "git-branch",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W7"
+        }
+      ],
+      [
+        {
+          "id": "L8",
+          "type": "custom-text",
+          "customText": "legacy-link="
+        },
+        {
+          "type": "git-branch",
+          "metadata": {
+            "linkToGitHub": "true"
+          },
+          "id": "W8"
+        }
+      ],
+      [
+        {
+          "id": "L9",
+          "type": "custom-text",
+          "customText": "legacy-off="
+        },
+        {
+          "type": "git-branch",
+          "metadata": {
+            "linkToRepo": "false",
+            "linkToGitHub": "true"
+          },
+          "id": "W9"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q -b main . && echo hi > a.txt && git add a.txt && git commit -q -m init && git checkout -q -b feature/a#b && git remote add origin git@github.com:acme/widgets.git",
+  "volatile": false
+}

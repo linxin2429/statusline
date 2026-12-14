@@ -1,0 +1,1 @@
+{"name": "01-core-migrate-version-zero-01", "description": "version 0：需要迁移但找不到 fromVersion 0 的迁移，数据原样（文件按 2 空格缩进重写），不产生 updatemessage；minimalistMode 生效", "settings": {"lines": [[{"id": "a", "type": "model", "zz": 1}]], "version": 0, "minimalistMode": true}, "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

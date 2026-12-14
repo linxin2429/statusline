@@ -1,0 +1,90 @@
+{
+  "name": "05-transcript-blocktimer-02",
+  "description": "resets_at 在 5 小时以后 -> 已用 0：时间模式 0分，progress-short 0.0%，invert 100.0% 满格；slider 模式按时间模式渲染",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "block-timer"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "block-timer",
+          "metadata": {
+            "display": "progress-short"
+          }
+        }
+      ],
+      [
+        {
+          "id": "3",
+          "type": "block-timer",
+          "metadata": {
+            "display": "progress",
+            "invert": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "4",
+          "type": "block-timer",
+          "metadata": {
+            "display": "slider",
+            "compact": "true"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl",
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 10,
+        "resets_at": 4102444800
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

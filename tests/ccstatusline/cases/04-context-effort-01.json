@@ -1,0 +1,34 @@
+{
+  "name": "04-context-effort-01",
+  "description": "effort 为空对象或 null：回退 transcript 再回退设置",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "thinking-effort"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "thinking-effort",
+          "rawValue": true
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "effort": {}
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "setup": "mkdir -p \"$HOME/.claude\" && printf '%s' '{\"effortLevel\":\"HIGH\"}' > \"$HOME/.claude/settings.json\"\n",
+  "volatile": false
+}

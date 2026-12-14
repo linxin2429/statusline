@@ -1,0 +1,32 @@
+{
+  "name": "04-context-cost-03",
+  "description": "带空白的数字字符串被 zod 转为数字后 toFixed(2)",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "session-cost"
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "session-cost"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cost": {
+      "total_cost_usd": " 12.3456 "
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

@@ -1,0 +1,70 @@
+{
+  "name": "02-render-flex-12",
+  "description": "colorLevel=0 时渲染结果恰为 'FLEX' 的 widget 被当成 flex 位置；无 flex-separator 时不受影响",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "285",
+          "type": "custom-text",
+          "customText": "FLEX"
+        },
+        {
+          "id": "286",
+          "type": "flex-separator"
+        },
+        {
+          "id": "287",
+          "type": "custom-text",
+          "customText": "R"
+        }
+      ],
+      [
+        {
+          "id": "288",
+          "type": "custom-text",
+          "customText": "FLEX"
+        },
+        {
+          "id": "289",
+          "type": "custom-text",
+          "customText": "R"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 0,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "26"
+  },
+  "volatile": false
+}

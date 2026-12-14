@@ -1,0 +1,301 @@
+{
+  "name": "voice-status 关闭，全部格式",
+  "description": "用户层 voice.enabled=false；项目层 voice 为 null 跳过",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "202",
+          "type": "custom-text",
+          "customText": "icon:",
+          "color": "white"
+        },
+        {
+          "id": "201",
+          "type": "voice-status",
+          "metadata": {
+            "format": "icon"
+          }
+        }
+      ],
+      [
+        {
+          "id": "204",
+          "type": "custom-text",
+          "customText": "icon+raw:",
+          "color": "white"
+        },
+        {
+          "id": "203",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon"
+          }
+        }
+      ],
+      [
+        {
+          "id": "206",
+          "type": "custom-text",
+          "customText": "icon+nf:",
+          "color": "white"
+        },
+        {
+          "id": "205",
+          "type": "voice-status",
+          "metadata": {
+            "format": "icon",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "208",
+          "type": "custom-text",
+          "customText": "icon+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "207",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "210",
+          "type": "custom-text",
+          "customText": "icon-text:",
+          "color": "white"
+        },
+        {
+          "id": "209",
+          "type": "voice-status",
+          "metadata": {
+            "format": "icon-text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "212",
+          "type": "custom-text",
+          "customText": "icon-text+raw:",
+          "color": "white"
+        },
+        {
+          "id": "211",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon-text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "214",
+          "type": "custom-text",
+          "customText": "icon-text+nf:",
+          "color": "white"
+        },
+        {
+          "id": "213",
+          "type": "voice-status",
+          "metadata": {
+            "format": "icon-text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "216",
+          "type": "custom-text",
+          "customText": "icon-text+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "215",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon-text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "218",
+          "type": "custom-text",
+          "customText": "text:",
+          "color": "white"
+        },
+        {
+          "id": "217",
+          "type": "voice-status",
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "220",
+          "type": "custom-text",
+          "customText": "text+raw:",
+          "color": "white"
+        },
+        {
+          "id": "219",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "222",
+          "type": "custom-text",
+          "customText": "text+nf:",
+          "color": "white"
+        },
+        {
+          "id": "221",
+          "type": "voice-status",
+          "metadata": {
+            "format": "text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "224",
+          "type": "custom-text",
+          "customText": "text+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "223",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "226",
+          "type": "custom-text",
+          "customText": "word:",
+          "color": "white"
+        },
+        {
+          "id": "225",
+          "type": "voice-status",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "228",
+          "type": "custom-text",
+          "customText": "word+raw:",
+          "color": "white"
+        },
+        {
+          "id": "227",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "230",
+          "type": "custom-text",
+          "customText": "word+nf:",
+          "color": "white"
+        },
+        {
+          "id": "229",
+          "type": "voice-status",
+          "metadata": {
+            "format": "word",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "232",
+          "type": "custom-text",
+          "customText": "word+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "231",
+          "type": "voice-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "word",
+            "nerdFont": "true"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "mkdir -p .claude \"$HOME/.claude\"; printf '%s' '{\"voice\":null}' > .claude/settings.local.json; printf '%s' '{\"voice\":{\"enabled\":false}}' > \"$HOME/.claude/settings.json\" "
+}

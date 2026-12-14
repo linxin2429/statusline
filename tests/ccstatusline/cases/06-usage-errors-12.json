@@ -1,0 +1,59 @@
+{
+  "name": "06-usage-errors-12",
+  "description": "rate_limits.resets_at 超出 Date 范围：toISOString 抛 RangeError，整个进程 stdout 为空、退出码 1",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "type": "session-usage",
+          "id": "1"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 0,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "06-usage",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 1,
+        "resets_at": 1e+20
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "HTTPS_PROXY": "http://127.0.0.1:9"
+  },
+  "volatile": false
+}

@@ -1,0 +1,69 @@
+{
+  "name": "08-jj-revision-01",
+  "description": "jj-revision：默认前缀 U+F1FA 加空格；rawValue 不带前缀；character 不生效",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "jj-revision"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "jj-revision",
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "3",
+          "type": "jj-revision",
+          "character": "R"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK/repo",
+      "project_dir": "$WORK/repo"
+    },
+    "version": "2.1.0",
+    "cwd": "$WORK/repo"
+  },
+  "env": {
+    "COLUMNS": "120",
+    "PATH": "$WORK/bin:/usr/bin:/bin"
+  },
+  "setup": "mkdir -p bin fakejj\ncat > bin/jj <<'FAKEJJ'\n#!/bin/sh\nd=$(dirname \"$0\")/../fakejj\nprintf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> \"$d/calls.log\"\nW='if(target.current_working_copy(), name ++ \"\n\")'\nif [ \"$#\" = 1 ] && [ \"$1\" = root ]; then k=root\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|heads(::@ & bookmarks())|--template|bookmarks\" ]; then k=bookmarks\nelif [ \"$#\" = 4 ] && [ \"$1|$2|$3\" = \"workspace|list|--template\" ] && [ \"$4\" = \"$W\" ]; then k=workspace\nelif [ \"$#\" = 2 ] && [ \"$1|$2\" = \"diff|--stat\" ]; then k=diffstat\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|@|-T|description.first_line()\" ]; then k=description\nelif [ \"$#\" = 6 ] && [ \"$1|$2|$3|$4|$5|$6\" = \"log|--no-graph|-r|@|-T|change_id.shortest()\" ]; then k=revision\nelse exit 99; fi\nif [ -f \"$d/$k.pwd\" ]; then pwd -P; exit 0; fi\n[ -f \"$d/$k\" ] || exit 1\ncat \"$d/$k\"\nFAKEJJ\nchmod +x bin/jj\nmkdir -p repo\nprintf '%s' '/w/repo\n' > fakejj/root\nprintf '%s' 'kx\n' > fakejj/revision",
+  "volatile": false
+}

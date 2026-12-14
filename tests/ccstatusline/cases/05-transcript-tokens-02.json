@@ -1,0 +1,74 @@
+{
+  "name": "05-transcript-tokens-02",
+  "description": "getTokenMetrics 存在 stop_reason 字段时只统计 stop_reason 为真值的条目，以及最后一条 stop_reason===null 的条目；缺字段的条目被排除",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "tokens-input"
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "tokens-output"
+        }
+      ],
+      [
+        {
+          "id": "3",
+          "type": "tokens-cached"
+        }
+      ],
+      [
+        {
+          "id": "4",
+          "type": "context-length"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "cat > 't.jsonl' <<'EOF'\n{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":10,\"cache_read_input_tokens\":1,\"cache_creation_input_tokens\":0},\"stop_reason\":null}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":2000,\"output_tokens\":20,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":0},\"stop_reason\":\"tool_use\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":4000,\"output_tokens\":40,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":0}}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":8000,\"output_tokens\":80,\"cache_read_input_tokens\":8,\"cache_creation_input_tokens\":0},\"stop_reason\":null}}\nEOF\n",
+  "volatile": false
+}

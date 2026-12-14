@@ -1,0 +1,59 @@
+{
+  "name": "04-context-cache-07",
+  "description": "会话范围：无 transcript_path → n/a；rawValue",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "cache-hit-rate",
+          "rawValue": true,
+          "metadata": {
+            "cacheScopeSession": "true"
+          }
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "cache-read",
+          "rawValue": true,
+          "metadata": {
+            "cacheScopeSession": "true"
+          }
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "cache-write",
+          "rawValue": true,
+          "metadata": {
+            "cacheScopeSession": "true"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "current_usage": {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "cache_read_input_tokens": 1,
+        "cache_creation_input_tokens": 1
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

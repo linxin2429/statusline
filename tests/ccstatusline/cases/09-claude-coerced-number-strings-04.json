@@ -1,0 +1,96 @@
+{
+  "name": "coerced-number-strings",
+  "description": "CoercedNumberSchema：带空白的数字字符串被转成数字（cost、context_window、rate_limits）",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "session-cost"
+        },
+        {
+          "id": "2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "context-percentage"
+        },
+        {
+          "id": "4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "session-usage"
+        },
+        {
+          "id": "6",
+          "type": "separator"
+        },
+        {
+          "id": "7",
+          "type": "weekly-usage"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "model": {
+      "id": "claude-opus-5-5",
+      "display_name": "Opus 5.5"
+    },
+    "cwd": "$WORK",
+    "cost": {
+      "total_cost_usd": " 1.25 ",
+      "total_duration_ms": "60000"
+    },
+    "context_window": {
+      "context_window_size": "200000",
+      "used_percentage": "37.5",
+      "remaining_percentage": "62.5",
+      "current_usage": {
+        "input_tokens": "70000",
+        "output_tokens": "100",
+        "cache_creation_input_tokens": "3000",
+        "cache_read_input_tokens": "2000"
+      }
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": "12.5",
+        "resets_at": "1893456000"
+      },
+      "seven_day": {
+        "used_percentage": 40,
+        "resets_at": 1893456000
+      }
+    }
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

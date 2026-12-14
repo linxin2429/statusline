@@ -1,0 +1,85 @@
+{
+  "name": "02-render-powerline-02",
+  "description": "无主题 powerline，separatorInvertBackground=true：五种组合",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "305",
+          "type": "custom-text",
+          "customText": "A",
+          "backgroundColor": "bgBlue",
+          "color": "red"
+        },
+        {
+          "id": "306",
+          "type": "custom-text",
+          "customText": "B",
+          "backgroundColor": "bgBlue"
+        },
+        {
+          "id": "307",
+          "type": "custom-text",
+          "customText": "C",
+          "backgroundColor": "bgRed"
+        },
+        {
+          "id": "308",
+          "type": "custom-text",
+          "customText": "D"
+        },
+        {
+          "id": "309",
+          "type": "custom-text",
+          "customText": "E",
+          "backgroundColor": "bgGreen"
+        },
+        {
+          "id": "310",
+          "type": "custom-text",
+          "customText": "F"
+        },
+        {
+          "id": "311",
+          "type": "custom-text",
+          "customText": "G",
+          "color": "hex:FF8800"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 3,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        true
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

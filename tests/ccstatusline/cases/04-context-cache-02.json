@@ -1,0 +1,64 @@
+{
+  "name": "04-context-cache-02",
+  "description": "单次范围：无 current_usage → n/a；current_usage 为数字 → n/a",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "cache-hit-rate"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "cache-read"
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "cache-write"
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "cache-hit-rate"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "cache-read"
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "cache-write"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "current_usage": 12345
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

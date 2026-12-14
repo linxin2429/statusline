@@ -1,0 +1,112 @@
+{
+  "name": "current-working-dir 基本与符号前缀",
+  "description": "完整路径、'cwd: ' 标签、rawValue、character 符号前缀（含空串）；默认色 blue；cwd 缺失→null",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "310",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "309",
+          "type": "current-working-dir"
+        }
+      ],
+      [
+        {
+          "id": "312",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "311",
+          "type": "current-working-dir",
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "314",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "313",
+          "type": "current-working-dir",
+          "character": "📁"
+        }
+      ],
+      [
+        {
+          "id": "316",
+          "type": "custom-text",
+          "customText": "D:",
+          "color": "white"
+        },
+        {
+          "id": "315",
+          "type": "current-working-dir",
+          "rawValue": true,
+          "character": ""
+        }
+      ],
+      [
+        {
+          "id": "318",
+          "type": "custom-text",
+          "customText": "E:",
+          "color": "white"
+        },
+        {
+          "id": "317",
+          "type": "current-working-dir",
+          "character": "",
+          "metadata": {
+            "segments": "1"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "/srv/data/projects/my-app",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

@@ -1,0 +1,131 @@
+{
+  "name": "link 无效 URL",
+  "description": "无 URL→'🔗 无 URL'；非 http/https/file 或 file:/// 根路径或无法解析→只输出文本不加 OSC 8；text 为空白时回退 url",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "382",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "381",
+          "type": "link"
+        }
+      ],
+      [
+        {
+          "id": "384",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "383",
+          "type": "link",
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "386",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "385",
+          "type": "link",
+          "metadata": {
+            "url": "ftp://example.com/x"
+          }
+        }
+      ],
+      [
+        {
+          "id": "388",
+          "type": "custom-text",
+          "customText": "D:",
+          "color": "white"
+        },
+        {
+          "id": "387",
+          "type": "link",
+          "metadata": {
+            "url": "file:///"
+          }
+        }
+      ],
+      [
+        {
+          "id": "390",
+          "type": "custom-text",
+          "customText": "E:",
+          "color": "white"
+        },
+        {
+          "id": "389",
+          "type": "link",
+          "metadata": {
+            "url": "not a url",
+            "text": "  "
+          }
+        }
+      ],
+      [
+        {
+          "id": "392",
+          "type": "custom-text",
+          "customText": "F:",
+          "color": "white"
+        },
+        {
+          "id": "391",
+          "type": "link",
+          "metadata": {
+            "url": "javascript:alert(1)",
+            "text": "JS"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

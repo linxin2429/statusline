@@ -1,0 +1,53 @@
+{
+  "name": "04-context-tokens-04",
+  "description": "无 stop_reason 字段的旧 transcript：全部条目计入；rawValue",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "tokens-input",
+          "rawValue": true
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "tokens-output",
+          "rawValue": true
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "tokens-cached",
+          "rawValue": true
+        },
+        {
+          "id": "s6",
+          "type": "separator"
+        },
+        {
+          "id": "7",
+          "type": "tokens-total",
+          "rawValue": true
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "transcript_path": "$WORK/t.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "setup": "cat > t.jsonl <<'JSONL_EOF'\n{\"timestamp\": \"2026-01-01T00:00:00Z\", \"message\": {\"usage\": {\"input_tokens\": 999, \"output_tokens\": 1000, \"cache_read_input_tokens\": 998000, \"cache_creation_input_tokens\": 1000}}}\n{\"timestamp\": \"2026-01-01T00:00:01Z\", \"message\": {\"usage\": {\"input_tokens\": 0, \"output_tokens\": 998950}}}\nJSONL_EOF\n",
+  "volatile": false
+}

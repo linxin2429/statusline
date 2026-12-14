@@ -1,0 +1,162 @@
+{
+  "name": "skills 空数据",
+  "description": "技能文件不存在时：current/list 显示 '技能: 无'/'none'，count 显示 0；hideWhenEmpty=true 时返回 null",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "50",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "49",
+          "type": "skills"
+        }
+      ],
+      [
+        {
+          "id": "52",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "51",
+          "type": "skills",
+          "rawValue": true
+        }
+      ],
+      [
+        {
+          "id": "54",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "53",
+          "type": "skills",
+          "metadata": {
+            "mode": "count"
+          }
+        }
+      ],
+      [
+        {
+          "id": "56",
+          "type": "custom-text",
+          "customText": "D:",
+          "color": "white"
+        },
+        {
+          "id": "55",
+          "type": "skills",
+          "metadata": {
+            "mode": "list"
+          }
+        }
+      ],
+      [
+        {
+          "id": "58",
+          "type": "custom-text",
+          "customText": "E:",
+          "color": "white"
+        },
+        {
+          "id": "57",
+          "type": "skills",
+          "rawValue": true,
+          "metadata": {
+            "mode": "list"
+          }
+        }
+      ],
+      [
+        {
+          "id": "60",
+          "type": "custom-text",
+          "customText": "F:",
+          "color": "white"
+        },
+        {
+          "id": "59",
+          "type": "skills",
+          "metadata": {
+            "hideWhenEmpty": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "62",
+          "type": "custom-text",
+          "customText": "G:",
+          "color": "white"
+        },
+        {
+          "id": "61",
+          "type": "skills",
+          "metadata": {
+            "mode": "count",
+            "hideWhenEmpty": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "64",
+          "type": "custom-text",
+          "customText": "H:",
+          "color": "white"
+        },
+        {
+          "id": "63",
+          "type": "skills",
+          "metadata": {
+            "mode": "list",
+            "hideWhenEmpty": "true"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

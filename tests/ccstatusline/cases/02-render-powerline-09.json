@@ -1,0 +1,118 @@
+{
+  "name": "02-render-powerline-09",
+  "description": "多行：分隔符序号、端帽序号、主题色序号跨行累计（continueThemeAcrossLines），autoAlign 按列补空格（merge 组合并计算、excludeFromAutoAlign 截止），空数组行不输出也不推进序号；只含空白的 widget 因有端帽仍输出并推进序号",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "330",
+          "type": "custom-text",
+          "customText": "Model"
+        },
+        {
+          "id": "331",
+          "type": "custom-text",
+          "customText": "X"
+        },
+        {
+          "id": "332",
+          "type": "custom-text",
+          "customText": "Y"
+        }
+      ],
+      [
+        {
+          "id": "333",
+          "type": "custom-text",
+          "customText": "Ab"
+        },
+        {
+          "id": "334",
+          "type": "custom-text",
+          "customText": "LongerText",
+          "merge": true
+        },
+        {
+          "id": "335",
+          "type": "custom-text",
+          "customText": "Z"
+        },
+        {
+          "id": "336",
+          "type": "custom-text",
+          "customText": "Q",
+          "excludeFromAutoAlign": true
+        },
+        {
+          "id": "337",
+          "type": "custom-text",
+          "customText": "W"
+        }
+      ],
+      [],
+      [
+        {
+          "id": "338",
+          "type": "custom-text",
+          "customText": "   "
+        }
+      ],
+      [
+        {
+          "id": "339",
+          "type": "custom-text",
+          "customText": "M"
+        },
+        {
+          "id": "340",
+          "type": "custom-text",
+          "customText": "N"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        "",
+        ""
+      ],
+      "separatorInvertBackground": [
+        false,
+        true
+      ],
+      "startCaps": [
+        "[",
+        "("
+      ],
+      "endCaps": [
+        "]",
+        ")"
+      ],
+      "autoAlign": true,
+      "continueThemeAcrossLines": true,
+      "theme": "monokai"
+    },
+    "defaultPadding": " "
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

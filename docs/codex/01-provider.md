@@ -1,0 +1,75 @@
+# Codex 状态栏移植规格
+
+Rust 版以 `statusline codex` 子命令运行，行为等同当前 `provider.py` 与 `live_rate.py`，源码位于仓库根目录，实现时以它们为准。本文只写与 Python 版不同的地方和容易出错的细节。
+
+## 进程结构
+
+- 不再有共享服务。每个状态栏进程自己维护观察端并分词。`rate_service.py`、`codex_paths.py` 中的服务、锁、socket、日志全部删除。
+- o200k_base 词表在编译时由 `build.rs` 转换为紧凑表，嵌入可执行文件的只读段。多个进程共享同一份页缓存，不占私有内存，不需要释放逻辑。
+- 每个会话一个条目，包含平均值状态（`TurnRate`）和观察端（`Observer`），合并为一个最多 12 项的 LRU。被淘汰的观察端线程在租约到期后自行退出。
+- 观察端每个连接一个线程，栈大小 256 KiB。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
+
+## MCP 协议（provider.py 的 `handle`、`dispatch`、`serve`）
+
+- 逐行读取 stdin，每行一个 JSON-RPC 请求，响应写一行并立即 flush。
+- 错误码与 Python 版一致：解析失败 -32700、不是对象或 method 不是字符串 -32600（id 为 null）、无 id 是通知不回复、未知方法 -32601、参数错误 -32602（消息以 `状态栏参数无效 ` 开头，后接缺失或类型错误的字段路径）、意外错误 -32603（用 `catch_unwind` 捕获 panic，进程继续服务）。
+- `params` 缺省为 `{}`；存在但不是对象时返回 -32602。
+- `resources/read` 的 `contents[0].text` 是状态树的 JSON 字符串。Python 版用 `json.dumps` 默认转义非 ASCII，Rust 版输出 UTF-8 原文，语义相同。
+
+## 状态树（provider.py 的 `statusline`）
+
+- 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
+- `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
+- `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
+- git 与 gh 调用、按分钟和 5 分钟缓存（含失败结果）、`report` 去重写 stderr 与 Python 版一致。子进程超时后 kill 并 wait。
+
+## 平均值（`TurnRate`）
+
+- SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。查询语句与 Python 版相同。
+- 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
+- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset；其他解析错误作为错误返回。
+- `consume` 的判断顺序与 Python 版逐行相同，包括 `content_token_count` 为 0、缺失、计时缺失、时长不足 1000 ms 的分支，消息按 item id 保持插入顺序。
+
+## 实时速率（`Window`、`Observer`）
+
+- 时间用进程内单调时钟的秒数（f64），所有函数接受 `now` 参数以便测试。
+- `Window` 的 trim、add、sample 与 Python 版相同：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不显示。
+- 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试最多 4 次、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
+- WebSocket 用 tungstenite 走 `UnixStream`，URL `ws://localhost/`，握手超时 2 秒，最大消息与帧 16 MiB，读缓冲 8 KiB。读超时通过 `set_read_timeout` 实现，`WouldBlock`/`TimedOut` 视为本次等待结束，tungstenite 会保留未读完的帧。退出时发送 close 并最多等 0.5 秒。
+- 连接不存在或被拒绝时不算错误，5 秒后重试并记录 `未连接共享 App Server`。
+
+## 分词器
+
+只实现 `encode_ordinary` 的计数，结果必须与 tiktoken 0.12.0 的 o200k_base 完全一致。
+
+词表表格（`build.rs` 生成，`include_bytes!` 嵌入）：
+
+- 校验 `encodings/fb374d419588a4632f3f557e76b4b70aebbca790` 的 SHA-256 为 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`，rank 必须是 0..N 连续。
+- 按 token 字节序排序后生成三段：拼接的 token 字节、每项起始偏移（u32 LE，N+1 项）、每项 rank（u32 LE）。查找用二分。
+
+预分词手写实现，语义等同 tiktoken 的 o200k 正则在 fancy-regex 下的最左优先回溯匹配：
+
+```
+[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+|\p{N}{1,3}
+| ?[^\s\p{L}\p{N}]+[\r\n/]*
+|\s*[\r\n]+
+|\s+(?!\S)
+|\s+
+```
+
+- 每个位置按顺序尝试七个分支，取第一个成功的分支，分支内部按贪婪优先回溯。前缀可选字符先尝试"取"，失败再尝试"不取"。第一分支中 `U*` 从最长往短回退，直到其后 `W+` 至少匹配一个字符。
+- `\s+(?!\S)`：最长空白串到达文本末尾时整段匹配，否则长度至少 2 时少取最后一个字符，长度 1 时失败。
+- `\s*[\r\n]+`：在开头的最长空白串内找最后一个 `\r` 或 `\n`，匹配到它为止；没有则失败。
+- 缩写不区分大小写，按 Unicode 简单大小写折叠，`'ſ`（U+017F）也匹配 `'s`。撇号只认 ASCII `'`。
+- `\s` 是 Unicode White_Space，即 `char::is_whitespace`。通用类别用 `unicode-general-category` crate，Unicode 版本须与 tiktoken 构建时的 regex-syntax 一致，用逐码点对照测试确认。
+
+BPE：整段是 token 时直接计 1；否则用 tiktoken `_byte_pair_merge` 的算法（相邻对 rank，反复合并最小且最左的一对），结果段数即 token 数。
+
+对照测试：`scripts/tokenizer_fixture.py` 用 tiktoken 生成用例（定向用例、固定种子随机串、所有码点分块的 token 序列哈希），Rust 单元测试读取并逐项比较 token id。
+
+## 构建
+
+- 发布构建：`opt-level=3`、`lto=true`、`codegen-units=1`、`strip=true`、静态链接 glibc 且不生成 PIE（`-C target-feature=+crt-static -C relocation-model=static`），通过 `.cargo/config.toml` 的 `[build] target` 只作用于目标产物。实测空进程常驻 1.2 MB、私有 76 KB；动态链接为 2.0 MB、私有约 150–220 KB。
+- 静态 glibc 下不要调用 `getpwuid` 等 NSS 函数：主目录只取 `HOME` 环境变量。

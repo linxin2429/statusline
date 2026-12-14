@@ -1,0 +1,130 @@
+{
+  "name": "02-render-gradient-02",
+  "description": "colorLevel=2：widget color 为 gradient（自定义色标 -/, 分隔、预设名大小写和空白、单色标与无效色标退化、空白字符不计数、全空白文本只追加 \\x1b[39m、CJK/emoji、dim=parens）",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "172",
+          "type": "custom-text",
+          "customText": "Hello World",
+          "color": "gradient:ff0000-0000ff"
+        }
+      ],
+      [
+        {
+          "id": "173",
+          "type": "custom-text",
+          "customText": "a b\tc",
+          "color": "gradient:#00ff00,#ff00ff,#0000ff",
+          "bold": true,
+          "backgroundColor": "bgBlack"
+        }
+      ],
+      [
+        {
+          "id": "174",
+          "type": "custom-text",
+          "customText": "Rainbow text here",
+          "color": "gradient:rainbow"
+        }
+      ],
+      [
+        {
+          "id": "175",
+          "type": "custom-text",
+          "customText": "Retro",
+          "color": "gradient: RETRO "
+        }
+      ],
+      [
+        {
+          "id": "176",
+          "type": "custom-text",
+          "customText": "single",
+          "color": "gradient:ff0000"
+        }
+      ],
+      [
+        {
+          "id": "177",
+          "type": "custom-text",
+          "customText": "bad",
+          "color": "gradient:zz-qq"
+        }
+      ],
+      [
+        {
+          "id": "178",
+          "type": "custom-text",
+          "customText": "中文😀x",
+          "color": "gradient:atlas"
+        }
+      ],
+      [
+        {
+          "id": "179",
+          "type": "custom-text",
+          "customText": "Z",
+          "color": "gradient:ffffff-000000"
+        }
+      ],
+      [
+        {
+          "id": "180",
+          "type": "custom-text",
+          "customText": "x(dim)y",
+          "color": "gradient:fruit",
+          "dim": "parens"
+        }
+      ],
+      [
+        {
+          "id": "181",
+          "type": "custom-text",
+          "customText": "x"
+        },
+        {
+          "id": "182",
+          "type": "custom-text",
+          "customText": "  ",
+          "color": "gradient:ff0000-00ff00"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

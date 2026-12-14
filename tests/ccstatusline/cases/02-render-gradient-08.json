@@ -1,0 +1,67 @@
+{
+  "name": "02-render-gradient-08",
+  "description": "powerline + overrideForegroundColor 渐变：跨 widget 连续列号（分隔符和端帽不计入宽度），truecolor",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "188",
+          "type": "custom-text",
+          "customText": "Hello",
+          "backgroundColor": "bgBlue"
+        },
+        {
+          "id": "189",
+          "type": "custom-text",
+          "customText": "World",
+          "backgroundColor": "bgRed"
+        },
+        {
+          "id": "190",
+          "type": "custom-text",
+          "customText": "!"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 3,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ">"
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [
+        "["
+      ],
+      "endCaps": [
+        "]"
+      ],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "overrideForegroundColor": "gradient:summer",
+    "defaultPadding": " "
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

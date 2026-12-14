@@ -1,0 +1,44 @@
+{
+  "name": "04-context-bar-05",
+  "description": "无 window 且无 transcript：隐藏；未知 display 值回到 progress-short",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-bar"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "model"
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "context-bar",
+          "metadata": {
+            "display": "bogus"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "model": "m",
+    "context_window": {
+      "current_usage": 5000
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

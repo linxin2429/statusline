@@ -1,0 +1,87 @@
+{
+  "name": "skills 末条 skill 为空串",
+  "description": "空串 skill 计入 count，但不进入 list；最后一条为空串时 current 视为无",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "66",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "65",
+          "type": "skills"
+        }
+      ],
+      [
+        {
+          "id": "68",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "67",
+          "type": "skills",
+          "metadata": {
+            "mode": "count"
+          }
+        }
+      ],
+      [
+        {
+          "id": "70",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "69",
+          "type": "skills",
+          "metadata": {
+            "mode": "list"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "mkdir -p \"$HOME/.cache/ccstatusline/skills\"; printf '%s\\n' '{\"session_id\":\"sess-1\",\"skill\":\"a\"}' '{\"session_id\":\"sess-1\",\"skill\":\"b\"}' '{\"session_id\":\"sess-1\",\"skill\":\"a\"}' '{\"session_id\":\"sess-1\",\"skill\":\"\"}' > \"$HOME/.cache/ccstatusline/skills/skills-sess-1.jsonl\" "
+}

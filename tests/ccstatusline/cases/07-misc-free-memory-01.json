@@ -1,0 +1,69 @@
+{
+  "name": "free-memory",
+  "description": "Linux 下 used=MemTotal-MemAvailable；格式 '内存: <used>/<total>'，G 保留 1 位、M/K 取整；rawValue；默认色 cyan。输出依赖机器内存",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "306",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "305",
+          "type": "free-memory"
+        }
+      ],
+      [
+        {
+          "id": "308",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "307",
+          "type": "free-memory",
+          "rawValue": true
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": true
+}

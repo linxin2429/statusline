@@ -1,0 +1,75 @@
+{
+  "name": "02-render-flex-06",
+  "description": "full-until-compact：无 used_percentage 时由 current_usage/context_window_size 计算 50%，compactThreshold=45 触发宽度-40",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "271",
+          "type": "custom-text",
+          "customText": "Left",
+          "color": "red"
+        },
+        {
+          "id": "272",
+          "type": "flex-separator"
+        },
+        {
+          "id": "273",
+          "type": "custom-text",
+          "customText": "Mid"
+        },
+        {
+          "id": "274",
+          "type": "flex-separator"
+        },
+        {
+          "id": "275",
+          "type": "custom-text",
+          "customText": "Right"
+        }
+      ]
+    ],
+    "flexMode": "full-until-compact",
+    "compactThreshold": 45,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    },
+    "context_window": {
+      "context_window_size": 100000,
+      "current_usage": {
+        "input_tokens": 20000,
+        "cache_read_input_tokens": 30000
+      }
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "80"
+  },
+  "volatile": false
+}

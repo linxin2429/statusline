@@ -1,0 +1,65 @@
+{
+  "name": "05-transcript-blocktimer-05",
+  "description": "扫描 $CLAUDE_CONFIG_DIR/projects/**/*.jsonl：块起点 = 连续工作起点向下取整到 UTC 整点；sidechain、缺 input/output_tokens 的行不计（依赖当前时间）",
+  "settings": {
+    "version": 3,
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "block-timer",
+          "metadata": {
+            "display": "progress"
+          }
+        }
+      ],
+      [
+        {
+          "id": "2",
+          "type": "block-timer"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "hook_event_name": "Status",
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "model": {
+      "id": "claude-opus-4-1",
+      "display_name": "Opus"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    },
+    "version": "2.0.0",
+    "transcript_path": "$WORK/t.jsonl"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "NOW=$(date +%s)\niso() { date -u -d \"@$1\" +%Y-%m-%dT%H:%M:%S.000Z; }\nmkdir -p \"$HOME/.claude/projects/p1/sub\" \"$HOME/.claude/projects/.hidden\"\nA=$(iso $((NOW - 7200))); B=$(iso $((NOW - 600))); C=$(iso $((NOW - 3*3600 - 1800))); D=$(iso $((NOW - 30)))\nprintf '{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$A\" \"$B\" > \"$HOME/.claude/projects/p1/a.jsonl\"\nprintf '{\"timestamp\":\"%s\",\"isSidechain\":true,\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1}}}\\n' \"$C\" \"$C\" > \"$HOME/.claude/projects/p1/sub/b.jsonl\"\nprintf '{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$C\" > \"$HOME/.claude/projects/.hidden/c.jsonl\"\nprintf '{\"timestamp\":\"%s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$D\" > \"$HOME/.claude/projects/p1/d.txt\"\n",
+  "volatile": true
+}

@@ -1,0 +1,202 @@
+{
+  "name": "sandbox-status 关闭，全部格式",
+  "description": "高优先级层 sandbox 为 {} 或 enabled 非布尔时跳过，落到下一层 enabled=false",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "138",
+          "type": "custom-text",
+          "customText": "glyph:",
+          "color": "white"
+        },
+        {
+          "id": "137",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "glyph"
+          }
+        }
+      ],
+      [
+        {
+          "id": "140",
+          "type": "custom-text",
+          "customText": "glyph+raw:",
+          "color": "white"
+        },
+        {
+          "id": "139",
+          "type": "sandbox-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "glyph"
+          }
+        }
+      ],
+      [
+        {
+          "id": "142",
+          "type": "custom-text",
+          "customText": "glyph+nf:",
+          "color": "white"
+        },
+        {
+          "id": "141",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "glyph",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "144",
+          "type": "custom-text",
+          "customText": "text:",
+          "color": "white"
+        },
+        {
+          "id": "143",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "146",
+          "type": "custom-text",
+          "customText": "text+raw:",
+          "color": "white"
+        },
+        {
+          "id": "145",
+          "type": "sandbox-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "148",
+          "type": "custom-text",
+          "customText": "text+nf:",
+          "color": "white"
+        },
+        {
+          "id": "147",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "150",
+          "type": "custom-text",
+          "customText": "word:",
+          "color": "white"
+        },
+        {
+          "id": "149",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "152",
+          "type": "custom-text",
+          "customText": "word+raw:",
+          "color": "white"
+        },
+        {
+          "id": "151",
+          "type": "sandbox-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "154",
+          "type": "custom-text",
+          "customText": "word+nf:",
+          "color": "white"
+        },
+        {
+          "id": "153",
+          "type": "sandbox-status",
+          "metadata": {
+            "format": "word",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "156",
+          "type": "custom-text",
+          "customText": "glyph+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "155",
+          "type": "sandbox-status",
+          "rawValue": true,
+          "metadata": {
+            "nerdFont": "true"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "mkdir -p .claude \"$HOME/.claude\"; printf '%s' '{\"sandbox\":{}}' > .claude/settings.local.json; printf '%s' '{\"sandbox\":{\"enabled\":\"true\"}}' > .claude/settings.json; printf '%s' '{\"sandbox\":{\"enabled\":false}}' > \"$HOME/.claude/settings.local.json\"; printf '%s' '{\"sandbox\":{\"enabled\":true}}' > \"$HOME/.claude/settings.json\" "
+}

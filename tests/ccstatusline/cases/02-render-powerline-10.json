@@ -1,0 +1,99 @@
+{
+  "name": "02-render-powerline-10",
+  "description": "多行，continueThemeAcrossLines=false：每行主题色从 0 开始；分隔符和端帽序号仍跨行累计；merge=no-padding 时 autoAlign 宽度不计内侧 padding",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "341",
+          "type": "custom-text",
+          "customText": "Model"
+        },
+        {
+          "id": "342",
+          "type": "custom-text",
+          "customText": "X"
+        },
+        {
+          "id": "343",
+          "type": "custom-text",
+          "customText": "Y"
+        }
+      ],
+      [
+        {
+          "id": "344",
+          "type": "custom-text",
+          "customText": "Ab",
+          "merge": "no-padding"
+        },
+        {
+          "id": "345",
+          "type": "custom-text",
+          "customText": "CD"
+        },
+        {
+          "id": "346",
+          "type": "custom-text",
+          "customText": "Z"
+        }
+      ],
+      [
+        {
+          "id": "347",
+          "type": "custom-text",
+          "customText": "M"
+        },
+        {
+          "id": "348",
+          "type": "custom-text",
+          "customText": "N"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        "",
+        ""
+      ],
+      "separatorInvertBackground": [
+        false,
+        true
+      ],
+      "startCaps": [
+        "[",
+        "("
+      ],
+      "endCaps": [
+        "]",
+        ")"
+      ],
+      "autoAlign": true,
+      "continueThemeAcrossLines": false,
+      "theme": "monokai"
+    },
+    "defaultPadding": " "
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

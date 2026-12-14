@@ -1,0 +1,30 @@
+{
+  "name": "04-context-window-03",
+  "description": "字符串模型 '500K token context'（大小写不敏感）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-window"
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "model"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "model": "custom 500K token context"
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

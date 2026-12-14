@@ -1,0 +1,59 @@
+{
+  "name": "02-render-flex-03",
+  "description": "flexMode=full-minus-40 且终端宽度 30：有效宽度为负，flex 宽度 0 且不截断",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "276",
+          "type": "custom-text",
+          "customText": "Left-side-text-long",
+          "color": "red"
+        },
+        {
+          "id": "277",
+          "type": "flex-separator"
+        },
+        {
+          "id": "278",
+          "type": "custom-text",
+          "customText": "Right-side-text-long"
+        }
+      ]
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "30"
+  },
+  "volatile": false
+}

@@ -1,0 +1,61 @@
+{
+  "name": "02-render-main-07",
+  "description": "powerline 下只有 separator/flex-separator 的行输出为空串而被跳过",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "387",
+          "type": "separator"
+        },
+        {
+          "id": "388",
+          "type": "flex-separator"
+        }
+      ],
+      [
+        {
+          "id": "389",
+          "type": "custom-text",
+          "customText": "A"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [
+        "["
+      ],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

@@ -1,0 +1,10 @@
+{
+  "name": "settings-invalid-minimal-stdin",
+  "description": "配置不合法 + stdin 为空对象：默认行里 model/context-length 为空，git-branch/git-changes 仍输出“无 Git”，徽标加在该行前",
+  "settings": "{not json",
+  "stdin": {},
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

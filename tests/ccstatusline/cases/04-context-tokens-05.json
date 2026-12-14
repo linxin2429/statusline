@@ -1,0 +1,49 @@
+{
+  "name": "04-context-tokens-05",
+  "description": "formatTokens 边界：999 原样，999950 → 1.0M（M 阈值）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "tokens-input"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "tokens-output"
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "tokens-input"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "tokens-output"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "total_input_tokens": 999,
+      "total_output_tokens": 999950
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

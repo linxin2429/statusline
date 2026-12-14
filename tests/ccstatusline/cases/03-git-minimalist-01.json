@@ -1,0 +1,231 @@
+{
+  "name": "03-git-minimalist-01",
+  "description": "minimalistMode 强制 rawValue：minimalistMode=true 时所有组件按 rawValue=true 渲染：分支无前缀、计数无标签、clean/dirty、worktree-mode 输出 true/false、is-fork 输出 false、PR 只显示 #n",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "git-branch="
+        },
+        {
+          "type": "git-branch",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "git-changes="
+        },
+        {
+          "type": "git-changes",
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "git-staged-files="
+        },
+        {
+          "type": "git-staged-files",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "git-unstaged-files="
+        },
+        {
+          "type": "git-unstaged-files",
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "git-untracked-files="
+        },
+        {
+          "type": "git-untracked-files",
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "git-clean-status="
+        },
+        {
+          "type": "git-clean-status",
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "git-root-dir="
+        },
+        {
+          "type": "git-root-dir",
+          "id": "W6"
+        }
+      ],
+      [
+        {
+          "id": "L7",
+          "type": "custom-text",
+          "customText": "git-worktree="
+        },
+        {
+          "type": "git-worktree",
+          "id": "W7"
+        }
+      ],
+      [
+        {
+          "id": "L8",
+          "type": "custom-text",
+          "customText": "git-status="
+        },
+        {
+          "type": "git-status",
+          "id": "W8"
+        }
+      ],
+      [
+        {
+          "id": "L9",
+          "type": "custom-text",
+          "customText": "git-staged="
+        },
+        {
+          "type": "git-staged",
+          "id": "W9"
+        }
+      ],
+      [
+        {
+          "id": "L10",
+          "type": "custom-text",
+          "customText": "git-ahead-behind="
+        },
+        {
+          "type": "git-ahead-behind",
+          "id": "W10"
+        }
+      ],
+      [
+        {
+          "id": "L11",
+          "type": "custom-text",
+          "customText": "git-conflicts="
+        },
+        {
+          "type": "git-conflicts",
+          "id": "W11"
+        }
+      ],
+      [
+        {
+          "id": "L12",
+          "type": "custom-text",
+          "customText": "git-sha="
+        },
+        {
+          "type": "git-sha",
+          "id": "W12"
+        }
+      ],
+      [
+        {
+          "id": "L13",
+          "type": "custom-text",
+          "customText": "git-origin-owner-repo="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "id": "W13"
+        }
+      ],
+      [
+        {
+          "id": "L14",
+          "type": "custom-text",
+          "customText": "git-is-fork="
+        },
+        {
+          "type": "git-is-fork",
+          "id": "W14"
+        }
+      ],
+      [
+        {
+          "id": "L15",
+          "type": "custom-text",
+          "customText": "git-review="
+        },
+        {
+          "type": "git-review",
+          "id": "W15"
+        }
+      ],
+      [
+        {
+          "id": "L16",
+          "type": "custom-text",
+          "customText": "git-ci-status="
+        },
+        {
+          "type": "git-ci-status",
+          "id": "W16"
+        }
+      ],
+      [
+        {
+          "id": "L17",
+          "type": "custom-text",
+          "customText": "worktree-mode="
+        },
+        {
+          "type": "worktree-mode",
+          "id": "W17"
+        }
+      ],
+      [
+        {
+          "id": "L18",
+          "type": "custom-text",
+          "customText": "worktree-name="
+        },
+        {
+          "type": "worktree-name",
+          "id": "W18"
+        }
+      ]
+    ],
+    "minimalistMode": true
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "worktree": {
+      "name": "wt1"
+    }
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q -b main . && echo hi > a.txt && git add a.txt && git commit -q -m init && echo z > z.txt && git remote add origin git@github.com:acme/widgets.git && mkdir -p \"$HOME/.cache/ccstatusline/git-review\" && H=$(printf '%s\\0%s' \"$WORK\" branch:main | sha256sum | cut -c1-16) && printf '%s' '{\"version\":1,\"data\":{\"number\":8,\"url\":\"https://github.com/acme/widgets/pull/8\",\"title\":\"x\",\"state\":\"OPEN\",\"reviewDecision\":\"\",\"provider\":\"gh\",\"checks\":{\"state\":\"passing\",\"failing\":0,\"pending\":0,\"success\":2}},\"checksQueried\":true}' > \"$HOME/.cache/ccstatusline/git-review/git-review-$H.json\"",
+  "volatile": false
+}

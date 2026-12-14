@@ -1,0 +1,110 @@
+{
+  "name": "02-render-truncate-05",
+  "description": "终端宽度 11（flexMode=full，有效 5）：每行独立截断，CJK/全角/半角/emoji 簇宽度、组合字符、零宽字符、OSC8 链接（ST 与 BEL 结束符）截断时补关闭序列、省略号、宽度<=3 时只输出点",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "290",
+          "type": "custom-text",
+          "customText": "中文字符测试ABCDEFGH",
+          "color": "red"
+        }
+      ],
+      [
+        {
+          "id": "291",
+          "type": "custom-text",
+          "customText": "ABCDEFGHIJKLMNOP",
+          "backgroundColor": "bgBlue",
+          "bold": true
+        }
+      ],
+      [
+        {
+          "id": "292",
+          "type": "custom-text",
+          "customText": "éx👍🏽y🇨🇳z👨‍👩‍👧w☺️v☺u✔k#️⃣m©n​òp"
+        }
+      ],
+      [
+        {
+          "id": "293",
+          "type": "custom-text",
+          "customText": "A"
+        },
+        {
+          "id": "294",
+          "type": "custom-text",
+          "customText": "\u001b]8;;https://example.com/a\u001b\\LinkTextLong\u001b]8;;\u001b\\",
+          "color": "blue"
+        }
+      ],
+      [
+        {
+          "id": "295",
+          "type": "custom-text",
+          "customText": "AB"
+        },
+        {
+          "id": "296",
+          "type": "custom-text",
+          "customText": "\u001b]8;;https://example.com/b\u0007BelLinkLong\u001b]8;;\u0007"
+        }
+      ],
+      [
+        {
+          "id": "297",
+          "type": "custom-text",
+          "customText": "\u001b]8;;https://example.com/c\u001b\\L\u001b]8;;\u001b\\"
+        },
+        {
+          "id": "298",
+          "type": "custom-text",
+          "customText": "after-link-text"
+        }
+      ],
+      [
+        {
+          "id": "299",
+          "type": "custom-text",
+          "customText": "ＡＢＣ｡ｱｲ€¡­°±"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "11"
+  },
+  "volatile": false
+}

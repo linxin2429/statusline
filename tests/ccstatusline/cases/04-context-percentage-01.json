@@ -1,0 +1,47 @@
+{
+  "name": "04-context-percentage-01",
+  "description": "inverse 用 100 - used，不读 remaining_percentage；无窗口大小也可显示",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-percentage"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "context-percentage",
+          "metadata": {
+            "inverse": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "1",
+          "type": "context-percentage",
+          "metadata": {
+            "inverse": "true"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "used_percentage": 30,
+      "remaining_percentage": 10
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

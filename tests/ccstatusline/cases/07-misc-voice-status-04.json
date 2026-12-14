@@ -1,0 +1,72 @@
+{
+  "name": "voice-status 文件存在无 voice 键",
+  "description": "存在文件但无 voice 键→关闭；voice 为非对象（true）视为未配置",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "236",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "235",
+          "type": "voice-status"
+        }
+      ],
+      [
+        {
+          "id": "238",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "237",
+          "type": "voice-status",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "mkdir -p .claude; printf '%s' '{\"voice\":true}' > .claude/settings.json"
+}

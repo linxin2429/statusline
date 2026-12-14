@@ -1,0 +1,297 @@
+{
+  "name": "remote-control-status 已连接，全部格式",
+  "description": "~/.claude/sessions/*.json 中 sessionId 匹配且 bridgeSessionId 为非空字符串→启用；跳过非 .json、非法 JSON、类型不符文件；六种 format × raw × nerdFont；默认色 blue",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "240",
+          "type": "custom-text",
+          "customText": "icon:",
+          "color": "white"
+        },
+        {
+          "id": "239",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "icon"
+          }
+        }
+      ],
+      [
+        {
+          "id": "242",
+          "type": "custom-text",
+          "customText": "icon+raw:",
+          "color": "white"
+        },
+        {
+          "id": "241",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon"
+          }
+        }
+      ],
+      [
+        {
+          "id": "244",
+          "type": "custom-text",
+          "customText": "icon+nf:",
+          "color": "white"
+        },
+        {
+          "id": "243",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "icon",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "246",
+          "type": "custom-text",
+          "customText": "icon+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "245",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "248",
+          "type": "custom-text",
+          "customText": "icon-text:",
+          "color": "white"
+        },
+        {
+          "id": "247",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "icon-text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "250",
+          "type": "custom-text",
+          "customText": "icon-text+raw:",
+          "color": "white"
+        },
+        {
+          "id": "249",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon-text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "252",
+          "type": "custom-text",
+          "customText": "icon-text+nf:",
+          "color": "white"
+        },
+        {
+          "id": "251",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "icon-text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "254",
+          "type": "custom-text",
+          "customText": "icon-text+nf+raw:",
+          "color": "white"
+        },
+        {
+          "id": "253",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "icon-text",
+            "nerdFont": "true"
+          }
+        }
+      ],
+      [
+        {
+          "id": "256",
+          "type": "custom-text",
+          "customText": "text:",
+          "color": "white"
+        },
+        {
+          "id": "255",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "258",
+          "type": "custom-text",
+          "customText": "text+raw:",
+          "color": "white"
+        },
+        {
+          "id": "257",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "text"
+          }
+        }
+      ],
+      [
+        {
+          "id": "260",
+          "type": "custom-text",
+          "customText": "word:",
+          "color": "white"
+        },
+        {
+          "id": "259",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "262",
+          "type": "custom-text",
+          "customText": "word+raw:",
+          "color": "white"
+        },
+        {
+          "id": "261",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "word"
+          }
+        }
+      ],
+      [
+        {
+          "id": "264",
+          "type": "custom-text",
+          "customText": "label-check:",
+          "color": "white"
+        },
+        {
+          "id": "263",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "label-check"
+          }
+        }
+      ],
+      [
+        {
+          "id": "266",
+          "type": "custom-text",
+          "customText": "label-check+raw:",
+          "color": "white"
+        },
+        {
+          "id": "265",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "label-check"
+          }
+        }
+      ],
+      [
+        {
+          "id": "268",
+          "type": "custom-text",
+          "customText": "label-mark:",
+          "color": "white"
+        },
+        {
+          "id": "267",
+          "type": "remote-control-status",
+          "metadata": {
+            "format": "label-mark"
+          }
+        }
+      ],
+      [
+        {
+          "id": "270",
+          "type": "custom-text",
+          "customText": "label-mark+raw:",
+          "color": "white"
+        },
+        {
+          "id": "269",
+          "type": "remote-control-status",
+          "rawValue": true,
+          "metadata": {
+            "format": "label-mark"
+          }
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "d=\"$HOME/.claude/sessions\"; mkdir -p \"$d\"; printf '%s' '{\"sessionId\":\"sess-1\",\"bridgeSessionId\":\"bridge-x\"}' > \"$d/2000.json\"; printf 'garbage' > \"$d/1000.json\"; printf '%s' '{\"sessionId\":\"sess-1\",\"bridgeSessionId\":\"\"}' > \"$d/3000.txt\"; printf '%s' '{\"sessionId\":123}' > \"$d/1500.json\" "
+}

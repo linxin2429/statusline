@@ -1,0 +1,57 @@
+{
+  "name": "remote-control-status 无匹配",
+  "description": "无 sessions 目录、无匹配文件、session_id 缺失均返回 null；bridgeSessionId 为数字时文件 schema 失败被跳过",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "304",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "303",
+          "type": "remote-control-status"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false,
+  "setup": "d=\"$HOME/.claude/sessions\"; mkdir -p \"$d\"; printf '%s' '{\"sessionId\":\"sess-1\",\"bridgeSessionId\":5}' > \"$d/1.json\"; printf '%s' '{\"sessionId\":\"other\",\"bridgeSessionId\":\"b\"}' > \"$d/2.json\" "
+}

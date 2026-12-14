@@ -1,0 +1,35 @@
+{
+  "name": "04-context-tokens-06",
+  "description": "formatTokens 边界：1000 → 1.0k，999949 → 999.9k，数字字符串被 zod 强制转换",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "tokens-input"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "tokens-output"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "total_input_tokens": "1000",
+      "total_output_tokens": 999949
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

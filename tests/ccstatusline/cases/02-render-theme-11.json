@@ -1,0 +1,77 @@
+{
+  "name": "02-render-theme-11",
+  "description": "theme=custom 与 colorLevel=0：使用 widget 自身颜色；色名在 level 0 不输出 SGR",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "312",
+          "type": "custom-text",
+          "customText": "W1"
+        },
+        {
+          "id": "313",
+          "type": "custom-text",
+          "customText": "W2"
+        },
+        {
+          "id": "314",
+          "type": "custom-text",
+          "customText": "W3",
+          "color": "red",
+          "backgroundColor": "bgBlue"
+        },
+        {
+          "id": "315",
+          "type": "custom-text",
+          "customText": "W4"
+        },
+        {
+          "id": "316",
+          "type": "custom-text",
+          "customText": "W5"
+        },
+        {
+          "id": "317",
+          "type": "custom-text",
+          "customText": "W6"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 0,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false,
+      "theme": "custom"
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

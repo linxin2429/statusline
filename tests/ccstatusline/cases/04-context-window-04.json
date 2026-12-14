@@ -1,0 +1,27 @@
+{
+  "name": "04-context-window-04",
+  "description": "分隔符数字 (1_000k) 与小数 [1.5m]",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-window"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "model": {
+      "id": "x[1.5m]",
+      "display_name": "y (1_000k)"
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

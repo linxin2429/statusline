@@ -1,0 +1,206 @@
+{
+  "name": "03-git-status-01",
+  "description": "工作区混合状态：status --porcelain -z 解析：暂存修改、未暂存修改、MM、重命名（R 条目跳过下一个 NUL 段）、删除、未跟踪（目录折叠为 dir/）；各文件计数、状态标志、符号覆盖（metadata 槽位、character、空串）",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "staged-files="
+        },
+        {
+          "type": "git-staged-files",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "unstaged-files="
+        },
+        {
+          "type": "git-unstaged-files",
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "untracked-files="
+        },
+        {
+          "type": "git-untracked-files",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "staged-raw="
+        },
+        {
+          "type": "git-staged-files",
+          "rawValue": true,
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "unstaged-raw="
+        },
+        {
+          "type": "git-unstaged-files",
+          "rawValue": true,
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "untracked-raw="
+        },
+        {
+          "type": "git-untracked-files",
+          "rawValue": true,
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "status="
+        },
+        {
+          "type": "git-status",
+          "id": "W6"
+        }
+      ],
+      [
+        {
+          "id": "L7",
+          "type": "custom-text",
+          "customText": "staged="
+        },
+        {
+          "type": "git-staged",
+          "id": "W7"
+        }
+      ],
+      [
+        {
+          "id": "L8",
+          "type": "custom-text",
+          "customText": "unstaged="
+        },
+        {
+          "type": "git-unstaged",
+          "id": "W8"
+        }
+      ],
+      [
+        {
+          "id": "L9",
+          "type": "custom-text",
+          "customText": "untracked="
+        },
+        {
+          "type": "git-untracked",
+          "id": "W9"
+        }
+      ],
+      [
+        {
+          "id": "L10",
+          "type": "custom-text",
+          "customText": "staged-raw2="
+        },
+        {
+          "type": "git-staged",
+          "rawValue": true,
+          "id": "W10"
+        }
+      ],
+      [
+        {
+          "id": "L11",
+          "type": "custom-text",
+          "customText": "clean="
+        },
+        {
+          "type": "git-clean-status",
+          "id": "W11"
+        }
+      ],
+      [
+        {
+          "id": "L12",
+          "type": "custom-text",
+          "customText": "clean-raw="
+        },
+        {
+          "type": "git-clean-status",
+          "rawValue": true,
+          "id": "W12"
+        }
+      ],
+      [
+        {
+          "id": "L13",
+          "type": "custom-text",
+          "customText": "status-sym="
+        },
+        {
+          "type": "git-status",
+          "metadata": {
+            "symbolStaged": "S",
+            "symbolUnstaged": "",
+            "symbolUntracked": "U"
+          },
+          "id": "W13"
+        }
+      ],
+      [
+        {
+          "id": "L14",
+          "type": "custom-text",
+          "customText": "staged-char="
+        },
+        {
+          "type": "git-staged",
+          "character": "●",
+          "id": "W14"
+        }
+      ],
+      [
+        {
+          "id": "L15",
+          "type": "custom-text",
+          "customText": "unstaged-char-empty="
+        },
+        {
+          "type": "git-unstaged",
+          "character": "",
+          "id": "W15"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q -b main . && for f in a b c d e; do echo $f > $f.txt; done && git add . && git commit -q -m init && echo A >> a.txt && git add a.txt && echo B >> b.txt && echo C >> c.txt && git add c.txt && echo C2 >> c.txt && git mv d.txt \"d renamed.txt\" && rm e.txt && echo n > \"new file.txt\" && mkdir -p dir && echo q > dir/q.txt",
+  "volatile": false
+}

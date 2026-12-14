@@ -1,0 +1,184 @@
+{
+  "name": "03-git-upstream-03",
+  "description": "同名仓库不同主机不算 fork：origin 与 upstream owner/repo 相同（仅主机不同）时 is-fork 为 false；hideWhenNotFork 时为 null",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "up-owner="
+        },
+        {
+          "type": "git-upstream-owner",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "up-repo="
+        },
+        {
+          "type": "git-upstream-repo",
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "up-owner-repo="
+        },
+        {
+          "type": "git-upstream-owner-repo",
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "up-owner-link="
+        },
+        {
+          "type": "git-upstream-owner",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "up-repo-link="
+        },
+        {
+          "type": "git-upstream-repo",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "up-owner-repo-link="
+        },
+        {
+          "type": "git-upstream-owner-repo",
+          "metadata": {
+            "linkToRepo": "true"
+          },
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "up-hide="
+        },
+        {
+          "type": "git-upstream-owner-repo",
+          "metadata": {
+            "hideNoRemote": "true"
+          },
+          "id": "W6"
+        }
+      ],
+      [
+        {
+          "id": "L7",
+          "type": "custom-text",
+          "customText": "fork="
+        },
+        {
+          "type": "git-is-fork",
+          "id": "W7"
+        }
+      ],
+      [
+        {
+          "id": "L8",
+          "type": "custom-text",
+          "customText": "fork-raw="
+        },
+        {
+          "type": "git-is-fork",
+          "rawValue": true,
+          "id": "W8"
+        }
+      ],
+      [
+        {
+          "id": "L9",
+          "type": "custom-text",
+          "customText": "fork-hide="
+        },
+        {
+          "type": "git-is-fork",
+          "metadata": {
+            "hideWhenNotFork": "true"
+          },
+          "id": "W9"
+        }
+      ],
+      [
+        {
+          "id": "L10",
+          "type": "custom-text",
+          "customText": "origin-or="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "id": "W10"
+        }
+      ],
+      [
+        {
+          "id": "L11",
+          "type": "custom-text",
+          "customText": "origin-or-owneronly="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "metadata": {
+            "ownerOnlyWhenFork": "true"
+          },
+          "id": "W11"
+        }
+      ],
+      [
+        {
+          "id": "L12",
+          "type": "custom-text",
+          "customText": "origin-or-owneronly-link="
+        },
+        {
+          "type": "git-origin-owner-repo",
+          "metadata": {
+            "ownerOnlyWhenFork": "true",
+            "linkToRepo": "true"
+          },
+          "id": "W12"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "git init -q -b main . && git remote add origin git@gitlab.com:acme/widgets.git && git remote add upstream https://github.com/acme/widgets",
+  "volatile": false
+}

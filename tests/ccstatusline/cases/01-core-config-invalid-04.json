@@ -1,0 +1,1 @@
+{"name": "01-core-config-invalid-04", "description": "settings 文件内容是 JSON 字符串字面量（非对象，v1 校验失败），与无法解析的 JSON 输出相同：默认配置加徽标", "settings": "\"{ not json\"", "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

@@ -1,0 +1,72 @@
+{
+  "name": "02-render-main-03",
+  "description": "只含空白的行、空数组行不输出；输出把 U+0020 替换为 U+00A0，其他空白（tab、已有 NBSP）不变；每行前加 \\x1b[0m",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "373",
+          "type": "custom-text",
+          "customText": "  "
+        }
+      ],
+      [],
+      [
+        {
+          "id": "374",
+          "type": "custom-text",
+          "customText": "a b\tc d",
+          "color": "red"
+        }
+      ],
+      [
+        {
+          "id": "375",
+          "type": "custom-text",
+          "customText": ""
+        }
+      ],
+      [
+        {
+          "id": "376",
+          "type": "custom-text",
+          "customText": "x"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

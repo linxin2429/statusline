@@ -1,0 +1,124 @@
+{
+  "name": "03-git-root-dir-01",
+  "description": "根目录名与 IDE 链接：git-root-dir：rev-parse --show-toplevel 取最后一段；linkToIDE vscode/cursor、旧键 linkToCursor、非法模式忽略；路径含空格与中文时 encodeURIComponent；maxWidth 只截断显示文本不截断链接；cwd 为子目录",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "root="
+        },
+        {
+          "type": "git-root-dir",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "vscode="
+        },
+        {
+          "type": "git-root-dir",
+          "metadata": {
+            "linkToIDE": "vscode"
+          },
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "cursor="
+        },
+        {
+          "type": "git-root-dir",
+          "metadata": {
+            "linkToIDE": "cursor"
+          },
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "legacy-cursor="
+        },
+        {
+          "type": "git-root-dir",
+          "metadata": {
+            "linkToCursor": "true"
+          },
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "bad-mode="
+        },
+        {
+          "type": "git-root-dir",
+          "metadata": {
+            "linkToIDE": "zed"
+          },
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "maxw6="
+        },
+        {
+          "type": "git-root-dir",
+          "maxWidth": 6,
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "maxw6-link="
+        },
+        {
+          "type": "git-root-dir",
+          "maxWidth": 6,
+          "metadata": {
+            "linkToIDE": "vscode"
+          },
+          "id": "W6"
+        }
+      ],
+      [
+        {
+          "id": "L7",
+          "type": "custom-text",
+          "customText": "raw="
+        },
+        {
+          "type": "git-root-dir",
+          "rawValue": true,
+          "id": "W7"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK/my repo#项目/src"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "git init -q -b main \"my repo#项目\" && mkdir -p \"my repo#项目/src\"",
+  "volatile": false
+}

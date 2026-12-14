@@ -1,0 +1,91 @@
+{
+  "name": "custom-command preserveColors",
+  "description": "preserveColors=true：保留命令自带 ANSI，renderer 不加前景色/粗体；widget 内先按含转义序列的 UTF-16 长度截断加 '...'，renderer 再按可见宽度无省略号截断",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "431",
+          "type": "custom-text",
+          "customText": "A:",
+          "color": "white"
+        },
+        {
+          "id": "430",
+          "type": "custom-command",
+          "commandPath": "printf '\\033[31mred\\033[0m'",
+          "preserveColors": true,
+          "color": "green",
+          "bold": true
+        }
+      ],
+      [
+        {
+          "id": "433",
+          "type": "custom-text",
+          "customText": "B:",
+          "color": "white"
+        },
+        {
+          "id": "432",
+          "type": "custom-command",
+          "commandPath": "printf '\\033[31mredredred\\033[0m'",
+          "preserveColors": true,
+          "maxWidth": 12
+        }
+      ],
+      [
+        {
+          "id": "435",
+          "type": "custom-text",
+          "customText": "C:",
+          "color": "white"
+        },
+        {
+          "id": "434",
+          "type": "custom-command",
+          "commandPath": "printf '\\033[31mab\\033[0m'",
+          "preserveColors": true,
+          "maxWidth": 40,
+          "backgroundColor": "bgBlue"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "sess-1",
+    "cwd": "$WORK",
+    "transcript_path": "$WORK/t.jsonl",
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK"
+    }
+  },
+  "env": {
+    "COLUMNS": "200",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

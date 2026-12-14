@@ -1,0 +1,52 @@
+{
+  "name": "04-context-percentage-05",
+  "description": "used_percentage > 100 钳到 100；slider 与 slider-only",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-percentage",
+          "metadata": {
+            "display": "slider"
+          }
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "context-percentage",
+          "metadata": {
+            "display": "slider-only"
+          }
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "context-percentage",
+          "metadata": {
+            "display": "slider",
+            "inverse": "true"
+          }
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "context_window": {
+      "used_percentage": 150
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

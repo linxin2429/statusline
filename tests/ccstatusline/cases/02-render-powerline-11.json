@@ -1,0 +1,103 @@
+{
+  "name": "02-render-powerline-11",
+  "description": "merge：merge=true 合并到下一个有内容的 widget（中间无分隔符），被合并的 widget 不推进主题色；merge=no-padding 去掉内侧 padding；下一个为空或是 separator 时不合并；separator widget 只作边界",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "349",
+          "type": "custom-text",
+          "customText": "A",
+          "merge": true
+        },
+        {
+          "id": "350",
+          "type": "custom-text",
+          "customText": "B",
+          "merge": "no-padding"
+        },
+        {
+          "id": "351",
+          "type": "custom-text",
+          "customText": "C"
+        },
+        {
+          "id": "352",
+          "type": "custom-text",
+          "customText": "D",
+          "merge": true
+        },
+        {
+          "id": "353",
+          "type": "custom-text",
+          "customText": ""
+        },
+        {
+          "id": "354",
+          "type": "separator"
+        },
+        {
+          "id": "355",
+          "type": "custom-text",
+          "customText": "E",
+          "merge": true
+        },
+        {
+          "id": "356",
+          "type": "separator"
+        },
+        {
+          "id": "357",
+          "type": "custom-text",
+          "customText": "F",
+          "merge": "no-padding"
+        },
+        {
+          "id": "358",
+          "type": "no-such-widget"
+        },
+        {
+          "id": "359",
+          "type": "custom-text",
+          "customText": "G"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ">"
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false,
+      "theme": "nord"
+    },
+    "defaultPadding": "_"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

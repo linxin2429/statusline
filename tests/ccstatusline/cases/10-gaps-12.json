@@ -1,0 +1,25 @@
+{
+  "name": "gaps empty HOME",
+  "description": "HOME 为空串时 os.homedir() 返回空串（不回退到 passwd），skills 目录变成相对进程 cwd 的 .cache/ccstatusline/skills",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "skills"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "session_id": "s"
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "120",
+    "HOME": ""
+  },
+  "setup": "mkdir -p .cache/ccstatusline/skills && printf '%s\\n' '{\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"session_id\":\"s\",\"skill\":\"relhome\",\"source\":\"hook\"}' > .cache/ccstatusline/skills/skills-s.jsonl",
+  "volatile": false
+}

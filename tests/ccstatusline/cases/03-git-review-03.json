@@ -1,0 +1,108 @@
+{
+  "name": "03-git-review-03",
+  "description": "CHANGES_REQ 与代理对截断：reviewDecision=CHANGES_REQUESTED 显示 CHANGES_REQ；标题第 29 个单元是 emoji 高代理项，slice 后留下孤立代理项，输出为 U+FFFD；ci 全部成功 ✓4",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "L0",
+          "type": "custom-text",
+          "customText": "pr="
+        },
+        {
+          "type": "git-review",
+          "id": "W0"
+        }
+      ],
+      [
+        {
+          "id": "L1",
+          "type": "custom-text",
+          "customText": "pr-raw="
+        },
+        {
+          "type": "git-review",
+          "rawValue": true,
+          "id": "W1"
+        }
+      ],
+      [
+        {
+          "id": "L2",
+          "type": "custom-text",
+          "customText": "pr-nostatus="
+        },
+        {
+          "type": "git-review",
+          "metadata": {
+            "hideStatus": "true"
+          },
+          "id": "W2"
+        }
+      ],
+      [
+        {
+          "id": "L3",
+          "type": "custom-text",
+          "customText": "pr-notitle="
+        },
+        {
+          "type": "git-review",
+          "metadata": {
+            "hideTitle": "true"
+          },
+          "id": "W3"
+        }
+      ],
+      [
+        {
+          "id": "L4",
+          "type": "custom-text",
+          "customText": "pr-bare="
+        },
+        {
+          "type": "git-review",
+          "rawValue": true,
+          "metadata": {
+            "hideStatus": "true",
+            "hideTitle": "true"
+          },
+          "id": "W4"
+        }
+      ],
+      [
+        {
+          "id": "L5",
+          "type": "custom-text",
+          "customText": "ci="
+        },
+        {
+          "type": "git-ci-status",
+          "id": "W5"
+        }
+      ],
+      [
+        {
+          "id": "L6",
+          "type": "custom-text",
+          "customText": "ci-raw="
+        },
+        {
+          "type": "git-ci-status",
+          "rawValue": true,
+          "id": "W6"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "cwd": "$WORK"
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "setup": "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE=2024-01-01T00:00:00Z GIT_COMMITTER_DATE=2024-01-01T00:00:00Z; git init -q -b main . && echo hi > a.txt && git add a.txt && git commit -q -m init && git remote add origin git@github.com:acme/widgets.git && mkdir -p \"$HOME/.cache/ccstatusline/git-review\" && H=$(printf '%s\\0%s' \"$WORK\" \"branch:main\" | sha256sum | cut -c1-16) && printf '%s' '{\"version\":1,\"data\":{\"number\":3,\"url\":\"https://github.com/acme/widgets/pull/3\",\"title\":\"1234567890123456789012345678🎉abc\",\"state\":\"OPEN\",\"reviewDecision\":\"CHANGES_REQUESTED\",\"provider\":\"gh\",\"checks\":{\"state\":\"passing\",\"failing\":0,\"pending\":0,\"success\":4}},\"checksQueried\":true}' > \"$HOME/.cache/ccstatusline/git-review/git-review-$H.json\"",
+  "volatile": false
+}

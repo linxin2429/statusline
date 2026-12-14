@@ -1,0 +1,1 @@
+{"name": "01-core-stdin-invalid-04", "description": "stdin 只有空白：stderr 打印 No input received，退出码 1", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "x"}]]}, "stdin": "  \n", "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

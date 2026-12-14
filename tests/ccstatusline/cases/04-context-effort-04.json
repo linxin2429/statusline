@@ -1,0 +1,35 @@
+{
+  "name": "04-context-effort-04",
+  "description": "未知级别加 ?",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "thinking-effort"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "thinking-effort",
+          "rawValue": true
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "effort": {
+      "level": "super-max"
+    }
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

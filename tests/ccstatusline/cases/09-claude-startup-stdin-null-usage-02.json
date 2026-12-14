@@ -1,0 +1,129 @@
+{
+  "name": "startup-stdin-null-usage",
+  "description": "Claude Code 启动时的真实 stdin：current_usage/used_percentage/remaining_percentage 为 null、cost 全 0",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "model",
+          "color": "cyan"
+        },
+        {
+          "id": "2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "thinking-effort"
+        },
+        {
+          "id": "4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "output-style"
+        },
+        {
+          "id": "6",
+          "type": "separator"
+        },
+        {
+          "id": "7",
+          "type": "version"
+        },
+        {
+          "id": "8",
+          "type": "separator"
+        },
+        {
+          "id": "9",
+          "type": "session-cost"
+        }
+      ],
+      [
+        {
+          "id": "10",
+          "type": "context-length"
+        },
+        {
+          "id": "11",
+          "type": "separator"
+        },
+        {
+          "id": "12",
+          "type": "context-percentage"
+        }
+      ],
+      []
+    ],
+    "flexMode": "full-minus-40",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": false,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    }
+  },
+  "stdin": {
+    "session_id": "ed83b349-0f03-44d0-8b5e-3a4d248cd65d",
+    "transcript_path": "$HOME/.claude/projects/-work/ed83b349-0f03-44d0-8b5e-3a4d248cd65d.jsonl",
+    "cwd": "$WORK",
+    "effort": {
+      "level": "medium"
+    },
+    "model": {
+      "id": "claude-opus-5-5",
+      "display_name": "Opus 5.5"
+    },
+    "workspace": {
+      "current_dir": "$WORK",
+      "project_dir": "$WORK",
+      "added_dirs": []
+    },
+    "version": "2.1.346",
+    "output_style": {
+      "name": "default"
+    },
+    "cost": {
+      "total_cost_usd": 0,
+      "total_duration_ms": 17455,
+      "total_api_duration_ms": 0,
+      "total_lines_added": 0,
+      "total_lines_removed": 0
+    },
+    "context_window": {
+      "total_input_tokens": 0,
+      "total_output_tokens": 0,
+      "context_window_size": 1000000,
+      "current_usage": null,
+      "used_percentage": null,
+      "remaining_percentage": null
+    },
+    "exceeds_200k_tokens": false,
+    "fast_mode": false,
+    "thinking": {
+      "enabled": true
+    }
+  },
+  "env": {
+    "COLUMNS": "120"
+  },
+  "volatile": false
+}

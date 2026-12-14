@@ -1,0 +1,25 @@
+{
+  "name": "gaps migration save failure",
+  "description": "v2 配置需要迁移但写回失败（同 06 的 ENAMETOOLONG）：loadSettings 的外层 catch 返回默认配置并记为 could not be read，输出带配置错误徽标的默认行，退出码 0，也不输出 updatemessage",
+  "settings": {
+    "version": 2,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "custom-text",
+          "customText": "mine"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "model": "M"
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "120"
+  },
+  "setup": "N=$(printf \"a%.0s\" $(seq 240)); mv ../settings.json \"$PWD/$N.json\"; ln -s \"$PWD/$N.json\" ../settings.json",
+  "volatile": false
+}

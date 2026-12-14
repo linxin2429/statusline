@@ -1,0 +1,64 @@
+{
+  "name": "02-render-gradient-09",
+  "description": "powerline + 渐变覆盖，ansi256；只有 1 列宽的内容时 powerlineGradientWidth<=1 不着色而输出 widget 前景色",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "191",
+          "type": "custom-text",
+          "customText": "Hello",
+          "backgroundColor": "bgBlue"
+        },
+        {
+          "id": "192",
+          "type": "custom-text",
+          "customText": "World"
+        }
+      ],
+      [
+        {
+          "id": "193",
+          "type": "custom-text",
+          "customText": "X",
+          "color": "red"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 2,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ">"
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "overrideForegroundColor": "gradient:passion"
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

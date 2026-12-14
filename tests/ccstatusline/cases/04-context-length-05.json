@@ -1,0 +1,40 @@
+{
+  "name": "04-context-length-05",
+  "description": "完全无数据：context-length 隐藏，context-window 仍显示 200k",
+  "settings": {
+    "version": 3,
+    "colorLevel": 0,
+    "lines": [
+      [
+        {
+          "id": "1",
+          "type": "context-length"
+        },
+        {
+          "id": "s2",
+          "type": "separator"
+        },
+        {
+          "id": "3",
+          "type": "context-window"
+        },
+        {
+          "id": "s4",
+          "type": "separator"
+        },
+        {
+          "id": "5",
+          "type": "model"
+        }
+      ]
+    ]
+  },
+  "stdin": {
+    "model": "x"
+  },
+  "env": {
+    "COLUMNS": "120",
+    "CCSTATUSLINE_WIDTH": "200"
+  },
+  "volatile": false
+}

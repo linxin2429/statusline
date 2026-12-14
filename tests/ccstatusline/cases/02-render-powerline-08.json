@@ -1,0 +1,65 @@
+{
+  "name": "02-render-powerline-08",
+  "description": "powerline 截断：超出有效宽度时带省略号截断，丢弃截断点之后的所有转义序列",
+  "settings": {
+    "version": 3,
+    "lines": [
+      [
+        {
+          "id": "327",
+          "type": "custom-text",
+          "customText": "AAAAAAAAAA",
+          "backgroundColor": "bgBlue"
+        },
+        {
+          "id": "328",
+          "type": "custom-text",
+          "customText": "BBBBBBBBBB",
+          "backgroundColor": "bgRed"
+        },
+        {
+          "id": "329",
+          "type": "custom-text",
+          "customText": "CCCCCCCCCC",
+          "backgroundColor": "bgGreen"
+        }
+      ]
+    ],
+    "flexMode": "full",
+    "compactThreshold": 60,
+    "colorLevel": 1,
+    "defaultPaddingSide": "both",
+    "inheritSeparatorColors": false,
+    "globalBold": false,
+    "gitCacheTtlSeconds": 5,
+    "minimalistMode": false,
+    "powerline": {
+      "enabled": true,
+      "separators": [
+        ""
+      ],
+      "separatorInvertBackground": [
+        false
+      ],
+      "startCaps": [],
+      "endCaps": [
+        ""
+      ],
+      "autoAlign": false,
+      "continueThemeAcrossLines": false
+    },
+    "defaultPadding": " "
+  },
+  "stdin": {
+    "cwd": "$WORK",
+    "session_id": "render-test",
+    "model": {
+      "id": "claude-opus-4",
+      "display_name": "Opus 4"
+    }
+  },
+  "env": {
+    "CCSTATUSLINE_WIDTH": "30"
+  },
+  "volatile": false
+}
