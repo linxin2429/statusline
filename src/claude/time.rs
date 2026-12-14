@@ -107,10 +107,6 @@ unsafe extern "C" {
     fn tzset();
 }
 
-/// 单元测试并行运行：用到指定时区（会临时修改 TZ）或本地时区（经 localtime_r 读 TZ）的用例都先取得这把锁
-#[cfg(test)]
-pub static TZ_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// 本地时间的毫秒值换成 UTC
 fn local_to_utc(local_ms: i64) -> Option<i64> {
     let guess = zone_offset_ms(None, local_ms)?;
@@ -243,7 +239,7 @@ mod tests {
 
     #[test]
     fn named_zone_offset() {
-        let _guard = TZ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::testing::tz_lock();
         // 2025-01-15 与 2025-07-15 的纽约偏移（系统 tzdb 存在时）
         if std::path::Path::new("/usr/share/zoneinfo/America/New_York").is_file() {
             assert_eq!(zone_offset_ms(Some("America/New_York"), 1_736_942_400_000), Some(-5 * 3_600_000));

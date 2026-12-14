@@ -39,21 +39,10 @@ pub fn run() -> ExitCode {
 }
 
 fn codex_home() -> Result<PathBuf, String> {
-    match std::env::var_os("CODEX_HOME") {
-        Some(home) => checked_home(PathBuf::from(home)),
+    match crate::sys::env_absolute_dir("CODEX_HOME")? {
+        Some(home) => Ok(home),
         None => Ok(crate::sys::home_dir()?.join(".codex")),
     }
-}
-
-// 与 sys::home_dir 对 HOME 的规则相同：空值或相对路径会让 socket 与会话记录的路径落到进程当前目录。
-fn checked_home(home: PathBuf) -> Result<PathBuf, String> {
-    if home.as_os_str().is_empty() {
-        return Err("CODEX_HOME 为空".into());
-    }
-    if !home.is_absolute() {
-        return Err(format!("CODEX_HOME 不是绝对路径: {}", home.display()));
-    }
-    Ok(home)
 }
 
 fn serve(state: &mut State, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -164,39 +153,10 @@ impl<K: PartialEq, V> Lru<K, V> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::ops::Deref;
-    use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
+mod tests {
     use serde_json::Value;
 
     use super::*;
-
-    // 测试用临时目录，离开作用域时删除。
-    pub(crate) struct TempDir(PathBuf);
-
-    impl Deref for TempDir {
-        type Target = Path;
-
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    pub(crate) fn temp_dir(name: &str) -> TempDir {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let id = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("statusline-{name}-{}-{id}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
 
     #[test]
     fn lru_evicts_least_recent() {
@@ -207,13 +167,6 @@ pub(crate) mod tests {
         lru.insert(3, "c");
         assert!(lru.get(&2).is_none());
         assert!(lru.get(&1).is_some() && lru.get(&3).is_some());
-    }
-
-    #[test]
-    fn codex_home_must_be_absolute() {
-        assert_eq!(checked_home(PathBuf::from("/data/codex")), Ok(PathBuf::from("/data/codex")));
-        assert_eq!(checked_home(PathBuf::new()), Err("CODEX_HOME 为空".into()));
-        assert_eq!(checked_home(PathBuf::from("codex")), Err("CODEX_HOME 不是绝对路径: codex".into()));
     }
 
     #[test]

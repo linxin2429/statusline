@@ -143,12 +143,12 @@ fn latest_title_with(transcript: &str, cache_path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::io::Write;
 
     #[test]
     fn scans_incrementally() {
-        let dir = std::env::temp_dir().join(format!("misc-session-name-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("session-name");
         let path = dir.join("t.jsonl");
         let mut f = File::create(&path).unwrap();
         // 很长的普通行跨越多个块
@@ -170,13 +170,11 @@ mod tests {
         let r2 = scan(&file, r.offset, r.title).unwrap();
         assert_eq!(r2.title.as_deref(), Some("42"));
         assert_eq!(r2.trailing.as_deref(), Some("tail"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn long_lines_and_unwritable_cache() {
-        let dir = std::env::temp_dir().join(format!("misc-session-name-long-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("session-name-long");
         let path = dir.join("t.jsonl");
         let pad = "custom-title ".repeat(CHUNK / 4);
         // 超长行流式解析：带标题的行生效，只在文本中提到 custom-title 的行不生效
@@ -190,6 +188,5 @@ mod tests {
         let cache_path = dir.join("ok/s.json");
         assert_eq!(latest_title_with(transcript, &cache_path).as_deref(), Some("long"));
         assert_eq!(latest_title_with(transcript, &cache_path).as_deref(), Some("long"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

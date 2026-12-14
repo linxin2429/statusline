@@ -405,35 +405,10 @@ fn block_timer(item: &Item, ctx: &RenderContext) -> WidgetResult {
 mod tests {
     use super::*;
     use crate::claude::widgets::testing::{Fixture, NOW_MS, item};
-    use std::io::Write;
+    use crate::testing::TempDir;
 
     fn render_one(ctx: &RenderContext, json: &str) -> String {
         crate::claude::widgets::render(&item(json), ctx).unwrap()
-    }
-
-    /// 临时目录，结束时删除
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("statusline-transcript-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&p);
-            fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-
-        fn write(&self, rel: &str, content: &str) -> PathBuf {
-            let p = self.0.join(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::File::create(&p).unwrap().write_all(content.as_bytes()).unwrap();
-            p
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
     }
 
     fn with_path(path: &Path) -> String {
@@ -506,7 +481,7 @@ mod tests {
 {"type":"assistant","timestamp":"2026-01-01T00:09:00.000Z","message":{"usage":{"input_tokens":1,"output_tokens":1}}}
 "#,
         );
-        let root = dir.0.join("cache");
+        let root = dir.join("cache");
         let state: MainState = scan::scan(&main, &root).unwrap();
         assert_eq!(state.agents.iter().map(String::as_str).collect::<Vec<_>>(), ["aaa", "bbb"]);
         let c = collect_speed(&main, Some(&state), &[60], &root);
@@ -517,7 +492,7 @@ mod tests {
         // 窗口终点是子代理文件中的 00:02:05
         assert_eq!((c.windowed[0].1.total_duration_ms, c.windowed[0].1.input_tokens), (5000.0, 10.0));
         // 主文件不存在：空指标
-        let empty = collect_speed(&dir.0.join("missing.jsonl"), None, &[30], &root);
+        let empty = collect_speed(&dir.join("missing.jsonl"), None, &[30], &root);
         assert_eq!(
             empty,
             SpeedMetricsCollection { session_average: SpeedMetrics::default(), windowed: vec![(30, SpeedMetrics::default())] }

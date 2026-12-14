@@ -183,13 +183,8 @@ mod tests {
     #[test]
     fn record_lines_follow_js_trim_and_json_parse() {
         let rec = |s: &str| format!(r#"{{"skill":"{s}","session_id":"s"}}"#);
-        let file = std::env::temp_dir().join(format!("statusline-skills-{}-js.jsonl", std::process::id()));
-        let read = |content: &str| {
-            fs::write(&file, content).unwrap();
-            let m = metrics_at(&file);
-            fs::remove_file(&file).unwrap();
-            m
-        };
+        let dir = crate::testing::TempDir::new("skills-js");
+        let read = |content: &str| metrics_at(&dir.write("s.jsonl", content));
         // 第一行开头的 BOM 与最后一行结尾的 NBSP 被整体 trim 去掉；中间行开头的 NBSP、结尾的 U+0085 使 JSON.parse 失败
         let m = read(&format!("\u{FEFF}{}\n\u{a0}{}\n{}\u{85}\n {}\r\n{}\u{a0}\n \n", rec("a"), rec("b"), rec("c"), rec("d"), rec("e")));
         assert_eq!((m.total_invocations, m.unique_skills), (3, vec!["e".to_string(), "d".to_string(), "a".to_string()]));
@@ -212,15 +207,11 @@ mod tests {
     #[test]
     fn unreadable_record_is_empty() {
         // 记录路径是目录：读取失败，按原版返回空统计
-        let dir = std::env::temp_dir().join(format!("statusline-skills-{}.jsonl", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let metrics = metrics_at(&dir);
-        fs::remove_dir(&dir).unwrap();
-        assert_eq!(metrics, SkillsMetrics::default());
-        let file = std::env::temp_dir().join(format!("statusline-skills-{}-ok.jsonl", std::process::id()));
-        fs::write(&file, "{\"skill\":\"a\",\"session_id\":\"s\"}\nbad\n").unwrap();
-        let metrics = metrics_at(&file);
-        fs::remove_file(&file).unwrap();
-        assert_eq!(metrics.total_invocations, 1);
+        let dir = crate::testing::TempDir::new("skills");
+        let record = dir.join("s.jsonl");
+        fs::create_dir(&record).unwrap();
+        assert_eq!(metrics_at(&record), SkillsMetrics::default());
+        let file = dir.write("ok.jsonl", "{\"skill\":\"a\",\"session_id\":\"s\"}\nbad\n");
+        assert_eq!(metrics_at(&file).total_invocations, 1);
     }
 }

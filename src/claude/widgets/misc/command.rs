@@ -6,15 +6,13 @@ use super::{js_trim, utf16_truncate};
 use crate::claude::ansi;
 use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
+use crate::claude::widgets::common::NODE_MAX_BUFFER;
 use crate::sys;
 use serde_json::{Map, Value};
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
-
-/// execSync 默认的 maxBuffer
-const MAX_BUFFER: usize = 1024 * 1024;
 
 /// 状态 JSON 中声明的键及其子键顺序（原版按 zod schema 顺序序列化）
 struct Node {
@@ -224,10 +222,9 @@ pub fn render(item: &Item, data: &StatusJson) -> String {
     }
     let timeout = (timeout_ms > 0.0).then(|| Duration::from_millis(timeout_ms.min(u64::MAX as f64) as u64));
     let input = stdin_json(data);
-    let opts = sys::Options { input: Some(input.as_bytes()), max_stdout: Some(MAX_BUFFER), timeout, ..sys::Options::default() };
-    let mut stdout = Vec::new();
-    let exit = match sys::run(Command::new("/bin/sh").arg("-c").arg(command), &opts, &mut |chunk| stdout.extend_from_slice(chunk)) {
-        Ok(exit) => exit,
+    let opts = sys::Options { input: Some(input.as_bytes()), max_stdout: Some(NODE_MAX_BUFFER), timeout, ..sys::Options::default() };
+    let captured = match sys::capture(Command::new("/bin/sh").arg("-c").arg(command), &opts) {
+        Ok(captured) => captured,
         Err(e) => {
             return match e.kind() {
                 io::ErrorKind::TimedOut => "[超时]",
@@ -239,10 +236,10 @@ pub fn render(item: &Item, data: &StatusJson) -> String {
         }
     };
     // 超过 maxBuffer 时原版抛出 ENOBUFS 错误，按信号或退出码显示（即使退出码为 0）
-    if exit.overflowed || !exit.status.success() {
-        return failure_text(exit.status);
+    if captured.overflowed || !captured.status.success() {
+        return failure_text(captured.status);
     }
-    let text = String::from_utf8_lossy(&stdout);
+    let text = sys::lossy_text(captured.stdout);
     let mut output = js_trim(&text).to_string();
     if !item.preserve_colors() {
         output = ansi::visible_text(&output).into_owned();
@@ -332,15 +329,15 @@ mod tests {
     /// 超时立即返回，忽略 SIGTERM 的 sh 与后台孙进程都被结束
     #[test]
     fn timeout_ends_process_group() {
-        let dir = sys::testing::temp_dir("custom-command-timeout");
+        use crate::testing::{TempDir, read_line_when_ready, wait_stopped};
+        let dir = TempDir::new("custom-command-timeout");
         let pid_file = dir.join("pid");
         let command = format!("trap '' TERM; (sleep 30 & echo $! > '{}'); sleep 30", pid_file.display());
         let started = std::time::Instant::now();
         let item = serde_json::json!({ "type": "custom-command", "commandPath": command, "timeout": 300 });
         assert_eq!(run(&item.to_string()), "[超时]");
         assert!(started.elapsed() < Duration::from_secs(2));
-        sys::testing::wait_stopped(&sys::testing::read_line_when_ready(&pid_file));
-        std::fs::remove_dir_all(&dir).unwrap();
+        wait_stopped(&read_line_when_ready(&pid_file));
     }
 
     #[test]

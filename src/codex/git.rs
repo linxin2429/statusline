@@ -24,15 +24,12 @@ struct Output {
 
 // 运行命令并收集 stdout 与 stderr。读取管道和等待退出共用一个期限，超时后结束子进程。
 fn run(command: &mut Command, timeout: Duration) -> io::Result<Output> {
-    let captured = sys::run_capture_all(command, timeout).map_err(|error| match error.kind() {
+    let opts = sys::Options { stderr: true, ..sys::Options::timeout(timeout) };
+    let captured = sys::capture(command, &opts).map_err(|error| match error.kind() {
         io::ErrorKind::TimedOut => io::Error::new(io::ErrorKind::TimedOut, format!("超过 {} 秒未结束", timeout.as_secs())),
         _ => error,
     })?;
-    Ok(Output {
-        success: captured.status.success(),
-        stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
-    })
+    Ok(Output { success: captured.status.success(), stdout: sys::lossy_text(captured.stdout), stderr: sys::lossy_text(captured.stderr) })
 }
 
 // 路径的最后一个分量，根目录为空串。
@@ -87,30 +84,17 @@ pub(super) fn pull_request(gh: &Path, cwd: &Path) -> Result<Option<Value>, Strin
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     use super::*;
-
-    // 写脚本的同时并行测试 fork 出的子进程会短暂持有写入句柄，exec 报 ETXTBSY。启动子进程的测试依次运行。
-    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    use crate::testing::{TempDir, script, serial};
 
     #[test]
     fn git_repository_and_plain_folder() {
         let _serial = serial();
-        let temp = crate::codex::tests::temp_dir("git");
+        let temp = TempDir::new("git");
         let work = temp.join("work");
         fs::create_dir(&work).unwrap();
         let git = Path::new(super::super::GIT);
@@ -126,7 +110,7 @@ pub(super) mod tests {
     #[test]
     fn git_failures() {
         let _serial = serial();
-        let temp = crate::codex::tests::temp_dir("git-fail");
+        let temp = TempDir::new("git-fail");
         assert!(repository(&temp.join("missing"), &temp).is_err());
         let failure = script(&temp, "fail", "echo 'fatal: not a work tree' >&2; exit 128");
         assert_eq!(repository(&failure, &temp).err().unwrap(), "fatal: not a work tree");
@@ -140,7 +124,7 @@ pub(super) mod tests {
     #[test]
     fn pull_requests() {
         let _serial = serial();
-        let temp = crate::codex::tests::temp_dir("gh");
+        let temp = TempDir::new("gh");
         let link = json!({"type": "link", "props": {"href": "u"}, "children": ["PR #7"]});
         let cases = [
             ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'", Ok(Some(link))),
@@ -164,7 +148,7 @@ pub(super) mod tests {
     #[test]
     fn pipes_are_read_under_the_timeout() {
         let _serial = serial();
-        let temp = crate::codex::tests::temp_dir("gh-pipes");
+        let temp = TempDir::new("gh-pipes");
         // stderr 超过管道缓冲区时照常成功
         let noisy = script(&temp, "noisy", "head -c 100000 /dev/zero >&2; echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
         assert!(pull_request(&noisy, &temp).unwrap().is_some());

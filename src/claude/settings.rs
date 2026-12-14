@@ -631,8 +631,7 @@ mod tests {
 
     #[test]
     fn load_from_disk() {
-        let dir = std::env::temp_dir().join(format!("statusline-settings-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::TempDir::new("settings");
         let missing = load_settings(&dir.join("missing.json"));
         assert_eq!((missing.settings, missing.error), (Settings::default(), None));
         assert!(!dir.join("missing.json").exists());
@@ -642,6 +641,5 @@ mod tests {
         fs::write(&bad, r#"{"version":3,"colorLevel":7}"#).unwrap();
         assert_eq!(load_settings(&bad).error, Some(LoadError::InvalidFormat));
         assert_eq!(load_settings(&dir).error, Some(LoadError::Unreadable));
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

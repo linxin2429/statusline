@@ -152,6 +152,7 @@ fn prune_stale(dir: &Path, keep: &Path) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::os::unix::fs::PermissionsExt;
 
     /// 把文件修改时间设为一年前
@@ -162,7 +163,9 @@ pub mod tests {
 
     #[test]
     fn round_trip_and_permissions() {
-        let dir = std::env::temp_dir().join(format!("statusline-cache-test-{}", std::process::id()));
+        let tmp = TempDir::new("cache");
+        // 缓存目录由 store 新建
+        let dir = tmp.join("c");
         let p = dir.join("sub/x.json");
         store(&p, &vec![1, 2, 3]);
         assert_eq!(load::<Vec<i32>>(&p), Some(vec![1, 2, 3]));
@@ -170,23 +173,21 @@ pub mod tests {
         assert_eq!(load::<Vec<i32>>(&dir.join("missing.json")), None);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir), mode(&dir.join("sub")), mode(&p)), (0o700, 0o700, 0o600));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn unwritable_cache_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("statusline-cache-ro-{}", std::process::id()));
+        let tmp = TempDir::new("cache-ro");
         // 上级是普通文件：创建目录失败，读写都按未命中或跳过处理
-        fs::write(&dir, "").unwrap();
-        let p = dir.join("x.json");
+        let p = tmp.write("c", "").join("x.json");
         store(&p, &1);
         assert_eq!(load::<i32>(&p), None);
-        fs::remove_file(&dir).unwrap();
     }
 
     #[test]
     fn new_cache_prunes_stale_files() {
-        let dir = std::env::temp_dir().join(format!("statusline-cache-prune-{}", std::process::id()));
+        let tmp = TempDir::new("cache-prune");
+        let dir = tmp.join("c");
         let (old, kept, fresh) = (dir.join("old.json"), dir.join("kept.json"), dir.join("new.json"));
         store(&old, &1);
         store(&kept, &2);
@@ -198,6 +199,5 @@ pub mod tests {
         store(&fresh, &4);
         assert!(!old.exists());
         assert!(kept.exists() && fresh.exists() && dir.join("sub").is_dir());
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -216,10 +216,8 @@ mod tests {
 
     #[test]
     fn email_with_unwritable_cache() {
-        let dir = std::env::temp_dir().join(format!("statusline-email-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let claude_json = dir.join(".claude.json");
-        fs::write(&claude_json, r#"{"oauthAccount":{"emailAddress":"a@b.c"}}"#).unwrap();
+        let dir = crate::testing::TempDir::new("email");
+        let claude_json = dir.write(".claude.json", r#"{"oauthAccount":{"emailAddress":"a@b.c"}}"#);
         // 缓存路径的上级是普通文件：读写缓存失败，照常返回结果
         fs::write(dir.join("cache"), "").unwrap();
         assert_eq!(account_email_at(&claude_json, &dir.join("cache/email.json")).as_deref(), Some("a@b.c"));
@@ -227,6 +225,5 @@ mod tests {
         assert_eq!(account_email_at(&claude_json, &cache_path).as_deref(), Some("a@b.c"));
         assert!(cache_path.exists());
         assert_eq!(account_email_at(&claude_json, &cache_path).as_deref(), Some("a@b.c"));
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -9,11 +9,8 @@ use std::time::Duration;
 use crate::claude::context::{RenderContext, WidgetResult};
 use crate::claude::fmt;
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{self, is_js_space, js_trim, resolve_cwd, root_dir_name};
+use crate::claude::widgets::common::{self, NODE_MAX_BUFFER, is_js_space, js_trim, resolve_cwd, root_dir_name};
 use crate::sys;
-
-/// Node `execFileSync` 默认 maxBuffer：stdout 超过此字节数即失败
-const MAX_BUFFER: usize = 1024 * 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -158,14 +155,11 @@ fn run_capped(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let mut buf = Vec::new();
-    let opts = sys::Options { max_stdout: Some(MAX_BUFFER), timeout: Some(timeout), ..sys::Options::default() };
-    let exit = sys::run(&mut cmd, &opts, &mut |chunk| buf.extend_from_slice(chunk)).ok()?;
-    if exit.overflowed || !exit.status.success() {
+    let c = sys::capture(&mut cmd, &sys::Options { max_stdout: Some(NODE_MAX_BUFFER), ..sys::Options::timeout(timeout) }).ok()?;
+    if c.overflowed || !c.status.success() {
         return None;
     }
-    // 合法 UTF-8 时原地转换，避免大输出（如 diff --stat）再复制一份
-    let mut text = String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let mut text = sys::lossy_text(c.stdout);
     text.truncate(text.trim_end_matches(is_js_space).len());
     Some(text)
 }
@@ -381,11 +375,7 @@ mod tests {
         // 超时按失败处理
         assert_eq!(run_capped("sh", &["-c", "echo x; sleep 5"], None, Duration::from_millis(200)), None);
         assert_eq!(sh("printf '\\377ok'", None).as_deref(), Some("\u{FFFD}ok"));
-        // maxBuffer 边界：恰好 1 MiB 正常，多 1 字节失败
-        let exact = sh("head -c 1048576 /dev/zero | tr '\\0' x", None).unwrap();
-        assert_eq!(exact.len(), MAX_BUFFER);
-        assert_eq!(sh("head -c 1048577 /dev/zero | tr '\\0' x", None), None);
-        // 超出后子进程仍在写也不会卡住
+        // stdout 超过 maxBuffer 按失败处理（边界见 sys 的测试）
         assert_eq!(sh("yes", None), None);
     }
 }

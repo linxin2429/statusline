@@ -464,7 +464,7 @@ fn run_curl(config: &str, now_ms: i64) -> Response {
     for var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"] {
         cmd.env_remove(var);
     }
-    match sys::run_capture(&mut cmd, Some(config.as_bytes()), REQUEST_TIMEOUT) {
+    match sys::capture(&mut cmd, &sys::Options { input: Some(config.as_bytes()), ..sys::Options::timeout(REQUEST_TIMEOUT) }) {
         Ok(out) if out.status.success() => classify_output(&out.stdout, now_ms),
         // curl 的退出码说明失败原因（如 6 解析域名失败、7 连接失败、28 超时）
         Ok(out) => {
@@ -481,23 +481,7 @@ fn run_curl(config: &str, now_ms: i64) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("statusline-usage-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&p);
-            fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testing::TempDir;
 
     fn now() -> i64 {
         sys::now_ms() / 1000
@@ -513,7 +497,7 @@ mod tests {
     #[test]
     fn token_and_hash() {
         let dir = TempDir::new("token");
-        let p = dir.0.join(".credentials.json");
+        let p = dir.join(".credentials.json");
         fs::write(&p, r#"{"claudeAiOauth":{"accessToken":"fake-test-token"}}"#).unwrap();
         assert_eq!(read_token(&p).as_deref(), Some("fake-test-token"));
         assert_eq!(token_hash("fake-test-token"), "f107256e2eaaa3db");
@@ -521,7 +505,7 @@ mod tests {
         assert_eq!(read_token(&p), None);
         fs::write(&p, r#"{"claudeAiOauth":null}"#).unwrap();
         assert_eq!(read_token(&p), None);
-        assert_eq!(read_token(&dir.0.join("missing")), None);
+        assert_eq!(read_token(&dir.join("missing")), None);
     }
 
     #[test]
@@ -575,7 +559,7 @@ mod tests {
     #[test]
     fn fresh_cache_skips_request() {
         let dir = TempDir::new("fresh");
-        let store = Store::new(&dir.0);
+        let store = Store::new(&dir);
         fs::write(&store.cache_file, FULL).unwrap();
         let r = fetch_usage(&store, None, now(), &[Field::SessionUsage], |_| unreachable!());
         assert_eq!(r.session_usage, Some(41.25));
@@ -592,7 +576,7 @@ mod tests {
     #[test]
     fn stale_cache_and_locks() {
         let dir = TempDir::new("stale");
-        let store = Store::new(&dir.0);
+        let store = Store::new(&dir);
         let hash = token_hash("t");
         fs::write(&store.cache_file, FULL.replace('}', &format!(",\"tokenHash\":\"{hash}\"}}"))).unwrap();
         set_mtime(&store.cache_file, 1000);
@@ -618,7 +602,7 @@ mod tests {
     #[test]
     fn request_outcomes() {
         let dir = TempDir::new("request");
-        let store = Store::new(&dir.0);
+        let store = Store::new(&dir);
         let n = now();
         let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| Response::RateLimited(120));
         assert_eq!(r, Record::error(UsageError::RateLimited));
@@ -648,7 +632,7 @@ mod tests {
     #[test]
     fn huge_retry_after_saturates() {
         let dir = TempDir::new("retry-max");
-        let store = Store::new(&dir.0);
+        let store = Store::new(&dir);
         let n = now();
         assert_eq!(parse_retry_after("99999999999999999999999", n * 1000), Some(i64::MAX));
         let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| Response::RateLimited(i64::MAX));
@@ -660,7 +644,7 @@ mod tests {
     #[test]
     fn concurrent_sessions_take_expired_lock_once() {
         let dir = TempDir::new("race");
-        let store = Store::new(&dir.0);
+        let store = Store::new(&dir);
         let n = now();
         // 过期锁：每个会话都会尝试接管
         fs::write(&store.lock_file, format!(r#"{{"blockedUntil":{}}}"#, n - 5)).unwrap();
@@ -679,7 +663,7 @@ mod tests {
         assert_eq!(acquired, 1);
         assert_eq!(read_active_lock(&store, n), Some(UsageError::Timeout));
         // 锁目录不存在时自动创建
-        let missing = Store::new(&dir.0.join("new"));
+        let missing = Store::new(&dir.join("new"));
         assert_eq!(acquire_lock(&missing, n), None);
         assert_eq!(acquire_lock(&missing, n), Some(UsageError::Timeout));
     }

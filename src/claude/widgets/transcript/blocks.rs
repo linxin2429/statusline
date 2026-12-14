@@ -229,6 +229,7 @@ fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
 mod tests {
     use super::*;
     use crate::claude::time;
+    use crate::testing::TempDir;
 
     fn line(ts: &str, extra: &str) -> String {
         format!(r#"{{"timestamp":"{ts}","message":{{"usage":{{"input_tokens":1,"output_tokens":1}}}}{extra}}}"#)
@@ -236,7 +237,7 @@ mod tests {
 
     #[test]
     fn finds_block_start_from_continuous_work() {
-        let root = std::env::temp_dir().join(format!("statusline-blocks-{}", std::process::id()));
+        let root = TempDir::new("blocks");
         let p = root.join("projects");
         fs::create_dir_all(p.join("a/sub")).unwrap();
         fs::create_dir_all(p.join(".hidden")).unwrap();
@@ -261,7 +262,6 @@ mod tests {
         // 块从 08:00 到 13:00；13:30 时仍在连续工作范围内，但当前时刻不在任何块中
         assert_eq!(block_at(&root, now + 90 * 60_000), None);
         assert_eq!(block_at(&root.join("none"), now), None);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     fn block_at(config_dir: &Path, now: i64) -> Option<BlockMetrics> {
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn idle_result_cached_until_new_activity() {
-        let root = std::env::temp_dir().join(format!("statusline-blocks-idle-{}", std::process::id()));
+        let root = TempDir::new("blocks-idle");
         let p = root.join("projects/a");
         fs::create_dir_all(&p).unwrap();
         let cache_path = root.join("cache/block.json");
@@ -300,7 +300,6 @@ mod tests {
         // 新增文件（修改时间不是最新）也使缓存失效
         write_at(&p.join("y.jsonl"), &line(&iso(later - 60_000), ""), now - 3 * 3_600_000);
         assert_eq!(block_with_cache(&root, later, &cache_path).map(|b| iso(b.start_ms)).as_deref(), Some("2026-01-01T17:00:00.000Z"));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

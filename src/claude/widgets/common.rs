@@ -1,4 +1,4 @@
-// 多个组共用的 widget 小工具：JS 空白、工作目录、maxWidth 截断、标签、符号覆盖、进度条。
+// 多个组共用的 widget 小工具：JS 空白、工作目录、maxWidth 截断、标签、符号覆盖、进度条、外部命令输出上限。
 
 use crate::claude::ansi;
 use crate::claude::fmt;
@@ -6,6 +6,9 @@ use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
 
 pub use crate::claude::fmt::{is_js_space, js_trim};
+
+/// Node `execSync` / `execFileSync` 默认的 maxBuffer：stdout 超过此字节数即失败
+pub const NODE_MAX_BUFFER: usize = 1024 * 1024;
 
 /// `resolveGitCwd`：stdin 的 cwd、workspace.current_dir、workspace.project_dir 中第一个 trim 后非空的原字符串
 pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {

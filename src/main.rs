@@ -3,6 +3,8 @@
 mod claude;
 mod codex;
 mod sys;
+#[cfg(test)]
+mod testing;
 mod tokenizer;
 
 fn main() -> std::process::ExitCode {

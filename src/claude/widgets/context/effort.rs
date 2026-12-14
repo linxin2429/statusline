@@ -395,6 +395,7 @@ impl<'de> Deserialize<'de> for EffortLevelOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::io::Write;
 
     fn decide(content: &str) -> Option<Option<String>> {
@@ -440,8 +441,7 @@ mod tests {
 
     #[test]
     fn incremental_scan() {
-        let dir = std::env::temp_dir().join(format!("statusline-effort-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("effort");
         let t = dir.join("t.jsonl");
         let c = dir.join("cache/e.json");
         let line = |content: &str| format!("{}\n", serde_json::json!({"message": {"content": content}}));
@@ -469,13 +469,11 @@ mod tests {
         assert_eq!(transcript_effort(&t, &c), s("maxxxx"));
         assert_eq!(transcript_effort(&dir.join("missing"), &c), None);
         assert_eq!(transcript_effort(&dir, &c), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn long_candidate_lines_are_streamed() {
-        let dir = std::env::temp_dir().join(format!("statusline-effort-long-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("effort-long");
         let t = dir.join("t.jsonl");
         let c = dir.join("cache/e.json");
         let pad = "y".repeat(3 * CHUNK);
@@ -484,13 +482,11 @@ mod tests {
         let tool = serde_json::json!({"message": {"content": [{"type": "tool_result", "content": format!("{pad}<local-command-stdout>Set effort level to low</local-command-stdout>")}]}});
         std::fs::write(&t, format!("\u{feff}{decisive}\n{tool}\n")).unwrap();
         assert_eq!(transcript_effort(&t, &c).as_deref(), Some("high"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn unwritable_cache_still_resolves() {
-        let dir = std::env::temp_dir().join(format!("statusline-effort-ro-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("effort-ro");
         let t = dir.join("t.jsonl");
         std::fs::write(
             &t,
@@ -503,6 +499,5 @@ mod tests {
         // 缓存路径的上级是普通文件
         std::fs::write(dir.join("cache"), "").unwrap();
         assert_eq!(transcript_effort(&t, &dir.join("cache/e.json")).as_deref(), Some("high"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
