@@ -45,6 +45,13 @@ impl std::fmt::Display for Sgr {
     }
 }
 
+impl Sgr {
+    /// 把序列追加到 `out`
+    pub fn push_to(self, out: &mut String) {
+        write!(out, "{self}").expect("写入 String 不会失败");
+    }
+}
+
 struct NamedColor {
     name: &'static str,
     ansi16: u8,
@@ -183,7 +190,7 @@ impl Colors {
     /// 把颜色的 SGR 序列追加到 `out`；无色时不追加
     pub fn push_code(&self, out: &mut String, name: Option<&str>, is_background: bool) {
         if let Some(sgr) = name.and_then(|n| self.resolve(n, is_background)) {
-            write!(out, "{sgr}").expect("写入 String 不会失败");
+            sgr.push_to(out);
         }
     }
 
@@ -208,7 +215,7 @@ impl Colors {
             suffix.insert_str(0, "\x1b[22m");
         }
         if let Some(sgr) = bg.and_then(|bg| self.resolve(bg, true)) {
-            write!(prefix, "{sgr}").expect("写入 String 不会失败");
+            sgr.push_to(&mut prefix);
             suffix.insert_str(0, "\x1b[49m");
         }
         if let Some(fg) = fg {
@@ -221,7 +228,7 @@ impl Colors {
                 return prefix;
             }
             if let Some(sgr) = self.resolve(fg, false) {
-                write!(prefix, "{sgr}").expect("写入 String 不会失败");
+                sgr.push_to(&mut prefix);
                 suffix.insert_str(0, "\x1b[39m");
             }
         }

@@ -4,7 +4,6 @@ use super::ansi;
 use super::colors::{ColorLevel, Sgr};
 use super::fmt;
 use super::width;
-use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb {
@@ -177,10 +176,6 @@ impl<'a> Ramp<'a> {
             Sgr::Ansi256 { background: false, index: rgb_to_ansi256(rgb) }
         }
     }
-
-    fn push_code_at(&self, out: &mut String, t: f64) {
-        write!(out, "{}", self.code_at(t)).expect("写入 String 不会失败");
-    }
 }
 
 /// gradient.ts `applyGradientToText`：按非空白码点着色（widget 前景渐变），结果追加到 `out`
@@ -210,7 +205,7 @@ pub fn apply_gradient_to_text(out: &mut String, text: &str, stops: &[Rgb], level
             ansi::Run::Text(t) => {
                 for c in t.chars() {
                     if painted(&c) {
-                        ramp.push_code_at(out, index as f64 / denominator);
+                        ramp.code_at(index as f64 / denominator).push_to(out);
                         index += 1;
                     }
                     out.push(c);
@@ -242,7 +237,7 @@ pub fn apply_line_gradient_segment(
         match piece {
             ansi::Piece::Escape(seq, _) => out.push_str(seq),
             ansi::Piece::Cluster(cluster) => {
-                ramp.push_code_at(out, column as f64 / denominator);
+                ramp.code_at(column as f64 / denominator).push_to(out);
                 out.push_str(cluster);
                 column += width::cluster_width(cluster);
             }
