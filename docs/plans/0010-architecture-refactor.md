@@ -2,7 +2,7 @@
 
 在不改变渲染输出的前提下重整代码结构：消除跨模块的重复实现，把散落的字符串匹配换成编译器检查的注册表，让新增 widget、数据源、布局模式和宿主只需改一处。内存开销仍是第一优先，不引入新依赖。
 
-集成分支 `refactor/architecture`（`.worktree/arch`）。每个工作包在自己的分支 `refactor/<id>` 和 worktree `.worktree/<id>` 中实现，经独立复核后合入集成分支，全部完成并完整验证后并入 `main`。工作包的完整改动清单在 `.worktree/0008-plan.json`（不入库）。
+集成分支 `refactor/architecture`（`.worktree/arch`）。每个工作包在自己的分支 `refactor/<id>` 和 worktree `.worktree/<id>` 中实现，经独立复核后合入集成分支，全部完成并完整验证后并入 `main`。工作包的完整改动清单在 `.worktree/0010-plan.json`（不入库）。
 
 ## 目标结构
 
@@ -85,7 +85,8 @@ graph TD
 
 ## 进度
 
-- [ ] 批次 1：sys-test-foundation、ansi-color-primitives
+- [x] 批次 1：sys-test-foundation、ansi-color-primitives（单测 263 通过，离线对照 PASS=484，集成测试通过）
+- [ ] 合入 main 的修复提交 4a29363，按修复后的代码修订剩余工作包
 - [ ] 批次 2：claude-shared-helpers、codex-modules
 - [ ] 批次 3：widget-registry
 - [ ] 批次 4：render-engine、data-source-widgets
