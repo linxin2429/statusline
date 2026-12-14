@@ -21,13 +21,16 @@ use context::RenderContext;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-/// 读取 stdin 全部字节，非法 UTF-8 替换为 U+FFFD；读取出错视为无输入
-fn read_stdin() -> String {
+/// 读取全部字节，非法 UTF-8 替换为 U+FFFD
+fn read_text(mut reader: impl Read) -> io::Result<String> {
     let mut bytes = Vec::new();
-    match io::stdin().lock().read_to_end(&mut bytes) {
-        Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) => String::new(),
-    }
+    reader.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// 读取 stdin；出错时报告原因，返回 None
+fn read_stdin() -> Option<String> {
+    read_text(io::stdin().lock()).inspect_err(|e| eprintln!("statusline: 读取 stdin 失败: {e}")).ok()
 }
 
 /// 输出行：前缀 `ESC[0m` 重置终端状态，空格换成 NBSP（Claude Code 会压缩普通空格）
@@ -75,7 +78,10 @@ pub fn run(mut args: Vec<String>) -> i32 {
         if stdin_is_tty {
             return 0;
         }
-        return match skills::handle_hook_input(&read_stdin()) {
+        let Some(input) = read_stdin() else {
+            return 1;
+        };
+        return match skills::handle_hook_input(&input) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("statusline: 记录技能调用失败: {e}");
@@ -90,7 +96,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
         );
         return 1;
     }
-    let input = read_stdin();
+    let Some(input) = read_stdin() else {
+        return 1;
+    };
     if input.trim().is_empty() {
         eprintln!("statusline: stdin 没有输入");
         return 1;
@@ -255,6 +263,18 @@ mod tests {
             "\x1b[0m\x1b[38;5;160m⚠\u{a0}invalid\u{a0}config\x1b[39m\u{a0}|\u{a0}a\u{a0}b\n\x1b[0mc\n"
         );
         assert_eq!(super::compose_output(&[], true, &c), "\x1b[0m\x1b[38;5;160m⚠\u{a0}invalid\u{a0}config\x1b[39m\n");
+    }
+
+    #[test]
+    fn read_error_is_reported() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("boom"))
+            }
+        }
+        assert_eq!(super::read_text(Failing).unwrap_err().to_string(), "boom");
+        assert_eq!(super::read_text(&b"a\xffb"[..]).unwrap(), "a\u{FFFD}b");
     }
 
     #[test]
