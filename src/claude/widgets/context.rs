@@ -1,19 +1,380 @@
 // context 组：tokens-*、cache-hit-rate/read/write、context-*、session-cost、model、output-style、
 // thinking-effort、version、terminal-width。token 统计由 transcript 组的 `token_metrics` 提供。
-// 功能参考 docs/ccstatusline/04。当前为桩。
+// 功能参考 docs/ccstatusline/04。
 
-use crate::claude::context::{RenderContext, RenderError, WidgetResult};
+mod effort;
+mod window;
+
+use crate::claude::context::{RenderContext, RenderError, TokenMetrics, WidgetResult, lazy};
+use crate::claude::fmt::{format_tokens, round, to_fixed};
 use crate::claude::settings::Item;
+use crate::claude::widgets::common::{raw_or_labeled, slider_bar, usage_progress_bar};
+use crate::claude::widgets::transcript::token_metrics;
+use std::cell::OnceCell;
+use window::{CacheTokens, WindowMetrics, context_config, js_min, model_identifier, turn_cache_tokens, window_metrics};
 
 /// 本组在一次渲染内的缓存
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    window: OnceCell<WindowMetrics>,
+    effort: OnceCell<Option<effort::Effort>>,
+}
 
-pub fn render(item: &Item, _ctx: &RenderContext) -> WidgetResult {
-    Err(RenderError::unimplemented(&item.widget_type))
+fn metrics<'c>(ctx: &'c RenderContext) -> &'c WindowMetrics {
+    ctx.context.window.get_or_init(|| window_metrics(ctx.data))
+}
+
+fn model_id(ctx: &RenderContext) -> Option<String> {
+    model_identifier(ctx.data.model.as_ref())
+}
+
+pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
+    let text = match item.widget_type.as_str() {
+        "tokens-input" => tokens(item, ctx, "输入: ", |t| t.input_tokens, |m| m.total_input_tokens)?,
+        "tokens-output" => tokens(item, ctx, "输出: ", |t| t.output_tokens, |m| m.total_output_tokens)?,
+        "tokens-cached" => tokens(item, ctx, "缓存: ", |t| t.cached_tokens, |_| None)?,
+        "tokens-total" => tokens(item, ctx, "合计: ", |t| t.total_tokens, |_| None)?,
+        "cache-hit-rate" | "cache-read" | "cache-write" => cache(item, ctx)?,
+        "context-length" => context_length(ctx)?.map(|n| raw_or_labeled(item, "上下文: ", &format_tokens(n, 1))),
+        "context-window" => context_window(item, ctx),
+        "context-percentage" => context_percentage_widget(item, ctx)?,
+        "context-percentage-usable" => context_percentage_usable(item, ctx)?,
+        "context-bar" => context_bar(item, ctx)?,
+        "session-cost" => {
+            ctx.data.cost.as_ref().and_then(|c| c.total_cost_usd).map(|c| raw_or_labeled(item, "费用: ", &format!("${}", to_fixed(c, 2))))
+        }
+        "model" => model(item, ctx),
+        "output-style" => ctx
+            .data
+            .output_style
+            .as_ref()
+            .and_then(|o| o.name.as_deref())
+            .filter(|n| !n.is_empty())
+            .map(|n| raw_or_labeled(item, "风格: ", n)),
+        "thinking-effort" => {
+            let e = lazy(&ctx.context.effort, || Ok(effort::resolve(ctx.data)?))?;
+            Some(raw_or_labeled(item, "思考: ", &effort::format(e.as_ref())))
+        }
+        "version" => ctx.data.version.as_deref().filter(|v| !v.is_empty()).map(|v| raw_or_labeled(item, "v", v)),
+        "terminal-width" => ctx.terminal_width.filter(|w| *w != 0).map(|w| raw_or_labeled(item, "终端: ", &w.to_string())),
+        other => unreachable!("context 组不含类型 {other}"),
+    };
+    Ok(text.unwrap_or_default())
 }
 
 /// 上下文已用百分比（0–100）。渲染器在 flexMode `full-until-compact` 时用它和 compactThreshold 比较
-pub fn context_percentage(_ctx: &RenderContext) -> Result<f64, RenderError> {
-    Err(RenderError::unimplemented("context_percentage"))
+pub fn context_percentage(ctx: &RenderContext) -> Result<f64, RenderError> {
+    Ok(used_percentage(ctx)?.unwrap_or(0.0))
+}
+
+/// `calculateContextPercentageMetrics(..).usedPercentage`：stdin 百分比 > current_usage 总量 / 窗口 > transcript
+fn used_percentage(ctx: &RenderContext) -> Result<Option<f64>, RenderError> {
+    let m = metrics(ctx);
+    if let Some(p) = m.used_percentage {
+        return Ok(Some(p));
+    }
+    let Some(t) = token_metrics(ctx)? else { return Ok(None) };
+    let config = context_config(model_id(ctx).as_deref(), m.window_size);
+    Ok(Some(js_min(100.0, t.context_length / config.max_tokens * 100.0)))
+}
+
+/// transcript 统计优先（有 transcript_path 时总有值），否则用 stdin context_window 的总量
+fn tokens(
+    item: &Item,
+    ctx: &RenderContext,
+    label: &str,
+    from_transcript: fn(&TokenMetrics) -> f64,
+    from_stdin: fn(&WindowMetrics) -> Option<f64>,
+) -> Result<Option<String>, RenderError> {
+    let value = match token_metrics(ctx)? {
+        Some(t) => Some(from_transcript(t)),
+        None => from_stdin(metrics(ctx)),
+    };
+    Ok(value.map(|v| raw_or_labeled(item, label, &format_tokens(v, 1))))
+}
+
+fn percent_of(part: f64, whole: f64) -> Option<f64> {
+    (whole > 0.0).then(|| part / whole * 100.0)
+}
+
+fn with_percentage(tokens: f64, pct: Option<f64>) -> String {
+    match pct {
+        None => format_tokens(tokens, 1),
+        Some(p) => format!("{} ({}%)", format_tokens(tokens, 1), to_fixed(p, 1)),
+    }
+}
+
+/// cache-hit-rate / cache-read / cache-write：metadata cacheScopeSession 取会话累计，否则取本轮
+fn cache(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    let hide = item.metadata_flag("hideWhenEmpty");
+    let tokens = if item.metadata_flag("cacheScopeSession") {
+        token_metrics(ctx)?.map(|t| CacheTokens { read: t.cache_read_tokens, creation: t.cache_creation_tokens, input: t.input_tokens })
+    } else {
+        turn_cache_tokens(ctx.data)
+    };
+    let label = match item.widget_type.as_str() {
+        "cache-hit-rate" => "缓存命中: ",
+        "cache-read" => "缓存读取: ",
+        _ => "缓存写入: ",
+    };
+    let Some(t) = tokens else {
+        return Ok((!hide).then(|| raw_or_labeled(item, label, "n/a")));
+    };
+    let all = t.input + t.read + t.creation;
+    let value = match item.widget_type.as_str() {
+        "cache-hit-rate" => match percent_of(t.read, t.read + t.creation) {
+            None => (!hide).then(|| "0.0%".to_string()),
+            Some(r) if r == 0.0 && hide => None,
+            Some(r) => Some(format!("{}%", to_fixed(r, 1))),
+        },
+        "cache-read" => (!(t.read == 0.0 && hide)).then(|| with_percentage(t.read, percent_of(t.read, all))),
+        _ => (!(t.creation == 0.0 && hide)).then(|| with_percentage(t.creation, percent_of(t.creation, all))),
+    };
+    Ok(value.map(|v| raw_or_labeled(item, label, &v)))
+}
+
+/// stdin 上下文长度，否则 transcript 中最近一条主链消息的上下文长度
+fn context_length(ctx: &RenderContext) -> Result<Option<f64>, RenderError> {
+    if let Some(n) = metrics(ctx).context_length_tokens {
+        return Ok(Some(n));
+    }
+    Ok(token_metrics(ctx)?.map(|t| t.context_length))
+}
+
+fn context_window(item: &Item, ctx: &RenderContext) -> Option<String> {
+    let total = metrics(ctx).window_size.unwrap_or_else(|| context_config(model_id(ctx).as_deref(), None).max_tokens);
+    (total > 0.0).then(|| raw_or_labeled(item, "窗口: ", &format_tokens(total, 1)))
+}
+
+/// 已用百分比的显示：metadata.inverse 显示剩余；metadata.display 为 slider / slider-only 时带滑块，否则为百分比文本
+fn percentage_text(item: &Item, used: f64) -> String {
+    let inverse = item.metadata_flag("inverse");
+    let p = if inverse { 100.0 - used } else { used };
+    let label = if inverse { "剩余: " } else { "已用: " };
+    let value = match item.metadata("display") {
+        Some("slider") => format!("{} {}%", slider_bar(p, 10, None), to_fixed(p, 1)),
+        Some("slider-only") => slider_bar(p, 10, None),
+        _ => format!("{}%", to_fixed(p, 1)),
+    };
+    raw_or_labeled(item, label, &value)
+}
+
+fn context_percentage_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    Ok(used_percentage(ctx)?.map(|used| percentage_text(item, used)))
+}
+
+/// 相对于可用窗口（最大窗口的 80%）的百分比，分子不含 output
+fn context_percentage_usable(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    let Some(length) = context_length(ctx)? else { return Ok(None) };
+    let config = context_config(model_id(ctx).as_deref(), metrics(ctx).window_size);
+    Ok(Some(percentage_text(item, js_min(100.0, length / config.usable_tokens * 100.0))))
+}
+
+fn context_bar(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    let m = metrics(ctx);
+    let tm = if m.context_length_tokens.is_none() || m.window_size.is_none() { token_metrics(ctx)? } else { None };
+    let used = m.context_length_tokens.or(tm.map(|t| t.context_length));
+    let total = m.window_size.or_else(|| tm.map(|_| context_config(model_id(ctx).as_deref(), None).max_tokens));
+    let (Some(used), Some(total)) = (used, total) else { return Ok(None) };
+    if total <= 0.0 {
+        return Ok(None);
+    }
+    let pct = (used / total * 100.0).clamp(0.0, 100.0);
+    let amounts = format!("{}/{} ({}%)", format_tokens(used, 0), format_tokens(total, 0), round(pct));
+    let display = match item.metadata("display") {
+        Some("slider") => format!("{} {amounts}", slider_bar(pct, 10, None)),
+        Some("slider-only") => slider_bar(pct, 10, None),
+        Some("progress") => format!("{} {amounts}", usage_progress_bar(pct, 32)),
+        _ => format!("{} {amounts}", usage_progress_bar(pct, 16)),
+    };
+    Ok(Some(raw_or_labeled(item, "上下文: ", &display)))
+}
+
+/// 模型显示名去掉末尾的括号说明：`/\s*\(.*\)$/` 的第一个匹配
+fn strip_paren_suffix(name: &str) -> &str {
+    if !name.ends_with(')') {
+        return name;
+    }
+    // `.` 不匹配行终止符，左括号必须在最后一个行终止符之后
+    let after_break =
+        name.rfind(['\n', '\r', '\u{2028}', '\u{2029}']).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8));
+    let Some(open) = name[after_break..].find('(').map(|i| i + after_break) else { return name };
+    let start = name[..open].trim_end_matches(window::is_js_space).len();
+    &name[..start]
+}
+
+fn model(item: &Item, ctx: &RenderContext) -> Option<String> {
+    use crate::claude::status::ModelField;
+    let name = match ctx.data.model.as_ref()? {
+        ModelField::Name(s) => s.as_str(),
+        ModelField::Info { id, display_name } => display_name.as_deref().or(id.as_deref())?,
+    };
+    (!name.is_empty()).then(|| raw_or_labeled(item, "模型: ", strip_paren_suffix(name)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claude::widgets::testing::{Fixture, item};
+
+    fn r(stdin: &str, it: &str) -> String {
+        let f = Fixture::new(stdin);
+        crate::claude::widgets::render(&item(it), &f.ctx()).unwrap()
+    }
+
+    fn with_tm(stdin: &str, tm: Option<TokenMetrics>, it: &str) -> String {
+        let f = Fixture::new(stdin);
+        let ctx = f.ctx();
+        ctx.shared.token_metrics.set(tm).unwrap();
+        crate::claude::widgets::render(&item(it), &ctx).unwrap()
+    }
+
+    fn tm(context_length: f64) -> Option<TokenMetrics> {
+        Some(TokenMetrics {
+            input_tokens: 1200.0,
+            output_tokens: 3400.0,
+            cached_tokens: 50_000.0,
+            cache_read_tokens: 48_000.0,
+            cache_creation_tokens: 2000.0,
+            total_tokens: 54_600.0,
+            context_length,
+        })
+    }
+
+    const CW: &str = r#"{"context_window":{"context_window_size":200000,"total_input_tokens":-5,"total_output_tokens":1250,
+        "current_usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":48000,"cache_creation_input_tokens":2000}}}"#;
+
+    #[test]
+    fn token_widgets() {
+        assert_eq!(with_tm(CW, None, r#"{"type":"tokens-input"}"#), "输入: 0");
+        assert_eq!(with_tm(CW, None, r#"{"type":"tokens-output","rawValue":true}"#), "1.3k");
+        assert_eq!(with_tm(CW, None, r#"{"type":"tokens-cached"}"#), "");
+        assert_eq!(with_tm(CW, None, r#"{"type":"tokens-total"}"#), "");
+        assert_eq!(with_tm(CW, tm(0.0), r#"{"type":"tokens-input"}"#), "输入: 1.2k");
+        assert_eq!(with_tm(CW, tm(0.0), r#"{"type":"tokens-output"}"#), "输出: 3.4k");
+        assert_eq!(with_tm(CW, tm(0.0), r#"{"type":"tokens-cached"}"#), "缓存: 50.0k");
+        assert_eq!(with_tm(CW, tm(0.0), r#"{"type":"tokens-total"}"#), "合计: 54.6k");
+        assert_eq!(with_tm("{}", None, r#"{"type":"tokens-input"}"#), "");
+    }
+
+    #[test]
+    fn cache_widgets() {
+        assert_eq!(r(CW, r#"{"type":"cache-hit-rate"}"#), "缓存命中: 96.0%");
+        assert_eq!(r(CW, r#"{"type":"cache-read"}"#), "缓存读取: 48.0k (94.1%)");
+        assert_eq!(r(CW, r#"{"type":"cache-write","rawValue":true}"#), "2.0k (3.9%)");
+        let zero = r#"{"context_window":{"current_usage":{}}}"#;
+        assert_eq!(r(zero, r#"{"type":"cache-hit-rate"}"#), "缓存命中: 0.0%");
+        assert_eq!(r(zero, r#"{"type":"cache-read"}"#), "缓存读取: 0");
+        assert_eq!(r(zero, r#"{"type":"cache-hit-rate","metadata":{"hideWhenEmpty":"true"}}"#), "");
+        assert_eq!(r(zero, r#"{"type":"cache-write","metadata":{"hideWhenEmpty":"true"}}"#), "");
+        let read_only = r#"{"context_window":{"current_usage":{"cache_read_input_tokens":10}}}"#;
+        assert_eq!(r(read_only, r#"{"type":"cache-write","metadata":{"hideWhenEmpty":"TRUE"}}"#), "缓存写入: 0 (0.0%)");
+        let creation_only = r#"{"context_window":{"current_usage":{"cache_creation_input_tokens":10}}}"#;
+        assert_eq!(r(creation_only, r#"{"type":"cache-hit-rate","metadata":{"hideWhenEmpty":"true"}}"#), "");
+        assert_eq!(r(creation_only, r#"{"type":"cache-hit-rate"}"#), "缓存命中: 0.0%");
+        assert_eq!(r(r#"{"context_window":{"current_usage":5}}"#, r#"{"type":"cache-read"}"#), "缓存读取: n/a");
+        assert_eq!(r("{}", r#"{"type":"cache-read","metadata":{"hideWhenEmpty":"true"}}"#), "");
+        let session = r#"{"type":"cache-hit-rate","metadata":{"cacheScopeSession":"true"}}"#;
+        assert_eq!(with_tm("{}", tm(0.0), session), "缓存命中: 96.0%");
+        assert_eq!(with_tm(CW, None, session), "缓存命中: n/a");
+        assert_eq!(with_tm("{}", tm(0.0), r#"{"type":"cache-read","metadata":{"cacheScopeSession":"true"}}"#), "缓存读取: 48.0k (93.8%)");
+    }
+
+    #[test]
+    fn length_and_window() {
+        assert_eq!(r(CW, r#"{"type":"context-length"}"#), "上下文: 51.0k");
+        assert_eq!(
+            r(r#"{"context_window":{"current_usage":"140.00000000000003"}}"#, r#"{"type":"context-length"}"#),
+            "上下文: 140.00000000000003"
+        );
+        let pct = r#"{"context_window":{"context_window_size":1000000,"used_percentage":12.5}}"#;
+        assert_eq!(r(pct, r#"{"type":"context-length","rawValue":true}"#), "125.0k");
+        assert_eq!(with_tm("{}", tm(18_600.0), r#"{"type":"context-length"}"#), "上下文: 18.6k");
+        assert_eq!(with_tm("{}", None, r#"{"type":"context-length"}"#), "");
+        assert_eq!(r(CW, r#"{"type":"context-window"}"#), "窗口: 200.0k");
+        assert_eq!(r(r#"{"model":{"id":"claude-opus-4-6[1m]"}}"#, r#"{"type":"context-window"}"#), "窗口: 1.0M");
+        assert_eq!(r("{}", r#"{"type":"context-window","rawValue":true}"#), "200.0k");
+    }
+
+    #[test]
+    fn percentages() {
+        assert_eq!(r(CW, r#"{"type":"context-percentage"}"#), "已用: 25.8%");
+        assert_eq!(r(CW, r#"{"type":"context-percentage","metadata":{"inverse":"true"}}"#), "剩余: 74.3%");
+        let over = r#"{"context_window":{"used_percentage":130}}"#;
+        assert_eq!(r(over, r#"{"type":"context-percentage","metadata":{"display":"slider"}}"#), "已用: ▓▓▓▓▓▓▓▓▓▓ 100.0%");
+        assert_eq!(r(over, r#"{"type":"context-percentage","metadata":{"display":"slider-only","inverse":"true"}}"#), "剩余: ░░░░░░░░░░");
+        assert_eq!(with_tm("{}", tm(50_000.0), r#"{"type":"context-percentage"}"#), "已用: 25.0%");
+        assert_eq!(with_tm("{}", None, r#"{"type":"context-percentage"}"#), "");
+        assert_eq!(r(CW, r#"{"type":"context-percentage-usable"}"#), "已用: 31.9%");
+        let tiny = r#"{"context_window":{"context_window_size":1,"current_usage":0}}"#;
+        assert_eq!(r(tiny, r#"{"type":"context-percentage-usable","metadata":{"display":"slider"}}"#), "已用: ░░░░░░░░░░ NaN%");
+        let huge = r#"{"context_window":{"context_window_size":1,"current_usage":5}}"#;
+        assert_eq!(r(huge, r#"{"type":"context-percentage-usable","metadata":{"inverse":"true"}}"#), "剩余: 0.0%");
+        assert_eq!(with_tm(r#"{"model":"x (1m)"}"#, tm(80_000.0), r#"{"type":"context-percentage-usable"}"#), "已用: 10.0%");
+        assert_eq!(with_tm("{}", None, r#"{"type":"context-percentage-usable"}"#), "");
+    }
+
+    #[test]
+    fn flex_percentage() {
+        let f = Fixture::new("{}");
+        let ctx = f.ctx();
+        ctx.shared.token_metrics.set(None).unwrap();
+        assert_eq!(context_percentage(&ctx).unwrap(), 0.0);
+        assert_eq!(context_percentage(&Fixture::new(CW).ctx()).unwrap(), 25.75);
+    }
+
+    #[test]
+    fn bar() {
+        let half = r#"{"context_window":{"context_window_size":200000,"current_usage":50000}}"#;
+        assert_eq!(r(half, r#"{"type":"context-bar"}"#), "上下文: [████░░░░░░░░░░░░] 50k/200k (25%)");
+        assert_eq!(
+            r(half, r#"{"type":"context-bar","metadata":{"display":"progress"}}"#),
+            format!("上下文: [{}{}] 50k/200k (25%)", "█".repeat(8), "░".repeat(24))
+        );
+        assert_eq!(r(half, r#"{"type":"context-bar","rawValue":true,"metadata":{"display":"slider"}}"#), "▓▓▓░░░░░░░ 50k/200k (25%)");
+        assert_eq!(r(half, r#"{"type":"context-bar","metadata":{"display":"slider-only"}}"#), "上下文: ▓▓▓░░░░░░░");
+        let over = r#"{"context_window":{"context_window_size":1000,"current_usage":18500}}"#;
+        assert_eq!(r(over, r#"{"type":"context-bar","rawValue":true}"#), "[████████████████] 19k/1k (100%)");
+        assert_eq!(
+            with_tm(r#"{"model":"m [1m]"}"#, tm(250_000.0), r#"{"type":"context-bar","rawValue":true}"#),
+            "[████░░░░░░░░░░░░] 250k/1.0M (25%)"
+        );
+        assert_eq!(with_tm(r#"{"context_window":{"current_usage":5}}"#, None, r#"{"type":"context-bar"}"#), "");
+        assert_eq!(with_tm(r#"{"context_window":{"context_window_size":10}}"#, None, r#"{"type":"context-bar"}"#), "");
+    }
+
+    #[test]
+    fn simple_fields() {
+        assert_eq!(r(r#"{"cost":{"total_cost_usd":0.125}}"#, r#"{"type":"session-cost"}"#), "费用: $0.13");
+        assert_eq!(r(r#"{"cost":{"total_cost_usd":-0.001}}"#, r#"{"type":"session-cost","rawValue":true}"#), "$-0.00");
+        assert_eq!(r(r#"{"cost":{}}"#, r#"{"type":"session-cost"}"#), "");
+        assert_eq!(r(r#"{"model":{"id":"x","display_name":"Opus 4.6 (1M context)"}}"#, r#"{"type":"model"}"#), "模型: Opus 4.6");
+        assert_eq!(r(r#"{"model":{"id":"claude-x"}}"#, r#"{"type":"model","rawValue":true}"#), "claude-x");
+        assert_eq!(r(r#"{"model":{"id":"claude-x","display_name":""}}"#, r#"{"type":"model"}"#), "");
+        assert_eq!(r(r#"{"model":"a (b) c (d)"}"#, r#"{"type":"model"}"#), "模型: a");
+        assert_eq!(r(r#"{"model":"Sonnet (beta) 4"}"#, r#"{"type":"model"}"#), "模型: Sonnet (beta) 4");
+        assert_eq!(r(r#"{"output_style":{"name":"Explanatory"}}"#, r#"{"type":"output-style"}"#), "风格: Explanatory");
+        assert_eq!(r(r#"{"output_style":{"name":""}}"#, r#"{"type":"output-style"}"#), "");
+        assert_eq!(r(r#"{"version":"2.1.0"}"#, r#"{"type":"version"}"#), "v2.1.0");
+        assert_eq!(r(r#"{"version":"2.1.0"}"#, r#"{"type":"version","rawValue":true}"#), "2.1.0");
+        assert_eq!(r("{}", r#"{"type":"terminal-width"}"#), "终端: 120");
+        let mut f = Fixture::new("{}");
+        f.terminal_width = None;
+        assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"terminal-width"}"#), &f.ctx()).unwrap(), "");
+    }
+
+    #[test]
+    fn paren_suffix() {
+        assert_eq!(strip_paren_suffix("x \n (y)"), "x");
+        assert_eq!(strip_paren_suffix("x (a\n b)"), "x (a\n b)");
+        assert_eq!(strip_paren_suffix("(a)"), "");
+        assert_eq!(strip_paren_suffix("a)"), "a)");
+    }
+
+    #[test]
+    fn effort_from_stdin() {
+        assert_eq!(r(r#"{"effort":{"level":"HIGH"}}"#, r#"{"type":"thinking-effort"}"#), "思考: high");
+        assert_eq!(r(r#"{"effort":{"level":"super-max"}}"#, r#"{"type":"thinking-effort","rawValue":true}"#), "super-max?");
+        assert_eq!(r(r#"{"effort":{"level":null},"transcript_path":"/nonexistent"}"#, r#"{"type":"thinking-effort"}"#), "思考: default");
+    }
 }
