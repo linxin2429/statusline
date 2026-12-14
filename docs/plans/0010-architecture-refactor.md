@@ -2,7 +2,7 @@
 
 在不改变渲染输出的前提下重整代码结构：消除跨模块的重复实现，把散落的字符串匹配换成编译器检查的注册表，让新增 widget、数据源、布局模式和宿主只需改一处。内存开销仍是第一优先，不引入新依赖。
 
-集成分支 `refactor/architecture`（`.worktree/arch`）。每个工作包在自己的分支 `refactor/<id>` 和 worktree `.worktree/<id>` 中实现，经独立复核后合入集成分支，全部完成并完整验证后并入 `main`。工作包的完整改动清单在 `.worktree/0010-plan.json`（不入库）。
+集成分支 `refactor/architecture`（`.worktree/arch`）。每个工作包在自己的分支 `refactor/<id>` 和 worktree `.worktree/<id>` 中实现并自行验证，由 `.worktree/merge-into-integ.sh` 加锁合入集成分支（合入前在集成分支上完整验证，不通过则放弃合并），全部完成后并入 `main`。工作包的完整改动清单在 `.worktree/0010-plan.json`（不入库）。
 
 ## 目标结构
 
@@ -58,7 +58,7 @@ graph TD
 | 4 | `data-source-widgets` | registry | 用量窗口表、block-timer 归入 usage、`Provider`、不依赖 RenderContext 的 `Repo`、刷新日志 |
 | 5 | `entry-and-input-schema` | 全部 | 宿主分派、`Mode`、单一 stdin schema、带完整路径的 JSON 校验 |
 
-同一批次的工作包并行实现，文件归属互不重叠。
+`codex-modules` 不依赖 Claude 侧的包，与 Claude 侧的依赖链并行；同时进行的工作包文件归属互不重叠。工作包规格写于 main 修复提交 `4a29363` 之前，实现时按当前代码核对：修复提交已完成的部分跳过，修复语义不得回退。
 
 ## 关键决策
 
@@ -86,7 +86,7 @@ graph TD
 ## 进度
 
 - [x] 批次 1：sys-test-foundation、ansi-color-primitives（单测 263 通过，离线对照 PASS=484，集成测试通过）
-- [ ] 合入 main 的修复提交 4a29363，按修复后的代码修订剩余工作包
+- [x] 合入 main 的修复提交 4a29363（冲突在 git、session_name、blocks、fetch，保留修复行为并改用新接口；单测 268、离线对照 PASS=480 DEVIATION=30、回归 9 项、集成 9 项通过）
 - [ ] 批次 2：claude-shared-helpers、codex-modules
 - [ ] 批次 3：widget-registry
 - [ ] 批次 4：render-engine、data-source-widgets
