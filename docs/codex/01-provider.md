@@ -38,6 +38,8 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - `Window` 的 trim、add、sample 与 Python 版相同：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不显示。
 - 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试最多 4 次、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
 - WebSocket 用 tungstenite 走 `UnixStream`，URL `ws://localhost/`，握手超时 2 秒，最大消息与帧 16 MiB，读缓冲 8 KiB。读超时通过 `set_read_timeout` 实现，`WouldBlock`/`TimedOut` 视为本次等待结束，tungstenite 会保留未读完的帧。退出时发送 close 并最多等 0.5 秒。
+- 握手后每次写入限时 2 秒。App Server 停止读取而不断开时写入超时，按连接中断处理（`App Server 写入超时`）：显示 `实时速率不可用`，5 秒后重建连接。读取时自动回复的 pong 写入超时由 tungstenite 留待下次，不阻塞读取。
+- 资源不足无法创建观察端线程时同样显示 `实时速率不可用`，记录 `无法创建观察端线程 <原因>`（去重），5 秒后重试，不影响状态栏其他内容。
 - 连接不存在或被拒绝时不算错误，5 秒后重试并记录 `未连接共享 App Server`。
 - 消息先按原文（`RawValue`）取出 `id`、`method`、`params`、`result`、`error`，再只解析用到的字段，不为整条消息建立 `Value`。字段类型不符按格式错误断开连接。
 - 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；initialize 失败写出错误码。

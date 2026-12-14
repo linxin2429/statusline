@@ -25,9 +25,11 @@ struct Timing {
     reconnect: f64,
     rpc_timeout: f64,
     resume_retry: f64,
+    // 握手后每次写入的期限。对端停止读取时写入不会无限阻塞，超时按连接失败处理。
+    write_timeout: f64,
 }
 
-const TIMING: Timing = Timing { lease: 6.0, reconnect: 5.0, rpc_timeout: 3.0, resume_retry: 0.25 };
+const TIMING: Timing = Timing { lease: 6.0, reconnect: 5.0, rpc_timeout: 3.0, resume_retry: 0.25, write_timeout: 2.0 };
 
 // f64 按位存入原子变量，供状态栏线程和观察端线程共享。
 struct Clock(AtomicU64);
@@ -73,10 +75,15 @@ impl Shared {
     }
 
     fn fail(&self, error: &Error) {
+        self.unavailable(format!("连接中断 {error}"));
+    }
+
+    // 实时速率暂不可用：释放窗口，等待重连间隔后重试。
+    fn unavailable(&self, message: String) {
         self.reset();
         self.retry_at.set(now() + self.timing.reconnect);
         self.error.store(true, Ordering::Relaxed);
-        self.note(Some(format!("连接中断 {error}")));
+        self.note(Some(message));
     }
 
     // 测试用：去掉类别前缀的日志。
@@ -127,14 +134,7 @@ impl Observer {
         let working = matches!(state, "working" | "thinking" | "waiting");
         let alive = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
         if !alive && now >= shared.retry_at.get() {
-            // 线程 panic 时信息已由默认 hook 写入 stderr。
-            let (shared, socket, version) = (shared.clone(), socket.to_owned(), version.clone());
-            let worker = thread::Builder::new()
-                .name("observer".into())
-                .stack_size(STACK)
-                .spawn(move || session::run(&shared, &socket, working, &version))
-                .expect("无法创建观察端线程");
-            self.worker = Some(worker);
+            self.start(STACK, socket, working, version);
         }
         if !working {
             return None;
@@ -144,6 +144,23 @@ impl Observer {
         }
         let (text, duration) = self.shared.window().sample(now)?;
         Some(format!("~{:.1} tok/s", crate::tokenizer::count(&text) as f64 / duration))
+    }
+
+    // 启动观察端线程。线程 panic 时信息已由默认 hook 写入 stderr。资源不足无法创建线程时与连接失败一样，
+    // 显示「实时速率不可用」并在重连间隔后重试。
+    fn start(&mut self, stack: usize, socket: &Path, working: bool, version: &Value) {
+        let (shared, socket, version) = (self.shared.clone(), socket.to_owned(), version.clone());
+        let spawned = thread::Builder::new()
+            .name("observer".into())
+            .stack_size(stack)
+            .spawn(move || session::run(&shared, &socket, working, &version));
+        match spawned {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => {
+                self.worker = None;
+                self.shared.unavailable(format!("无法创建观察端线程 {error}"));
+            }
+        }
     }
 }
 
@@ -193,5 +210,23 @@ mod tests {
         observer.worker.take().unwrap().join().unwrap();
         assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
         assert!(observer.shared.retry_at.get() > start);
+    }
+
+    #[test]
+    fn spawn_failure_shows_unavailable() {
+        let mut observer = Observer::new("a".into());
+        let version = serde_json::json!("1");
+        // 超出地址空间的栈无法分配，模拟资源不足。
+        for _ in 0..2 {
+            observer.shared.retry_at.set(0.0);
+            observer.start(1 << 47, Path::new("/none"), true, &version);
+        }
+        assert!(observer.worker.is_none());
+        assert!(observer.shared.retry_at.get() > now());
+        let notes = observer.shared.notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].starts_with("无法创建观察端线程 "), "{notes:?}");
+        assert_eq!(observer.label(Path::new("/none"), "working", &version, now()).as_deref(), Some("实时速率不可用"));
+        assert!(observer.worker.is_none());
     }
 }

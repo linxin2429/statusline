@@ -13,6 +13,8 @@ pub(super) enum Error {
     WebSocket(tungstenite::Error),
     // 等待 App Server 响应超时。
     Timeout,
+    // App Server 停止读取，写入超过期限。
+    WriteTimeout,
     // 协议不符，只写固定说明，不写服务端数据。
     Format(&'static str),
     // initialize 失败等需要写出原因的错误。
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
             Error::Io(error) => write!(f, "IO {:?}", error.kind()),
             Error::WebSocket(error) => write!(f, "WebSocket {error}"),
             Error::Timeout => f.write_str("App Server RPC 超时"),
+            Error::WriteTimeout => f.write_str("App Server 写入超时"),
             Error::Format(what) => write!(f, "格式错误 {what}"),
             Error::Protocol(message) => f.write_str(message),
         }

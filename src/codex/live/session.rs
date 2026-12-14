@@ -51,7 +51,7 @@ pub(super) fn run(shared: &Shared, socket: &Path, mut working: bool, version: &V
             }
             Err(error) => return shared.fail(&error.into()),
         };
-        let ws = match handshake(stream) {
+        let ws = match handshake(stream, shared.timing.write_timeout) {
             Ok(ws) => ws,
             Err(error) => return shared.fail(&error),
         };
@@ -64,7 +64,7 @@ pub(super) fn run(shared: &Shared, socket: &Path, mut working: bool, version: &V
     }
 }
 
-fn handshake(stream: UnixStream) -> Result<WebSocket<UnixStream>, Error> {
+fn handshake(stream: UnixStream, write_timeout: f64) -> Result<WebSocket<UnixStream>, Error> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let config =
@@ -73,8 +73,20 @@ fn handshake(stream: UnixStream) -> Result<WebSocket<UnixStream>, Error> {
         HandshakeError::Interrupted(_) => Error::Timeout,
         HandshakeError::Failure(error) => Error::WebSocket(error),
     })?;
-    ws.get_ref().set_write_timeout(None)?;
+    ws.get_ref().set_write_timeout(Some(Duration::from_secs_f64(write_timeout)))?;
     Ok(ws)
+}
+
+// 写入期限到期时 send 返回 WouldBlock（Linux 的 SO_SNDTIMEO 返回 EAGAIN），tungstenite 把未写出的数据留在缓冲中等下次重试。
+// 对端已停止读取，不再重试，按连接失败处理，由观察端稍后重建连接。读取时自动回复 pong 的写入超时由 tungstenite
+// 留待下次重试，读取照常进行，最多多等一个写入期限；之后的任一次发送会报告写入超时。
+fn sent(result: tungstenite::Result<()>) -> Result<(), Error> {
+    match result {
+        Err(tungstenite::Error::Io(error)) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(Error::WriteTimeout)
+        }
+        result => Ok(result?),
+    }
 }
 
 // 一次连接的会话结束方式。
@@ -138,7 +150,7 @@ impl<'s> Session<'s> {
         self.sequence += 1;
         self.pending.push((self.sequence, method, now() + self.shared.timing.rpc_timeout));
         let message = json!({"id": self.sequence, "method": method, "params": params});
-        Ok(self.ws.send(Message::text(message.to_string()))?)
+        sent(self.ws.send(Message::text(message.to_string())))
     }
 
     fn attach(&mut self) -> Result<(), Error> {
@@ -251,7 +263,7 @@ impl<'s> Session<'s> {
         }
         match method {
             "initialize" => {
-                self.ws.send(Message::text(r#"{"method":"initialized","params":{}}"#))?;
+                sent(self.ws.send(Message::text(r#"{"method":"initialized","params":{}}"#)))?;
                 self.shared.error.store(false, Ordering::Relaxed);
                 self.shared.note(None);
                 // 中途打开或重连时先只读确认，不对空闲或已卸载的线程执行 resume。
@@ -373,11 +385,11 @@ mod tests {
 
     use tungstenite::protocol::Role;
 
-    use super::super::{Observer, Timing};
+    use super::super::{Observer, TIMING, Timing};
     use super::*;
     use crate::codex::tests::temp_dir;
 
-    const FAST: Timing = Timing { lease: 6.0, reconnect: 5.0, rpc_timeout: 3.0, resume_retry: 0.01 };
+    const FAST: Timing = Timing { resume_retry: 0.01, ..TIMING };
 
     fn status(thread: &str, kind: &str) -> Value {
         json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": kind}}})
@@ -532,7 +544,7 @@ mod tests {
         let (client, server) = UnixStream::pair().unwrap();
         let daemon_shared = shared.clone();
         let handle = thread::spawn(move || daemon(daemon_shared, server, script));
-        let ws = handshake(client).unwrap();
+        let ws = handshake(client, timing.write_timeout).unwrap();
         let mut session = Session::new(&shared, ws, working);
         let result = session.listen(&json!(version));
         let joined = session.joined;
@@ -795,6 +807,34 @@ mod tests {
         let timing = Timing { rpc_timeout: 0.02, ..FAST };
         let outcome = listen(script, false, "1", timing, 5.0);
         assert!(matches!(outcome.result, Err(Error::Timeout)));
+    }
+
+    #[test]
+    fn stalled_daemon_fails_by_write_timeout() {
+        let observer = Observer::with_timing("a".into(), Timing { write_timeout: 0.05, ..FAST });
+        let shared = observer.shared.clone();
+        shared.deadline.set(now() + 5.0);
+        let (client, server) = UnixStream::pair().unwrap();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        // 假 Daemon 完成握手后既不读取也不断开。
+        let handle = thread::spawn(move || {
+            let ws = tungstenite::accept(server).unwrap();
+            wait.recv().unwrap();
+            drop(ws);
+        });
+        let ws = handshake(client, shared.timing.write_timeout).unwrap();
+        // 填满发送缓冲，此后的写入都会阻塞。
+        ws.get_ref().set_nonblocking(true).unwrap();
+        while io::Write::write(&mut ws.get_ref(), &[0; 65536]).is_ok() {}
+        ws.get_ref().set_nonblocking(false).unwrap();
+        let started = Instant::now();
+        assert_eq!(observe(&shared, ws, false, &json!("1")), None);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(shared.error.load(Ordering::Relaxed));
+        assert!(shared.retry_at.get() > now());
+        assert_eq!(shared.notes(), ["连接中断 App Server 写入超时"]);
+        done.send(()).unwrap();
+        handle.join().unwrap();
     }
 
     fn large(thread: &str) -> Value {
