@@ -1,0 +1,9 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mpr=\u001b]8;;https://github.com/acme/widgets/pull/5\u001b\\PR #5\u001b]8;;\u001b\\ t",
+    "\u001b[0mpr-hide=\u001b]8;;https://github.com/acme/widgets/pull/5\u001b\\PR #5\u001b]8;;\u001b\\ t",
+    "\u001b[0mpr-raw=\u001b]8;;https://github.com/acme/widgets/pull/5\u001b\\#5\u001b]8;;\u001b\\ t",
+    ""
+  ]
+}

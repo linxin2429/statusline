@@ -1,0 +1,8 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mlink=\u001b]8;;https://git.example.com:8443/group/sub/proj/tree/%E4%BF%AE%E5%A4%8D/%E7%99%BB%E5%BD%95\u001b\\⎇ 修复/登录\u001b]8;;\u001b\\",
+    "\u001b[0mlink-raw=\u001b]8;;https://git.example.com:8443/group/sub/proj/tree/%E4%BF%AE%E5%A4%8D/%E7%99%BB%E5%BD%95\u001b\\修复/登录\u001b]8;;\u001b\\",
+    ""
+  ]
+}

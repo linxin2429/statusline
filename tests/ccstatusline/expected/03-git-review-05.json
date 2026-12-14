@@ -1,0 +1,9 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mpr=\u001b]8;;https://code.example.com/g/p/-/merge_requests/9\u001b\\MR #9\u001b]8;;\u001b\\ LOCKED",
+    "\u001b[0mpr-hide=\u001b]8;;https://code.example.com/g/p/-/merge_requests/9\u001b\\MR #9\u001b]8;;\u001b\\ LOCKED",
+    "\u001b[0mpr-raw=\u001b]8;;https://code.example.com/g/p/-/merge_requests/9\u001b\\#9\u001b]8;;\u001b\\ LOCKED",
+    ""
+  ]
+}

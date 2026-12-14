@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mowner=acme",
+    "\u001b[0mrepo=widgets",
+    "\u001b[0mowner-repo=acme/widgets",
+    "\u001b[0mowner-link=\u001b]8;;https://github.com/acme/widgets\u001b\\acme\u001b]8;;\u001b\\",
+    "\u001b[0mrepo-link=\u001b]8;;https://github.com/acme/widgets\u001b\\widgets\u001b]8;;\u001b\\",
+    "\u001b[0mowner-repo-link=\u001b]8;;https://github.com/acme/widgets\u001b\\acme/widgets\u001b]8;;\u001b\\",
+    "\u001b[0mowner-repo-hide=acme/widgets",
+    ""
+  ]
+}

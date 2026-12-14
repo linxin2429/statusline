@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mbranch=⎇ 无 Git",
+    "\u001b[0mowner=no remote",
+    "\u001b[0mfork=isFork: false",
+    "\u001b[0mpr=(无 PR)",
+    ""
+  ]
+}

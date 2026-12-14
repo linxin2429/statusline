@@ -1,0 +1,14 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mconflicts=⚠ 3",
+    "\u001b[0mconflicts-raw=3",
+    "\u001b[0mconflicts-char=X 3",
+    "\u001b[0mstatus=!+*",
+    "\u001b[0mstatus-sym=C+*",
+    "\u001b[0mstaged-files=S:3",
+    "\u001b[0munstaged-files=M:3",
+    "\u001b[0mclean=✗",
+    ""
+  ]
+}
