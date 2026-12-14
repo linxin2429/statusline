@@ -1,0 +1,1 @@
+{"name": "01-core-args-03", "description": "--config --version：先检查 --version，打印版本号", "args": ["--config", "--version"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}

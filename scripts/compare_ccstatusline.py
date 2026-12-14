@@ -12,6 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CASES = REPO_ROOT / 'tests' / 'ccstatusline' / 'cases'
 DEFAULT_ORIGINAL = Path.home() / '.bun/install/global/node_modules/ccstatusline-zh/dist/ccstatusline.js'
+DEFAULT_DEVIATIONS = REPO_ROOT / 'tests' / 'ccstatusline' / 'deviations.txt'
 
 # setup 脚本使用固定的 git 身份和时间，两次运行生成相同的提交哈希
 SETUP_GIT_ENV = {
@@ -57,7 +58,25 @@ def load_case(path):
     setup = case.get('setup')
     if setup is not None and not isinstance(setup, str):
         raise CaseError('setup 必须是字符串')
+    args = case.get('args', [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise CaseError('args 必须是字符串数组')
     return case
+
+
+def load_deviations(path):
+    # 每行“用例名<TAB>原因”，# 开头和空行忽略
+    deviations = {}
+    if not path.exists():
+        return deviations
+    for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        name, sep, reason = line.partition('\t')
+        if not sep or not name or not reason.strip():
+            raise SystemExit(f'{path}:{lineno}: 格式应为“用例名<TAB>原因”')
+        deviations[name] = reason.strip()
+    return deviations
 
 
 def encode_stdin(stdin):
@@ -133,7 +152,11 @@ def run_program(label, command, case, root, timeout):
     write_settings(settings_path, settings)
     if case.get('setup'):
         run_setup(substitute(case['setup'], mapping), root, env)
-    argv = [*command, '--config', str(settings_path)]
+    # args 追加在程序之后；其中没有 --config 时再追加 --config <settings.json>
+    extra = substitute(case.get('args', []), {**mapping, '$SETTINGS': str(settings_path)})
+    argv = [*command, *extra]
+    if '--config' not in extra:
+        argv += ['--config', str(settings_path)]
     code, out, err = run_detached(argv, root / 'work', env, encode_stdin(stdin), timeout)
     return {'label': label, 'code': code, 'stdout': out, 'stderr': err}
 
@@ -199,7 +222,10 @@ def main():
                         help='只运行文件名或 name 包含该子串的用例，可重复')
     parser.add_argument('--show', action='store_true', help='打印失败用例的差异和 stderr')
     parser.add_argument('--timeout', type=int, default=30, help='单次运行超时秒数')
+    parser.add_argument('--deviations', type=Path, default=DEFAULT_DEVIATIONS,
+                        help='已知偏差清单，其中的用例输出不同时记为 DEVIATION')
     args = parser.parse_args()
+    deviations = load_deviations(args.deviations)
 
     if shutil.which('systemd-run') is None:
         parser.error('需要 systemd-run（systemd 用户实例）来隔离 tty')
@@ -209,7 +235,7 @@ def main():
     if not case_files:
         parser.error(f'{args.cases} 下没有用例')
 
-    counts = {'PASS': 0, 'FAIL': 0, 'VOLATILE': 0, 'ERROR': 0}
+    counts = {'PASS': 0, 'FAIL': 0, 'DEVIATION': 0, 'VOLATILE': 0, 'ERROR': 0}
     with tempfile.TemporaryDirectory(prefix='ccsl-compare-') as tmp:
         root = Path(tmp)
         for path in case_files:
@@ -235,9 +261,10 @@ def main():
                 print_result(actual)
                 continue
             same = expected['stdout'] == actual['stdout'] and expected['code'] == actual['code']
-            status = 'PASS' if same else 'FAIL'
+            reason = deviations.get(path.stem) or deviations.get(case.get('name', ''))
+            status = 'PASS' if same else ('DEVIATION' if reason else 'FAIL')
             counts[status] += 1
-            print(f'{status:8} {path.name}')
+            print(f'{status:8} {path.name}' + (f'  ({reason})' if status == 'DEVIATION' else ''))
             if not same and args.show:
                 print_diff(expected, actual)
 

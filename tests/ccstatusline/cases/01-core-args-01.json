@@ -1,0 +1,1 @@
+{"name": "01-core-args-01", "description": "--version 早于其他参数：打印版本号，退出码 0", "args": ["--version"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}

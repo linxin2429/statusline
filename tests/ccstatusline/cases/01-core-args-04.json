@@ -1,0 +1,1 @@
+{"name": "01-core-args-04", "description": "--config 的下一个参数以 -- 开头：报错退出码 1", "args": ["--config", "--hook"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}

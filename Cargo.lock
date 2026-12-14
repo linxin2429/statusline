@@ -57,19 +57,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-token-rate"
-version = "0.1.0"
-dependencies = [
- "base64",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tungstenite",
- "unicode-general-category",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -383,6 +370,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "statusline"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite",
+ "unicode-general-category",
+ "unicode-width",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -446,6 +448,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "vcpkg"

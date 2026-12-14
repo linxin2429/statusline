@@ -1,0 +1,77 @@
+// 多个组共用的 widget 小工具：maxWidth 截断、标签、符号覆盖、进度条。
+
+use crate::claude::ansi;
+use crate::claude::fmt;
+use crate::claude::settings::Item;
+
+/// item.maxWidth 为正时带省略号截断
+pub fn apply_max_width(text: &str, item: &Item) -> String {
+    ansi::apply_max_width(text, item.max_width)
+}
+
+/// rawValue 时只输出值，否则 `标签 + 值`
+pub fn raw_or_labeled(item: &Item, label: &str, value: &str) -> String {
+    if item.raw_value() { value.to_string() } else { format!("{label}{value}") }
+}
+
+/// 符号覆盖：`item.character`（空串也是有效覆盖），否则默认符号
+pub fn symbol<'a>(item: &'a Item, default: &'a str) -> &'a str {
+    item.character.as_deref().unwrap_or(default)
+}
+
+/// 符号非空时为 `"<符号> "`
+pub fn symbol_prefix(item: &Item, default: &str) -> String {
+    let s = symbol(item, default);
+    if s.is_empty() { String::new() } else { format!("{s} ") }
+}
+
+/// 具名符号槽：`character` 槽同 [`symbol`]，其他槽取 `metadata[slot_id]`
+pub fn slot_symbol<'a>(item: &'a Item, slot_id: &str, default: &'a str) -> &'a str {
+    if slot_id == "character" { symbol(item, default) } else { item.metadata(slot_id).unwrap_or(default) }
+}
+
+fn bar(percent: f64, width: usize, cursor_percent: Option<f64>, filled_char: char) -> String {
+    let clamped = percent.clamp(0.0, 100.0);
+    let filled = fmt::round(clamped / 100.0 * width as f64) as usize;
+    let cursor = cursor_percent.map(|c| ((c.clamp(0.0, 100.0) / 100.0 * width as f64).floor() as usize).min(width.saturating_sub(1)));
+    (0..width)
+        .map(|i| {
+            if Some(i) == cursor {
+                '│'
+            } else if i < filled {
+                filled_char
+            } else {
+                '░'
+            }
+        })
+        .collect()
+}
+
+/// 计时进度条：`█` 已过、`░` 剩余，可选 `│` 光标
+pub fn timer_progress_bar(percent: f64, width: usize, cursor_percent: Option<f64>) -> String {
+    bar(percent, width, cursor_percent, '█')
+}
+
+/// 滑块：`▓` 已用、`░` 剩余，可选 `│` 光标（默认宽 10）
+pub fn slider_bar(percent: f64, width: usize, cursor_percent: Option<f64>) -> String {
+    bar(percent, width, cursor_percent, '▓')
+}
+
+/// 带方括号的用量进度条 `[███░░]`（百分比不做夹取）
+pub fn usage_progress_bar(percent: f64, width: usize) -> String {
+    let filled = (fmt::round(percent / 100.0 * width as f64).max(0.0) as usize).min(width);
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(width - filled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars() {
+        assert_eq!(timer_progress_bar(50.0, 4, None), "██░░");
+        assert_eq!(timer_progress_bar(50.0, 4, Some(100.0)), "██░│");
+        assert_eq!(slider_bar(25.0, 4, Some(50.0)), "▓░│░");
+        assert_eq!(usage_progress_bar(25.0, 4), "[█░░░]");
+    }
+}

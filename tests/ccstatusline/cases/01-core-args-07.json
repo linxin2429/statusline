@@ -1,0 +1,1 @@
+{"name": "01-core-args-07", "description": "无关的位置参数被忽略，--config 由用例给出", "args": ["extra", "--config", "$SETTINGS"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}
