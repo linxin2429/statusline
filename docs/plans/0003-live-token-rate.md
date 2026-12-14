@@ -8,13 +8,15 @@
 
 会话进入 `active` 时接入，离开 `active` 或 6 秒没有状态栏读取时退订并释放连接。`turn/completed` 只清空窗口，状态不变时开始的排队轮次也能采样。新会话首轮恢复失败时在仍为 `active` 期间短暂重试。没有共享 Daemon 时只显示状态文字。
 
-- [x] 检查现有状态栏、共享 Daemon 协议、隔离测试环境。
-- [x] 使用隔离虚拟环境、校验过的 o200k_base 词表和本机 Unix socket。窗口统计以首段正文到达为起点。
-- [x] 已启用。单元测试覆盖观察协议、MCP 服务和本地记录读取。`integration_test.py` 在隔离 Daemon 中覆盖身份、连续轮次、新会话首轮、命令同意与拒绝、动态工具、取消、租约与重连、无 Daemon、MCP 端到端和真实 TUI。
+## 实现
 
-实时统计使用本地 o200k_base，可能与模型实际词表不同。本机 58 条有官方计数的消息上误差中位数为 1.3%，按字符估算的方案为 17% 以上。分词和观察会话运行在每个 `CODEX_HOME` 共用的 `rate_service.py` 中，状态栏进程只负责界面和平均值，进程结构和内存见 0005。样本不足 1 秒或错过输出时不显示估算值。平均值在就绪时读取当前会话的官方计数与分段时间，依赖本地 SQLite 索引和 JSONL 格式，升级 Codex 后应重新运行集成测试。
+由 Rust 可执行文件的 `statusline codex` 子命令实现，源码在 `src/codex/`（MCP、状态树、平均值、观察端）和 `src/tokenizer/`（o200k_base 分词）。每个工作目录的状态栏进程自己观察会话并分词，词表在编译时嵌入可执行文件，多个进程共享页缓存。行为规格见 `docs/codex/01-provider.md`，进程结构、内存和进度见 0006。
 
-在本目录上两级的 statusline 目录运行：
+实时统计使用本地 o200k_base，可能与模型实际词表不同。本机 58 条有官方计数的消息上误差中位数为 1.3%，按字符估算的方案为 17% 以上。分词结果与 tiktoken 0.12.0 逐 token 一致。样本不足 1 秒或错过输出时不显示估算值。平均值在就绪时读取当前会话的官方计数与分段时间，依赖本地 SQLite 索引和 JSONL 格式，升级 Codex 后应重新运行集成测试。
 
-- 单元测试：`.venv/bin/python -EsB -m unittest -v`
-- 集成测试：`.venv/bin/python -EsB -m unittest -v integration_test`，需要 PATH 中的 `codex`，真实 TUI 用例需要 `tmux`。测试使用临时 `CODEX_HOME`、独立 Daemon 和回环地址上的模拟模型，约 1 分钟。
+## 验证
+
+构建与测试方法见仓库根目录的 `README.md`。
+
+- 单元测试（`cargo test --release`）覆盖观察协议、MCP 服务、本地记录读取和分词对照。
+- 集成测试（`integration_test.py`）在隔离 `CODEX_HOME`、独立 Daemon 和回环地址上的模拟模型中驱动 Rust 可执行文件，覆盖身份、连续轮次、新会话首轮、命令同意与拒绝、动态工具、取消、租约与重连、无 Daemon、多个状态栏进程并行、MCP 端到端和真实 TUI。需要 PATH 中的 `codex`，真实 TUI 用例需要 `tmux`，约 1.5 分钟。

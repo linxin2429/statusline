@@ -1,6 +1,6 @@
 # Codex 状态栏移植规格
 
-Rust 版以 `statusline codex` 子命令运行，行为等同当前 `provider.py` 与 `live_rate.py`，源码位于仓库根目录，实现时以它们为准。本文只写与 Python 版不同的地方和容易出错的细节。
+Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` 与 `src/tokenizer/`。行为等同已删除的 Python 版 `provider.py` 与 `live_rate.py`（见提交 07700bd），文中括号里的名称指 Python 版的对应函数。本文只写与 Python 版不同的地方和容易出错的细节。
 
 ## 进程结构
 
