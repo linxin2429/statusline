@@ -107,7 +107,7 @@ unsafe extern "C" {
     fn tzset();
 }
 
-/// 单元测试并行运行：指定时区的用例（会临时修改 TZ）先取得这把锁
+/// 单元测试并行运行：用到指定时区（会临时修改 TZ）或本地时区（经 localtime_r 读 TZ）的用例都先取得这把锁
 #[cfg(test)]
 pub static TZ_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

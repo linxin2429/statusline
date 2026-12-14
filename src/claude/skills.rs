@@ -1,7 +1,7 @@
 // 技能调用记录：`--hook` 模式写入，skills widget 读取。
 // 文件位置与格式沿用 ccstatusline（$HOME/.cache/ccstatusline/skills/skills-<session>.jsonl），两者的 hook 可以混用。
 
-use super::{paths, time};
+use super::{fmt, paths, time};
 use crate::sys;
 use serde_json::{Value, json};
 use std::fs;
@@ -39,8 +39,28 @@ fn metrics_at(path: &Path) -> SkillsMetrics {
     })
 }
 
+fn is_json_space(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+/// skill 与 session_id 都是字符串的记录，返回 skill
+fn parse_record(line: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(line) {
+        Ok(Value::Object(o)) => match (o.get("skill"), o.get("session_id")) {
+            (Some(Value::String(skill)), Some(Value::String(_))) => Some(skill.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn read_metrics(path: &Path) -> io::Result<SkillsMetrics> {
+    // 原版把整个文件 JS trim 后按 \n 切分、逐行 JSON.parse：只有第一个非空行开头和最后一个非空行结尾的
+    // JS 空白被去掉，其余行首尾只允许 JSON 空白
     let mut skills: Vec<String> = Vec::new();
+    // 结尾带非 JSON 空白的记录，只有它所在的行是最后一个非空行时才有效
+    let mut valid_if_last: Option<String> = None;
+    let mut first = true;
     let mut reader = BufReader::new(fs::File::open(path)?);
     let mut buf = Vec::new();
     loop {
@@ -49,16 +69,25 @@ fn read_metrics(path: &Path) -> io::Result<SkillsMetrics> {
             break;
         }
         let line = String::from_utf8_lossy(&buf);
-        let line = line.trim();
-        if line.is_empty() {
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        let body = fmt::js_trim(line);
+        if body.is_empty() {
             continue;
         }
-        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(line)
-            && let (Some(Value::String(skill)), Some(Value::String(_))) = (o.get("skill"), o.get("session_id"))
-        {
-            skills.push(skill.clone());
+        valid_if_last = None;
+        let lead = &line[..line.len() - line.trim_start_matches(fmt::is_js_space).len()];
+        let trail = &line[line.trim_end_matches(fmt::is_js_space).len()..];
+        if !std::mem::take(&mut first) && !is_json_space(lead) {
+            continue;
+        }
+        let Some(skill) = parse_record(body) else { continue };
+        if is_json_space(trail) {
+            skills.push(skill);
+        } else {
+            valid_if_last = Some(skill);
         }
     }
+    skills.extend(valid_if_last);
     let mut unique: Vec<String> = Vec::new();
     for skill in skills.iter().rev() {
         if !skill.is_empty() && !unique.contains(skill) {
@@ -77,7 +106,7 @@ fn slash_command(prompt: &str) -> Option<&str> {
     }
     match rest[end..].chars().next() {
         None => Some(&rest[..end]),
-        Some(c) if c.is_whitespace() => Some(&rest[..end]),
+        Some(c) if fmt::is_js_space(c) => Some(&rest[..end]),
         Some(_) => None,
     }
 }
@@ -95,9 +124,6 @@ fn truthy(v: &Value) -> bool {
 /// `--hook` 模式：从 hook 输入中识别技能调用（PreToolUse 的 Skill 工具、UserPromptSubmit 的斜杠命令）并追加一条记录。
 /// 输入不是可识别的 hook 事件时什么都不做；写文件失败时返回错误。
 pub fn handle_hook_input(input: &str) -> io::Result<()> {
-    if input.trim().is_empty() {
-        return Ok(());
-    }
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(input) else {
         return Ok(());
     };
@@ -150,6 +176,26 @@ mod tests {
         assert_eq!(slash_command(" /x"), None);
         assert_eq!(slash_command("/"), None);
         assert_eq!(slash_command("/x\u{3000}y"), Some("x"));
+        assert_eq!(slash_command("/x\u{FEFF}y"), Some("x"));
+        assert_eq!(slash_command("/x\u{85}y"), None);
+    }
+
+    #[test]
+    fn record_lines_follow_js_trim_and_json_parse() {
+        let rec = |s: &str| format!(r#"{{"skill":"{s}","session_id":"s"}}"#);
+        let file = std::env::temp_dir().join(format!("statusline-skills-{}-js.jsonl", std::process::id()));
+        let read = |content: &str| {
+            fs::write(&file, content).unwrap();
+            let m = metrics_at(&file);
+            fs::remove_file(&file).unwrap();
+            m
+        };
+        // 第一行开头的 BOM 与最后一行结尾的 NBSP 被整体 trim 去掉；中间行开头的 NBSP、结尾的 U+0085 使 JSON.parse 失败
+        let m = read(&format!("\u{FEFF}{}\n\u{a0}{}\n{}\u{85}\n {}\r\n{}\u{a0}\n \n", rec("a"), rec("b"), rec("c"), rec("d"), rec("e")));
+        assert_eq!((m.total_invocations, m.unique_skills), (3, vec!["e".to_string(), "d".to_string(), "a".to_string()]));
+        // 结尾带 NBSP 的行不是最后一行时无效
+        let m = read(&format!("{}\u{a0}\n{}\n", rec("a"), rec("b")));
+        assert_eq!((m.total_invocations, m.last_skill), (1, Some("b".to_string())));
     }
 
     #[test]

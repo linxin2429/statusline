@@ -7,6 +7,11 @@ use std::path::Path;
 
 pub const CURRENT_VERSION: f64 = 3.0;
 
+/// 渲染器按类型特殊处理的 widget
+pub const SEPARATOR: &str = "separator";
+pub const FLEX_SEPARATOR: &str = "flex-separator";
+pub const CUSTOM_COMMAND: &str = "custom-command";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dim {
     Bool(bool),
@@ -80,6 +85,24 @@ impl Item {
 
     pub fn exclude_from_auto_align(&self) -> bool {
         self.exclude_from_auto_align == Some(true)
+    }
+
+    pub fn is_separator(&self) -> bool {
+        self.widget_type == SEPARATOR
+    }
+
+    pub fn is_flex_separator(&self) -> bool {
+        self.widget_type == FLEX_SEPARATOR
+    }
+
+    /// 分隔符或 flex 分隔符：只影响布局，不渲染内容
+    pub fn is_layout(&self) -> bool {
+        self.is_separator() || self.is_flex_separator()
+    }
+
+    /// 开启 preserveColors 的 custom-command：保留命令输出自带的颜色
+    pub fn keeps_command_colors(&self) -> bool {
+        self.widget_type == CUSTOM_COMMAND && self.preserve_colors()
     }
 }
 
@@ -422,7 +445,7 @@ fn migrate_v1_to_v2(data: &Map<String, Value>) -> Map<String, Value> {
                     .iter()
                     .filter_map(Value::as_object)
                     .filter(|item| item.get("type").is_some_and(Value::is_string))
-                    .filter(|item| !(strip_separators && item.get("type").and_then(Value::as_str) == Some("separator")))
+                    .filter(|item| !(strip_separators && item.get("type").and_then(Value::as_str) == Some(SEPARATOR)))
                     .enumerate()
                     .map(|(i, item)| {
                         let mut copy = item.clone();

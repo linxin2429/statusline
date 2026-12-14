@@ -56,7 +56,7 @@ fn resolve_stop(stop: &str) -> Option<Rgb> {
 
 /// `gradient:<预设名>` 或 `gradient:<色1>,<色2>…`（也可用 `-` 分隔），至少两个有效色标
 pub fn parse_gradient_spec(value: Option<&str>) -> Option<Vec<Rgb>> {
-    let body = value?.strip_prefix(PREFIX)?.trim();
+    let body = fmt::js_trim(value?.strip_prefix(PREFIX)?);
     if body.is_empty() {
         return None;
     }
@@ -65,7 +65,7 @@ pub fn parse_gradient_spec(value: Option<&str>) -> Option<Vec<Rgb>> {
         Some((_, preset)) => preset.iter().filter_map(|s| resolve_stop(s)).collect(),
         None => {
             let sep = if body.contains(',') { ',' } else { '-' };
-            body.split(sep).map(str::trim).filter(|s| !s.is_empty()).filter_map(resolve_stop).collect()
+            body.split(sep).map(fmt::js_trim).filter(|s| !s.is_empty()).filter_map(resolve_stop).collect()
         }
     };
     if stops.len() >= 2 { Some(stops) } else { None }
@@ -165,7 +165,7 @@ pub fn apply_gradient_to_text(text: &str, stops: &[Rgb], level: ColorLevel) -> S
             continue;
         }
         let c = text[i..].chars().next().expect("字符边界");
-        if !c.is_whitespace() {
+        if !fmt::is_js_space(c) {
             visible += 1;
         }
         i += c.len_utf8();
@@ -184,7 +184,7 @@ pub fn apply_gradient_to_text(text: &str, stops: &[Rgb], level: ColorLevel) -> S
             continue;
         }
         let c = text[i..].chars().next().expect("字符边界");
-        if !c.is_whitespace() {
+        if !fmt::is_js_space(c) {
             out.push_str(&gradient_code_at(stops, index as f64 / denominator, level));
             index += 1;
         }
@@ -208,23 +208,15 @@ pub fn apply_line_gradient_segment(
     let denominator = (total_width - 1) as f64;
     let mut out = String::with_capacity(text.len() * 4);
     let mut column = start_column;
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(esc) = ansi::parse_escape(text, i) {
-            out.push_str(&text[i..esc.end]);
-            i = esc.end;
-            continue;
+    for piece in ansi::pieces(text) {
+        match piece {
+            ansi::Piece::Escape(seq, _) => out.push_str(seq),
+            ansi::Piece::Cluster(cluster) => {
+                out.push_str(&gradient_code_at(stops, column as f64 / denominator, level));
+                out.push_str(cluster);
+                column += width::cluster_width(cluster);
+            }
         }
-        // 簇不跨越下一个转义序列
-        let mut seg_end = i;
-        while seg_end < text.len() && ansi::parse_escape(text, seg_end).is_none() {
-            seg_end += text[seg_end..].chars().next().expect("字符边界").len_utf8();
-        }
-        let end = i + width::cluster_end(&text[i..seg_end], 0);
-        out.push_str(&gradient_code_at(stops, column as f64 / denominator, level));
-        out.push_str(&text[i..end]);
-        column += width::cluster_width(&text[i..end]);
-        i = end;
     }
     (out, column)
 }
@@ -248,6 +240,18 @@ mod tests {
         assert!(parse_gradient_spec(Some("gradient:ff0000")).is_none());
         assert!(parse_gradient_spec(Some("gradient:  ")).is_none());
         assert!(parse_gradient_spec(Some("red")).is_none());
+        assert_eq!(parse_gradient_spec(Some("gradient:\u{FEFF}ff0000,\u{FEFF}00ff00")).unwrap().len(), 2);
+        assert!(parse_gradient_spec(Some("gradient:ff0000,\u{85}00ff00")).is_none());
+    }
+
+    #[test]
+    fn text_gradient_skips_js_spaces() {
+        let stops = parse_gradient_spec(Some("gradient:ff0000,0000ff")).unwrap();
+        assert_eq!(apply_gradient_to_text("\u{FEFF} ", &stops, ColorLevel::Truecolor), "\u{FEFF} ");
+        assert_eq!(
+            apply_gradient_to_text("\u{85}\u{FEFF}a", &stops, ColorLevel::Truecolor),
+            "\x1b[38;2;255;0;0m\u{85}\u{FEFF}\x1b[38;2;0;0;255ma"
+        );
     }
 
     #[test]

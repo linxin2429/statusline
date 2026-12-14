@@ -5,19 +5,7 @@ use crate::claude::fmt;
 use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
 
-/// JS `\s` 与 `String.prototype.trim` 的空白字符集（与 `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
-pub fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
-/// JS `String.prototype.trim()`
-pub fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_space)
-}
+pub use crate::claude::fmt::{is_js_space, js_trim};
 
 /// `resolveGitCwd`：stdin 的 cwd、workspace.current_dir、workspace.project_dir 中第一个 trim 后非空的原字符串
 pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {
@@ -118,12 +106,6 @@ pub fn percent_decode(s: &str) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::claude::widgets::testing::Fixture;
-
-    #[test]
-    fn js_space() {
-        assert_eq!(js_trim("\u{FEFF} a \u{3000}\r\n"), "a");
-        assert_eq!(js_trim("\u{85}a"), "\u{85}a");
-    }
 
     #[test]
     fn cwd_priority() {

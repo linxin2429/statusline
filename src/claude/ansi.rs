@@ -80,6 +80,47 @@ fn may_contain_escape(s: &str) -> bool {
     s.contains(ESC) || s.contains(C1_CSI) || s.contains(C1_OSC)
 }
 
+/// 从 `from` 起下一个转义序列的起点（`parse_escape` 只在这三个字符处成立），没有时为 `s.len()`
+fn next_escape_start(s: &str, from: usize) -> usize {
+    s[from..].find([ESC, C1_CSI, C1_OSC]).map_or(s.len(), |p| from + p)
+}
+
+/// 文本切分出的一段：转义序列或显示簇
+pub enum Piece<'a> {
+    Escape(&'a str, Escape),
+    Cluster(&'a str),
+}
+
+/// 依次切出转义序列与显示簇；显示簇不跨越下一个转义序列
+pub struct Pieces<'a> {
+    s: &'a str,
+    i: usize,
+    next_escape: usize,
+}
+
+pub fn pieces(s: &str) -> Pieces<'_> {
+    Pieces { s, i: 0, next_escape: next_escape_start(s, 0) }
+}
+
+impl<'a> Iterator for Pieces<'a> {
+    type Item = Piece<'a>;
+
+    fn next(&mut self) -> Option<Piece<'a>> {
+        let start = self.i;
+        if start >= self.s.len() {
+            return None;
+        }
+        if start == self.next_escape {
+            let esc = parse_escape(self.s, start).expect("转义序列起点");
+            self.i = esc.end;
+            self.next_escape = next_escape_start(self.s, esc.end);
+            return Some(Piece::Escape(&self.s[start..esc.end], esc));
+        }
+        self.i = start + width::cluster_end(&self.s[start..self.next_escape], 0);
+        Some(Piece::Cluster(&self.s[start..self.i]))
+    }
+}
+
 /// ansi.ts `getVisibleText`：删除所有转义序列
 pub fn visible_text(s: &str) -> Cow<'_, str> {
     if !may_contain_escape(s) {
@@ -143,35 +184,28 @@ pub fn truncate_styled(text: &str, max_width: f64, ellipsis: bool) -> String {
     let target = (max_width - ellipsis_width).max(0.0);
     let mut out = String::new();
     let mut width = 0.0;
-    let mut i = 0;
     let mut truncated = false;
     let mut open_osc8: Option<OscTerminator> = None;
-    while i < text.len() {
-        if let Some(esc) = parse_escape(text, i) {
-            out.push_str(&text[i..esc.end]);
-            i = esc.end;
-            match esc.osc8 {
-                Some((Osc8Action::Open, t)) => open_osc8 = Some(t),
-                Some((Osc8Action::Close, _)) => open_osc8 = None,
-                None => {}
+    for piece in pieces(text) {
+        match piece {
+            Piece::Escape(seq, esc) => {
+                out.push_str(seq);
+                match esc.osc8 {
+                    Some((Osc8Action::Open, t)) => open_osc8 = Some(t),
+                    Some((Osc8Action::Close, _)) => open_osc8 = None,
+                    None => {}
+                }
             }
-            continue;
+            Piece::Cluster(cluster) => {
+                let w = width::cluster_width(cluster) as f64;
+                if width + w > target {
+                    truncated = true;
+                    break;
+                }
+                out.push_str(cluster);
+                width += w;
+            }
         }
-        // 显示簇不跨越下一个转义序列
-        let mut seg_end = i;
-        while seg_end < text.len() && parse_escape(text, seg_end).is_none() {
-            seg_end += text[seg_end..].chars().next().expect("字符边界").len_utf8();
-        }
-        let segment = &text[i..seg_end];
-        let end = width::cluster_end(segment, 0);
-        let w = width::cluster_width(&segment[..end]) as f64;
-        if width + w > target {
-            truncated = true;
-            break;
-        }
-        out.push_str(&segment[..end]);
-        width += w;
-        i += end;
     }
     if !truncated {
         return text.to_string();
@@ -206,6 +240,16 @@ mod tests {
         assert_eq!(visible_text("a\u{9b}31mb"), "ab");
         assert_eq!(visible_text("a\x1b[12"), "a");
         assert_eq!(strip_sgr("\x1b[1;31mx\x1b[0m\x1b[?25h"), "x\x1b[?25h");
+    }
+
+    #[test]
+    fn pieces_stop_at_escapes() {
+        let parts: Vec<&str> = pieces("ae\u{301}\x1b[1m\u{301}x\u{200D}\x1b]8;;u\x07👍🏽\u{9b}0m")
+            .map(|p| match p {
+                Piece::Escape(s, _) | Piece::Cluster(s) => s,
+            })
+            .collect();
+        assert_eq!(parts, vec!["a", "e\u{301}", "\x1b[1m", "\u{301}", "x\u{200D}", "\x1b]8;;u\x07", "👍🏽", "\u{9b}0m"]);
     }
 
     #[test]

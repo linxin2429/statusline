@@ -55,17 +55,18 @@ pub fn detect_width() -> Option<i64> {
     if let Some(w) = positive_env("CCSTATUSLINE_WIDTH") {
         return Some(w);
     }
-    let mut pid = std::process::id() as i64;
-    for _ in 0..8 {
-        let Some(stat) = read_stat(pid) else { break };
-        if stat.ppid <= 0 {
-            break;
-        }
-        pid = stat.ppid;
-        let Some(parent) = read_stat(pid) else { continue };
-        let Some(device) = tty_device(parent.tty_nr) else { continue };
-        if let Some(cols) = sys::tty_columns(&device) {
-            return Some(cols as i64);
+    if let Some(mut stat) = read_stat(std::process::id() as i64) {
+        for _ in 0..8 {
+            if stat.ppid <= 0 {
+                break;
+            }
+            let Some(parent) = read_stat(stat.ppid) else { break };
+            if let Some(device) = tty_device(parent.tty_nr)
+                && let Some(cols) = sys::tty_columns(&device)
+            {
+                return Some(cols as i64);
+            }
+            stat = parent;
         }
     }
     positive_env("COLUMNS")

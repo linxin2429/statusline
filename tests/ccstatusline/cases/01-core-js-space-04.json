@@ -1,0 +1,1 @@
+{"name": "01-core-js-space-04", "description": "stdin 只有 JS 空白（含 U+FEFF）：没有输入，退出码 1", "settings": {"version": 3, "colorLevel": 0, "lines": [[{"id": "1", "type": "session-cost"}]]}, "stdin": " ﻿\n", "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}
