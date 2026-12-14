@@ -9,7 +9,6 @@ use super::gradient;
 use super::settings::{Dim, FlexMode, Item, Merge, PaddingSide, Settings};
 use super::widgets;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 /// 预渲染结果（与该行的 item 一一对应）
 pub struct PreRendered {
@@ -23,10 +22,6 @@ pub struct LineIndices {
     pub global_separator_index: usize,
     pub global_powerline_theme_index: usize,
     pub global_powerline_start_cap_index: usize,
-}
-
-fn is_layout(item: &Item) -> bool {
-    item.widget_type == "separator" || item.widget_type == "flex-separator"
 }
 
 /// JS 真值的字符串选项（`undefined` 与 `""` 为假）
@@ -53,7 +48,7 @@ pub fn pre_render_all(ctx: &RenderContext) -> Result<Vec<Vec<PreRendered>>, Rend
     for line in &ctx.settings.lines {
         let mut out = Vec::with_capacity(line.len());
         for item in line {
-            if is_layout(item) || widgets::lookup(&item.widget_type).is_none() {
+            if item.is_layout() || widgets::lookup(&item.widget_type).is_none() {
                 out.push(PreRendered { content: String::new(), plain_length: 0 });
                 continue;
             }
@@ -98,7 +93,7 @@ pub fn render_lines(ctx: &RenderContext) -> Result<Vec<String>, RenderError> {
 /// `hasNextRenderedWidgetBeforeSeparator`
 fn has_next_rendered_before_separator(items: &[Item], pre: &[PreRendered], index: usize) -> bool {
     for j in index + 1..items.len() {
-        if is_layout(&items[j]) {
+        if items[j].is_layout() {
             return false;
         }
         if !pre[j].content.is_empty() {
@@ -119,7 +114,7 @@ pub fn calculate_max_widths(lines: &[Vec<PreRendered>], settings: &Settings) -> 
         let rendered: Vec<(usize, bool, bool, bool)> = items
             .iter()
             .enumerate()
-            .filter(|(i, item)| !is_layout(item) && !pre[*i].content.is_empty())
+            .filter(|(i, item)| !item.is_layout() && !pre[*i].content.is_empty())
             .map(|(i, item)| {
                 let merges = item.merges() && has_next_rendered_before_separator(items, pre, i);
                 (pre[i].plain_length, merges, item.merge == Some(Merge::NoPadding), item.exclude_from_auto_align())
@@ -240,9 +235,9 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
     let mut elements: Vec<Element> = Vec::new();
     let mut has_flex = false;
     for (i, item) in items.iter().enumerate() {
-        if item.widget_type == "separator" {
+        if item.is_separator() {
             let has_content_before =
-                items[..i].iter().zip(pre).rposition(|(it, _)| !is_layout(it)).is_some_and(|j| !pre[j].content.is_empty());
+                items[..i].iter().zip(pre).rposition(|(it, _)| !it.is_layout()).is_some_and(|j| !pre[j].content.is_empty());
             if !has_content_before {
                 continue;
             }
@@ -254,7 +249,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
             let mut dim = item.dim;
             if settings.inherit_separator_colors && i > 0 && truthy(&item.color).is_none() && truthy(&item.background_color).is_none() {
                 let prev = &items[i - 1];
-                if !is_layout(prev) {
+                if !prev.is_layout() {
                     color = Some(truthy(&prev.color).unwrap_or_else(|| widgets::default_color(&prev.widget_type)));
                     bg = prev.background_color.as_deref();
                     bold = prev.bold();
@@ -264,7 +259,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
             elements.push(Element { content: paint(&formatted, color, bg, bold, dim), kind: ElementKind::Separator, item });
             continue;
         }
-        if item.widget_type == "flex-separator" {
+        if item.is_flex_separator() {
             elements.push(Element { content: "FLEX".to_string(), kind: ElementKind::Flex, item });
             has_flex = true;
             continue;
@@ -274,7 +269,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
             continue;
         }
         let default_color = widgets::default_color(&item.widget_type);
-        let content = if item.widget_type == "custom-command" && item.preserve_colors() {
+        let content = if item.keeps_command_colors() {
             match item.max_width {
                 Some(mw) if mw > 0.0 && ansi::visible_width(text) as f64 > mw => ansi::truncate_styled(text, mw, false),
                 _ => text.clone(),
@@ -305,7 +300,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         {
             if settings.inherit_separator_colors {
                 let mut color = truthy(&prev.item.color);
-                if color.is_none() && !is_layout(prev.item) {
+                if color.is_none() && !prev.item.is_layout() {
                     color = Some(widgets::default_color(&prev.item.widget_type));
                 }
                 finals.push(paint(sep, color, prev.item.background_color.as_deref(), prev.item.bold(), prev.item.dim));
@@ -373,7 +368,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
     Ok(line)
 }
 
-/// powerline 模式的 widget 元素
+/// powerline 模式的 widget 元素（padding、merge、主题与前景覆盖都已应用）
 struct PlElement<'a> {
     content: String,
     bg: Option<String>,
@@ -381,12 +376,6 @@ struct PlElement<'a> {
     merges_with_next: bool,
     original_index: usize,
     item: &'a Item,
-}
-
-impl PlElement<'_> {
-    fn preserve_colors(&self) -> bool {
-        self.item.widget_type == "custom-command" && self.item.preserve_colors()
-    }
 }
 
 const FLEX_SENTINEL: &str = "\x01FLEX_SEP\x01";
@@ -398,31 +387,35 @@ fn render_powerline(
     pre: &[PreRendered],
     max_widths: &[usize],
 ) -> Result<String, RenderError> {
-    let settings = ctx.settings;
-    let config = &settings.powerline;
-    let colors: &Colors = &ctx.colors;
-    let level = colors.level;
-    let separators = &config.separators;
-    let start_caps = &config.start_caps;
-    let end_caps = &config.end_caps;
-    let start_cap_index = indices.global_powerline_start_cap_index;
-    let cap = |caps: &Vec<String>, offset: usize| -> String {
-        if caps.is_empty() { String::new() } else { caps[(start_cap_index + offset) % caps.len()].clone() }
-    };
-    let theme = config.theme.as_deref().filter(|t| !t.is_empty() && *t != "custom").and_then(|t| colors::powerline_theme(t, level));
-    let fg_override = active_override(&settings.override_foreground_color);
-    let gradient_stops = gradient::parse_gradient_spec(settings.override_foreground_color.as_deref());
-
-    if items.iter().all(is_layout) {
+    if items.iter().all(Item::is_layout) {
         return Ok(String::new());
     }
     let terminal_width = effective_terminal_width(ctx)?;
+    let mut elements = powerline_elements(items, ctx, indices, pre);
+    if elements.is_empty() {
+        return Ok(String::new());
+    }
+    let segments = Segments::new(items, &elements);
+    if ctx.settings.powerline.auto_align {
+        auto_align(&mut elements, max_widths);
+    }
+    let line = write_powerline(ctx, indices, &elements, &segments);
+    Ok(fit_powerline(line, segments.total_flex, terminal_width))
+}
+
+/// 构造 powerline 元素：合并时省略相邻的 padding，按主题与前景覆盖确定颜色
+fn powerline_elements<'a>(items: &'a [Item], ctx: &RenderContext, indices: &LineIndices, pre: &[PreRendered]) -> Vec<PlElement<'a>> {
+    let settings = ctx.settings;
+    let config = &settings.powerline;
+    let theme =
+        config.theme.as_deref().filter(|t| !t.is_empty() && *t != "custom").and_then(|t| colors::powerline_theme(t, ctx.colors.level));
+    let fg_override = active_override(&settings.override_foreground_color);
     let mut theme_index = if config.continue_theme_across_lines { indices.global_powerline_theme_index } else { 0 };
 
     let can_merge_with_next = |index: usize| items[index].merges() && has_next_rendered_before_separator(items, pre, index);
     let previous_rendered = |index: usize| -> Option<usize> {
         for j in (0..index).rev() {
-            if is_layout(&items[j]) {
+            if items[j].is_layout() {
                 return None;
             }
             if !pre[j].content.is_empty() {
@@ -436,11 +429,11 @@ fn render_powerline(
     let (side_lead, side_trail) = padding_sides(padding, settings.default_padding_side);
     let mut elements: Vec<PlElement> = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        if is_layout(item) || pre[i].content.is_empty() {
+        if item.is_layout() || pre[i].content.is_empty() {
             continue;
         }
         let mut text = Cow::Borrowed(pre[i].content.as_str());
-        let preserve = item.widget_type == "custom-command" && item.preserve_colors();
+        let preserve = item.keeps_command_colors();
         if fg_override.is_some() && preserve {
             text = Cow::Owned(ansi::strip_sgr(&text));
         }
@@ -466,219 +459,267 @@ fn render_powerline(
         }
         elements.push(PlElement { content, bg, fg, merges_with_next: merges, original_index: i, item });
     }
-    if elements.is_empty() {
-        return Ok(String::new());
-    }
+    elements
+}
 
-    // 段与 flex 占位
-    let rendered_by_original: HashMap<usize, usize> = elements.iter().enumerate().map(|(k, e)| (e.original_index, k)).collect();
-    let mut flex_after: HashMap<usize, usize> = HashMap::new();
-    let mut start_cap_before: HashMap<usize, usize> = HashMap::new();
-    let mut segment_of: HashMap<usize, usize> = HashMap::new();
-    let mut leading_flex = 0;
-    let mut total_flex = 0;
-    let mut last_rendered: Option<usize> = None;
-    let mut pending_flex = 0;
-    let mut segment = 0;
-    let mut has_segment = false;
-    for (i, item) in items.iter().enumerate() {
-        if item.widget_type == "separator" {
-            continue;
-        }
-        if item.widget_type == "flex-separator" {
-            total_flex += 1;
-            match last_rendered {
-                None => leading_flex += 1,
-                Some(r) => {
-                    pending_flex += 1;
-                    *flex_after.entry(r).or_insert(0) += 1;
+/// flex 分隔符把一行分成若干段，每段各有首尾端帽
+struct Segments {
+    /// 第一个元素之前的 flex 数
+    leading_flex: usize,
+    total_flex: usize,
+    /// 各元素之后紧跟的 flex 数
+    flex_after: Vec<usize>,
+    /// 各元素所在段的序号
+    segment_of: Vec<usize>,
+    /// 各元素是否是所在段的第一个元素
+    starts_segment: Vec<bool>,
+}
+
+impl Segments {
+    fn new(items: &[Item], elements: &[PlElement]) -> Self {
+        let n = elements.len();
+        let mut s =
+            Segments { leading_flex: 0, total_flex: 0, flex_after: vec![0; n], segment_of: vec![0; n], starts_segment: vec![false; n] };
+        // 下一个要遇到的元素
+        let mut next: usize = 0;
+        let mut pending_flex = false;
+        let mut segment = 0;
+        for (i, item) in items.iter().enumerate() {
+            if item.is_flex_separator() {
+                s.total_flex += 1;
+                match next.checked_sub(1) {
+                    None => s.leading_flex += 1,
+                    Some(last) => {
+                        pending_flex = true;
+                        s.flex_after[last] += 1;
+                    }
                 }
+                continue;
             }
-            continue;
-        }
-        if let Some(&r) = rendered_by_original.get(&i) {
-            if !has_segment {
-                start_cap_before.insert(r, segment);
-                pending_flex = 0;
-                has_segment = true;
-            } else if pending_flex > 0 {
+            if !elements.get(next).is_some_and(|e| e.original_index == i) {
+                continue;
+            }
+            if next == 0 {
+                s.starts_segment[next] = true;
+            } else if pending_flex {
                 segment += 1;
-                start_cap_before.insert(r, segment);
-                pending_flex = 0;
+                s.starts_segment[next] = true;
             }
-            segment_of.insert(r, segment);
-            last_rendered = Some(r);
+            pending_flex = false;
+            s.segment_of[next] = segment;
+            next += 1;
         }
+        s
     }
+}
 
-    if config.auto_align {
-        let mut pos = 0;
-        let mut i = 0;
-        while i < elements.len() {
-            if elements[i].item.exclude_from_auto_align() {
-                break;
-            }
-            let prev_merged = i > 0 && elements[i - 1].merges_with_next;
-            if !prev_merged {
-                if let Some(&max_width) = max_widths.get(pos) {
-                    let mut combined = ansi::visible_width(&elements[i].content);
-                    let mut j = i;
-                    while j + 1 < elements.len() && elements[j].merges_with_next {
-                        j += 1;
-                        combined += ansi::visible_width(&elements[j].content);
-                    }
-                    if max_width > combined {
-                        elements[j].content.push_str(&" ".repeat(max_width - combined));
-                    }
-                    i = j;
+/// autoAlign：各列补空格到 `max_widths` 的宽度（合并的元素算作一列，遇到 excludeFromAutoAlign 为止）
+fn auto_align(elements: &mut [PlElement], max_widths: &[usize]) {
+    let mut pos = 0;
+    let mut i = 0;
+    while i < elements.len() {
+        if elements[i].item.exclude_from_auto_align() {
+            break;
+        }
+        let prev_merged = i > 0 && elements[i - 1].merges_with_next;
+        if !prev_merged {
+            if let Some(&max_width) = max_widths.get(pos) {
+                let mut combined = ansi::visible_width(&elements[i].content);
+                let mut j = i;
+                while j + 1 < elements.len() && elements[j].merges_with_next {
+                    j += 1;
+                    combined += ansi::visible_width(&elements[j].content);
                 }
-                pos += 1;
+                if max_width > combined {
+                    elements[j].content.push_str(&" ".repeat(max_width - combined));
+                }
+                i = j;
             }
-            i += 1;
+            pos += 1;
+        }
+        i += 1;
+    }
+}
+
+/// 元素的 bold/dim 与其后各处的复位序列。
+/// 元素之后紧跟分隔符或端帽时 bold 延续到它们，dim 总在元素内容之后复位
+#[derive(Clone, Copy)]
+struct Weight {
+    bold: bool,
+    dim: bool,
+}
+
+impl Weight {
+    /// 元素内容之后；`followed`：后面紧跟分隔符或端帽
+    fn reset_after_content(self, followed: bool) -> &'static str {
+        if self.dim && self.bold && followed {
+            "\x1b[22;1m"
+        } else if self.dim || (self.bold && !followed) {
+            "\x1b[22m"
+        } else {
+            ""
         }
     }
 
-    let gradient_width: usize = match &gradient_stops {
-        Some(_) if level != ColorLevel::Ansi16 => {
-            elements.iter().filter(|e| !e.preserve_colors()).map(|e| ansi::visible_width(&e.content)).sum()
-        }
-        _ => 0,
-    };
-    let mut gradient_column = 0;
-    let fg_code = |name: Option<&str>| colors.ansi_code(name, false);
-    let bg_code = |name: Option<&str>| colors.ansi_code(name, true);
-    let cap_with_bg = |out: &mut String, cap_text: &str, bg: Option<&str>| match bg {
+    /// 分隔符或行尾端帽之后
+    fn reset_after_trailer(self) -> &'static str {
+        if self.bold || self.dim { "\x1b[22m" } else { "" }
+    }
+
+    /// flex 之前的端帽之后
+    fn reset_before_flex(self) -> &'static str {
+        if self.bold { "\x1b[22m" } else { "" }
+    }
+}
+
+/// 前景渐变覆盖：跨元素按列连续着色（保留命令颜色的元素不参与）
+struct LineGradient {
+    stops: Vec<gradient::Rgb>,
+    width: usize,
+    column: usize,
+}
+
+/// 第 `segment` 段的端帽（端帽序号跨行延续）
+fn cap<'a>(caps: &'a [String], indices: &LineIndices, segment: usize) -> &'a str {
+    if caps.is_empty() { "" } else { &caps[(indices.global_powerline_start_cap_index + segment) % caps.len()] }
+}
+
+/// 端帽：有背景时前景取该背景色
+fn push_cap(out: &mut String, colors: &Colors, cap: &str, bg: Option<&str>) {
+    if cap.is_empty() {
+        return;
+    }
+    match bg {
         Some(bg) => {
-            out.push_str(&fg_code(colors::bg_to_fg(Some(bg)).as_deref()));
-            out.push_str(cap_text);
+            out.push_str(&colors.ansi_code(colors::bg_to_fg(Some(bg)).as_deref(), false));
+            out.push_str(cap);
             out.push_str("\x1b[39m");
         }
-        None => out.push_str(cap_text),
-    };
+        None => out.push_str(cap),
+    }
+}
 
-    let mut result = FLEX_SENTINEL.repeat(leading_flex);
-    let mut local_separator_index = 0;
-    let n = elements.len();
-    for i in 0..n {
-        let el = &elements[i];
-        let next = elements.get(i + 1);
-        let bold = settings.global_bold || el.item.bold();
-        let dim = el.item.dim == Some(Dim::Bool(true));
-        let needs_separator = i + 1 < n && !separators.is_empty() && !el.merges_with_next;
-        let flex_count_after = flex_after.get(&i).copied().unwrap_or(0);
-        let segment_offset = segment_of.get(&i).copied().unwrap_or(0);
-        let is_last = i == n - 1;
-        let has_end_cap_after = !cap(end_caps, segment_offset).is_empty() && (flex_count_after > 0 || is_last);
-        let el_bg = truthy(&el.bg);
-        let el_fg = truthy(&el.fg);
-        if let Some(&offset) = start_cap_before.get(&i) {
-            let start = cap(start_caps, offset);
-            if !start.is_empty() {
-                cap_with_bg(&mut result, &start, el_bg);
-            }
+/// 元素文本及其后的颜色复位；保留命令颜色的元素只加背景，之后全部复位
+fn push_element(out: &mut String, colors: &Colors, el: &PlElement, weight: Weight, followed: bool, gradient: Option<&mut LineGradient>) {
+    let bg = truthy(&el.bg);
+    if el.item.keeps_command_colors() {
+        if bg.is_some() {
+            out.push_str(&colors.ansi_code(bg, true));
         }
-        let preserve = el.preserve_colors();
-        if bold && !preserve {
-            result.push_str("\x1b[1m");
+        out.push_str(&el.content);
+        out.push_str("\x1b[0m");
+        return;
+    }
+    if weight.bold {
+        out.push_str("\x1b[1m");
+    }
+    if weight.dim {
+        out.push_str("\x1b[2m");
+    }
+    let text = if el.item.dim == Some(Dim::Parens) {
+        Cow::Owned(colors::apply_parens_dim(&el.content, weight.bold))
+    } else {
+        Cow::Borrowed(el.content.as_str())
+    };
+    let fg = truthy(&el.fg);
+    if fg.is_some() && gradient.is_none() {
+        out.push_str(&colors.ansi_code(fg, false));
+    }
+    if bg.is_some() {
+        out.push_str(&colors.ansi_code(bg, true));
+    }
+    match gradient {
+        Some(g) => {
+            let (painted, next_column) = gradient::apply_line_gradient_segment(&text, &g.stops, colors.level, g.column, g.width);
+            out.push_str(&painted);
+            g.column = next_column;
         }
-        if dim && !preserve {
-            result.push_str("\x1b[2m");
-        }
-        let text_stops = if !preserve && gradient_width > 1 { gradient_stops.as_deref() } else { None };
-        let styled = if el.item.dim == Some(Dim::Parens) && !preserve {
-            Cow::Owned(colors::apply_parens_dim(&el.content, bold))
-        } else {
-            Cow::Borrowed(el.content.as_str())
-        };
-        if el_fg.is_some() && !preserve && text_stops.is_none() {
-            result.push_str(&fg_code(el_fg));
-        }
-        if el_bg.is_some() {
-            result.push_str(&bg_code(el_bg));
-        }
-        if let Some(stops) = text_stops {
-            let (text, next_col) = gradient::apply_line_gradient_segment(&styled, stops, level, gradient_column, gradient_width);
-            result.push_str(&text);
-            gradient_column = next_col;
-        } else {
-            result.push_str(&styled);
-        }
-        if preserve {
-            result.push_str("\x1b[0m");
-        } else {
-            result.push_str("\x1b[49m\x1b[39m");
-            if dim && bold && (needs_separator || has_end_cap_after) {
-                result.push_str("\x1b[22;1m");
-            } else if dim || (bold && !needs_separator && !has_end_cap_after) {
-                result.push_str("\x1b[22m");
-            }
-        }
-        if flex_count_after > 0 {
-            let end = cap(end_caps, segment_offset);
-            if !end.is_empty() {
-                cap_with_bg(&mut result, &end, el_bg);
-            }
-            if bold {
-                result.push_str("\x1b[22m");
-            }
-            result.push_str(&FLEX_SENTINEL.repeat(flex_count_after));
-            continue;
-        }
-        if needs_separator {
-            let next = next.expect("needs_separator 意味着存在下一个元素");
-            let sep_index = (indices.global_separator_index + local_separator_index) % separators.len();
-            let separator = &separators[sep_index];
-            let invert = config.separator_invert_background.get(sep_index).copied().unwrap_or(false);
-            let next_bg = truthy(&next.bg);
-            let out = match (el_bg, next_bg) {
-                (Some(a), Some(b)) => {
-                    let (fg, bg) = if invert {
-                        (if a == b { next.fg.clone() } else { colors::bg_to_fg(Some(b)) }, a)
-                    } else {
-                        (if a == b { el.fg.clone() } else { colors::bg_to_fg(Some(a)) }, b)
-                    };
-                    format!("{}{}{separator}\x1b[39m\x1b[49m", fg_code(fg.as_deref()), bg_code(Some(bg)))
-                }
-                (Some(a), None) => format!("{}{separator}\x1b[39m", fg_code(colors::bg_to_fg(Some(a)).as_deref())),
-                (None, Some(b)) => format!("{}{separator}\x1b[39m", fg_code(colors::bg_to_fg(Some(b)).as_deref())),
-                (None, None) => separator.clone(),
+        None => out.push_str(&text),
+    }
+    out.push_str("\x1b[49m\x1b[39m");
+    out.push_str(weight.reset_after_content(followed));
+}
+
+/// 分隔符：颜色取两侧元素的背景色（反色时互换），两侧背景相同时前景取元素前景
+fn push_separator(out: &mut String, colors: &Colors, separator: &str, invert: bool, el: &PlElement, next: &PlElement) {
+    let fg_code = |name: Option<&str>| colors.ansi_code(name, false);
+    match (truthy(&el.bg), truthy(&next.bg)) {
+        (Some(a), Some(b)) => {
+            let (fg, bg) = if invert {
+                (if a == b { next.fg.clone() } else { colors::bg_to_fg(Some(b)) }, a)
+            } else {
+                (if a == b { el.fg.clone() } else { colors::bg_to_fg(Some(a)) }, b)
             };
-            result.push_str(&out);
-            if bold || dim {
-                result.push_str("\x1b[22m");
-            }
-            local_separator_index += 1;
+            out.push_str(&format!("{}{}{separator}\x1b[39m\x1b[49m", fg_code(fg.as_deref()), colors.ansi_code(Some(bg), true)));
+        }
+        (Some(bg), None) | (None, Some(bg)) => {
+            out.push_str(&format!("{}{separator}\x1b[39m", fg_code(colors::bg_to_fg(Some(bg)).as_deref())));
+        }
+        (None, None) => out.push_str(separator),
+    }
+}
+
+/// 依次输出端帽、元素与分隔符，flex 位置写入占位符
+fn write_powerline(ctx: &RenderContext, indices: &LineIndices, elements: &[PlElement], segments: &Segments) -> String {
+    let settings = ctx.settings;
+    let config = &settings.powerline;
+    let colors = &ctx.colors;
+    let mut line_gradient = gradient::parse_gradient_spec(settings.override_foreground_color.as_deref())
+        .filter(|_| colors.level != ColorLevel::Ansi16)
+        .map(|stops| {
+            let width = elements.iter().filter(|e| !e.item.keeps_command_colors()).map(|e| ansi::visible_width(&e.content)).sum();
+            LineGradient { stops, width, column: 0 }
+        })
+        .filter(|g| g.width > 1);
+    let mut out = FLEX_SENTINEL.repeat(segments.leading_flex);
+    let mut separator_index = indices.global_separator_index;
+    for (i, el) in elements.iter().enumerate() {
+        let next = elements.get(i + 1);
+        let weight = Weight { bold: settings.global_bold || el.item.bold(), dim: el.item.dim == Some(Dim::Bool(true)) };
+        let bg = truthy(&el.bg);
+        let segment = segments.segment_of[i];
+        let end_cap = cap(&config.end_caps, indices, segment);
+        let flex_after = segments.flex_after[i];
+        let separator_before = next.filter(|_| !config.separators.is_empty() && !el.merges_with_next);
+        let end_cap_after = !end_cap.is_empty() && (flex_after > 0 || next.is_none());
+        if segments.starts_segment[i] {
+            push_cap(&mut out, colors, cap(&config.start_caps, indices, segment), bg);
+        }
+        push_element(&mut out, colors, el, weight, separator_before.is_some() || end_cap_after, line_gradient.as_mut());
+        if flex_after > 0 {
+            push_cap(&mut out, colors, end_cap, bg);
+            out.push_str(weight.reset_before_flex());
+            out.push_str(&FLEX_SENTINEL.repeat(flex_after));
+        } else if let Some(next) = separator_before {
+            let k = separator_index % config.separators.len();
+            let invert = config.separator_invert_background.get(k).copied().unwrap_or(false);
+            push_separator(&mut out, colors, &config.separators[k], invert, el, next);
+            out.push_str(weight.reset_after_trailer());
+            separator_index += 1;
+        } else if next.is_none() && !end_cap.is_empty() {
+            push_cap(&mut out, colors, end_cap, bg);
+            out.push_str(weight.reset_after_trailer());
         }
     }
-    // 最后一个元素的端帽
-    {
-        let last_index = n - 1;
-        let last = &elements[last_index];
-        let bold = settings.global_bold || last.item.bold();
-        let dim = last.item.dim == Some(Dim::Bool(true));
-        let end = cap(end_caps, segment_of.get(&last_index).copied().unwrap_or(0));
-        let has_flex_after = flex_after.get(&last_index).copied().unwrap_or(0) > 0;
-        if !end.is_empty() && !has_flex_after {
-            cap_with_bg(&mut result, &end, truthy(&last.bg));
-            if bold || dim {
-                result.push_str("\x1b[22m");
-            }
-        }
-    }
+    out
+}
+
+/// 按终端宽度展开 flex 占位（宽度未知时换成一个空格），超出宽度时截断
+fn fit_powerline(mut line: String, total_flex: usize, terminal_width: Option<i64>) -> String {
     let tw = terminal_width.filter(|w| *w > 0);
     if total_flex > 0 {
-        let parts: Vec<String> = result.split(FLEX_SENTINEL).map(str::to_string).collect();
-        result = match tw {
+        let parts: Vec<String> = line.split(FLEX_SENTINEL).map(str::to_string).collect();
+        line = match tw {
             Some(w) => distribute_flex(&parts, w),
             None => parts.join(" "),
         };
     }
     if let Some(w) = tw
-        && ansi::visible_width(&result) as i64 > w
+        && ansi::visible_width(&line) as i64 > w
     {
-        result = ansi::truncate_styled(&result, w as f64, true);
+        line = ansi::truncate_styled(&line, w as f64, true);
     }
-    Ok(result)
+    line
 }
 
 /// `countSeparatorSlots`
@@ -687,19 +728,16 @@ pub fn count_separator_slots(items: &[Item], pre: &[PreRendered]) -> usize {
     let mut has_prev = false;
     let mut prev_merges = false;
     for (i, item) in items.iter().enumerate() {
-        match item.widget_type.as_str() {
-            "separator" => {
-                if has_prev {
-                    prev_merges = false;
-                }
-                continue;
-            }
-            "flex-separator" => {
-                has_prev = false;
+        if item.is_separator() {
+            if has_prev {
                 prev_merges = false;
-                continue;
             }
-            _ => {}
+            continue;
+        }
+        if item.is_flex_separator() {
+            has_prev = false;
+            prev_merges = false;
+            continue;
         }
         if pre[i].content.is_empty() {
             continue;
@@ -719,15 +757,14 @@ pub fn count_powerline_start_cap_slots(items: &[Item], pre: &[PreRendered]) -> u
     let mut has_segment = false;
     let mut count = 0;
     for (i, item) in items.iter().enumerate() {
-        match item.widget_type.as_str() {
-            "separator" => continue,
-            "flex-separator" => {
-                if has_segment {
-                    pending = true;
-                }
-                continue;
+        if item.is_separator() {
+            continue;
+        }
+        if item.is_flex_separator() {
+            if has_segment {
+                pending = true;
             }
-            _ => {}
+            continue;
         }
         if pre[i].content.is_empty() {
             continue;
@@ -748,7 +785,7 @@ pub fn count_powerline_theme_slots(items: &[Item], pre: &[PreRendered]) -> usize
     let mut prev: Option<&Item> = None;
     let mut count = 0;
     for (i, item) in items.iter().enumerate() {
-        if is_layout(item) {
+        if item.is_layout() {
             prev = None;
             continue;
         }
