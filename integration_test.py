@@ -2,10 +2,14 @@
 # 先构建 release 可执行文件，再运行：.venv/bin/python -EsB -m unittest -v integration_test
 # STATUSLINE 环境变量可指定其他可执行文件。需要 PATH 中的 codex。真实 TUI 用例另需 tmux，缺少时跳过。
 # 升级 Codex 后应重新运行。
+import ctypes
 import json
 import os
+import queue
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,12 +29,15 @@ TOOL = "item/tool/call"
 DELTA = "item/agentMessage/delta"
 DONE = "turn/completed"
 DELTAS = 12
-# 与状态栏的观察端租约相同。
+# 与状态栏的观察端租约、RPC 超时相同。
 LEASE = 6.0
+RPC_TIMEOUT = 3.0
+LIBC = ctypes.CDLL(None, use_errno=True)
+PIDFD_GETFD = 438
 LIVE = re.compile(r"~\d+\.\d tok/s")
-VERSION = subprocess.run(["codex", "--version"], capture_output=True, text=True,
-                         check=True).stdout.split()[-1]
-HOME = WORK = SOCKET = None
+# 状态栏单次请求的响应期限。
+REPLY_TIMEOUT = 10
+VERSION = HOME = WORK = SOCKET = None
 
 
 class Model(BaseHTTPRequestHandler):
@@ -88,11 +95,11 @@ class Model(BaseHTTPRequestHandler):
 
 
 class Client:
-    def __init__(self, name, version=VERSION):
+    def __init__(self, name, version=None):
         self.ws = unix_connect(str(SOCKET), proxy=None, compression=None, max_size=16 * 1024 * 1024)
         self.events = []
         self.sequence = 0
-        self.call("initialize", clientInfo={"name": name, "version": version},
+        self.call("initialize", clientInfo={"name": name, "version": version or VERSION},
                   capabilities={"experimentalApi": True})
         self.ws.send(json.dumps({"method": "initialized", "params": {}}))
 
@@ -177,9 +184,15 @@ def daemon(action):
 
 
 def setUpModule():
-    global HOME, WORK, SOCKET
+    global VERSION, HOME, WORK, SOCKET
     if not os.access(BINARY, os.X_OK):
         raise RuntimeError(f"找不到状态栏可执行文件 {BINARY}，先运行 cargo build --release")
+    if not shutil.which("codex"):
+        raise unittest.SkipTest("需要 PATH 中的 codex")
+    result = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"codex --version 失败：{result.stderr.strip()}")
+    VERSION = result.stdout.split()[-1]
     base = Path(tempfile.mkdtemp(prefix="codex-rate-it-"))
     HOME, WORK = base / "home", base / "project"
     HOME.mkdir(mode=0o700)
@@ -243,7 +256,22 @@ class Provider:
         self.stderr = None
         self.lock = threading.Lock()
         self.keepers = []
-        self.request("initialize", protocolVersion="2025-06-18")
+        # 后台线程逐行读取 stdout，请求按期限等待，进程卡住时测试失败而不是挂起。
+        self.lines = queue.Queue()
+        self.reader = threading.Thread(target=self.pump, daemon=True)
+        self.reader.start()
+        try:
+            self.request("initialize", protocolVersion="2025-06-18")
+        except BaseException:
+            # 构造失败时调用方拿不到对象，这里结束进程。
+            self.process.kill()
+            self.process.wait()
+            raise
+
+    def pump(self):
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
 
     def stop(self):
         if self.process.stdin.closed:
@@ -251,10 +279,17 @@ class Provider:
         for close in self.keepers:
             close()
         self.process.stdin.close()
-        self.process.wait(10)
-        self.stderr = self.process.stderr.read()
-        self.process.stderr.close()
-        self.process.stdout.close()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise AssertionError("状态栏进程在 stdin 关闭后 10 秒未退出")
+        finally:
+            self.reader.join(5)
+            self.stderr = self.process.stderr.read()
+            self.process.stderr.close()
+            self.process.stdout.close()
         return self.stderr
 
     def request(self, method, **params):
@@ -263,7 +298,13 @@ class Provider:
             self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method,
                                                 "params": params}) + "\n")
             self.process.stdin.flush()
-            response = json.loads(self.process.stdout.readline())
+            try:
+                line = self.lines.get(timeout=REPLY_TIMEOUT)
+            except queue.Empty:
+                raise AssertionError(f"状态栏 {REPLY_TIMEOUT} 秒未响应 {method}") from None
+            if line is None:
+                raise AssertionError(f"状态栏进程在响应 {method} 前退出，退出码 {self.process.wait(5)}")
+            response = json.loads(line)
             assert response["id"] == self.sequence, response
             return response
 
@@ -279,6 +320,27 @@ class Provider:
     def threads(self):
         # 主线程之外每个观察端连接一个线程，连接结束后线程退出。
         return len(os.listdir(f"/proc/{self.process.pid}/task"))
+
+    def observing(self):
+        # 观察端处于稳定等待：已完成 initialize 且没有待响应的请求，之后的会话状态通知不会遗漏。
+        # 观察端每次等待前设置读超时：握手时 2 秒，有待响应请求时不超过 RPC 超时，稳定等待时为租约剩余时间。
+        # 用 pidfd_getfd 复制状态栏进程里唯一的 socket（观察端连接）读取这个值。
+        pid = self.process.pid
+        sockets = [int(fd) for fd in os.listdir(f"/proc/{pid}/fd")
+                   if os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:")]
+        if not sockets:
+            return False
+        assert len(sockets) == 1, sockets
+        pidfd = os.pidfd_open(pid)
+        try:
+            fd = LIBC.syscall(PIDFD_GETFD, pidfd, sockets[0], 0)
+            if fd < 0:
+                raise OSError(ctypes.get_errno(), "pidfd_getfd 失败")
+        finally:
+            os.close(pidfd)
+        with socket.socket(fileno=fd) as copy:
+            seconds, micros = struct.unpack("ll", copy.getsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, 16))
+        return seconds + micros / 1e6 > RPC_TIMEOUT
 
     def keep(self, thread):
         # 像 TUI 一样每 0.5 秒读取一次状态栏，维持观察端租约，直到进程停止。
@@ -303,9 +365,17 @@ def live(labels):
     return [label for label in labels if label and LIVE.fullmatch(label[0])]
 
 
-class ObserverTest(unittest.TestCase):
+class Case(unittest.TestCase):
+    # 模拟模型的模式队列和调用记录每个测试重新开始，失败测试剩下的模式不影响后续测试。
+    def setUp(self):
+        Model.modes.clear()
+        Model.calls.clear()
+
+
+class ObserverTest(Case):
     # 通过状态栏进程的输出黑盒验证观察端。
     def setUp(self):
+        super().setUp()
         self.owner = Client("codex-tui")
         self.addCleanup(self.owner.close)
         self.provider = Provider(WORK)
@@ -313,8 +383,7 @@ class ObserverTest(unittest.TestCase):
 
     def watch(self, thread):
         self.provider.keep(thread)
-        until(lambda: self.provider.threads() == 2)
-        time.sleep(.3)
+        until(self.provider.observing)
 
     def test_identity_unchanged(self):
         thread = self.owner.make()
@@ -380,8 +449,8 @@ class ObserverTest(unittest.TestCase):
             Model.modes.append(mode)
             self.owner.start(thread)
             request = self.owner.expect(method)
-            # 等观察端收到 active 状态并订阅，请求只由会话所有者回复。
-            time.sleep(.5)
+            # active 状态先于请求发出。等观察端处理完订阅（没有待响应的 resume），请求只由会话所有者回复。
+            until(self.provider.observing)
             self.assertEqual(self.provider.threads(), 2)
             self.owner.respond(request, decision)
             self.assertEqual(self.owner.finish(), "completed")
@@ -400,8 +469,7 @@ class ObserverTest(unittest.TestCase):
     def test_lease_expiry_and_reconnect(self):
         thread = self.owner.make()
         self.provider.read(thread, "ready")
-        until(lambda: self.provider.threads() == 2)
-        time.sleep(.3)
+        until(self.provider.observing)
         Model.modes.append("long")
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
@@ -410,8 +478,7 @@ class ObserverTest(unittest.TestCase):
         until(lambda: self.provider.threads() == 1, timeout=LEASE + 3)
         Model.modes.append("long")
         self.provider.read(thread, "ready")
-        until(lambda: self.provider.threads() == 2)
-        time.sleep(.3)
+        until(self.provider.observing)
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(live(labels), labels)
@@ -425,12 +492,14 @@ class ObserverTest(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(provider.read("none", "working"), ["Working"])
             time.sleep(.1)
-        self.assertEqual(provider.threads(), 1)
+        # 连接失败后观察端线程退出。
+        until(lambda: provider.threads() == 1)
         self.assertEqual(provider.stop().count("状态栏实时速率 未连接共享 App Server"), 1)
 
 
-class ProviderTest(unittest.TestCase):
+class ProviderTest(Case):
     def setUp(self):
+        super().setUp()
         self.owner = Client("codex-tui")
         self.addCleanup(self.owner.close)
         self.provider = Provider(WORK)
@@ -439,8 +508,7 @@ class ProviderTest(unittest.TestCase):
     def warm(self, provider, thread):
         # 第一次读取为该会话建立观察连接。
         provider.read(thread, "ready")
-        until(lambda: provider.threads() == 2)
-        time.sleep(.3)
+        until(provider.observing)
 
     def test_live_and_average(self):
         thread = self.owner.make()
@@ -476,7 +544,7 @@ class ProviderTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("tmux"), "需要 tmux")
-class TuiTest(unittest.TestCase):
+class TuiTest(Case):
     def tmux(self, *args):
         # socket 放在临时目录中，测试结束后随目录删除。
         return subprocess.run(["tmux", "-S", str(HOME / "tmux.sock"), *args], capture_output=True,
@@ -488,6 +556,8 @@ class TuiTest(unittest.TestCase):
         self.addCleanup(self.tmux, "kill-server")
         until(lambda: "gpt-5.4" in self.tmux("capture-pane", "-p", "-t", "demo"), timeout=20)
         self.tmux("send-keys", "-t", "demo", "test rate")
+        until(lambda: "test rate" in self.tmux("capture-pane", "-p", "-t", "demo"))
+        # TUI 把紧跟在连续快速输入后的 Enter 当作粘贴内容里的换行，这个时间窗口没有可观察的状态，过了窗口再提交。
         time.sleep(.3)
         Model.modes.append("long")
         self.tmux("send-keys", "-t", "demo", "Enter")
