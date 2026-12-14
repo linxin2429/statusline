@@ -72,6 +72,6 @@
     "COLUMNS": "120",
     "HTTPS_PROXY": "http://127.0.0.1:9"
   },
-  "setup": "mkdir -p \"$HOME/.cache/ccstatusline\"\nS=$(date -u -d \"@$(( $(date +%s) + 10800 - 30 ))\" +%Y-%m-%dT%H:%M:%S.000Z)\nprintf '{\"sessionUsage\":60,\"sessionResetAt\":\"%s\",\"weeklyUsage\":2}' \"$S\" > \"$HOME/.cache/ccstatusline/usage.json\"\n",
+  "setup": "mkdir -p \"$HOME/.claude\" \"$HOME/.cache/ccstatusline\"\necho '{\"claudeAiOauth\":{\"accessToken\":\"fake-test-token\"}}' > \"$HOME/.claude/.credentials.json\"\nS=$(date -u -d \"@$(( $(date +%s) + 10800 - 30 ))\" +%Y-%m-%dT%H:%M:%S.000Z)\nprintf '{\"tokenHash\":\"f107256e2eaaa3db\",\"sessionUsage\":60,\"sessionResetAt\":\"%s\",\"weeklyUsage\":2}' \"$S\" > \"$HOME/.cache/ccstatusline/usage.json\"\n",
   "volatile": false
 }

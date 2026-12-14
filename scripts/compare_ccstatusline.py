@@ -166,18 +166,31 @@ def run_setup(script, root, env):
         raise CaseError(f'setup 退出码 {proc.returncode}: {proc.stderr.decode("utf-8", "backslashreplace").strip()}')
 
 
+# 监督进程仅在成功启动并等到被测程序退出后才报告退出码。自身和 systemd-run 都必须正常退出。
+SUPERVISOR = r"""
+import json, subprocess, sys
+code = subprocess.call(sys.argv[2:], env=json.loads(sys.argv[1]))
+print(f'\nstatusline-exit={code}', file=sys.stderr)
+"""
+
+
 def run_detached(argv, cwd, env, stdin_bytes, timeout):
     # 通过 systemd 用户实例启动，进程祖先链上没有 tty，原版的 ps/stty 宽度探测不会读到运行者的终端
-    env_args = [f'{k}={v}' for k, v in env.items()]
     cmd = ['systemd-run', '--user', '--pipe', '--wait', '--quiet', '--collect',
            '--expand-environment=no', f'--working-directory={cwd}',
            '-p', f'RuntimeMaxSec={timeout}s',
-           '/usr/bin/env', '-i', *env_args, *argv]
+           sys.executable, '-IS', '-c', SUPERVISOR, json.dumps(env), *argv]
     try:
         proc = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=timeout + 10)
     except subprocess.TimeoutExpired as exc:
         raise CaseError(f'运行超时（{timeout}s）: {shlex.join(argv)}') from exc
-    return proc.returncode, proc.stdout, proc.stderr
+    except OSError as exc:
+        raise CaseError(f'启动 systemd-run 失败: {exc}') from exc
+    stderr, marker, code = proc.stderr.rpartition(b'\nstatusline-exit=')
+    if proc.returncode or not marker or not code.strip().isdigit():
+        reason = proc.stderr.decode('utf-8', 'backslashreplace').strip()
+        raise CaseError(f'systemd-run 或被测程序异常终止（退出码 {proc.returncode}）: {reason}')
+    return int(code), proc.stdout, stderr
 
 
 def run_program(label, command, case, root, timeout):
@@ -377,8 +390,6 @@ def main():
         parser.error('--offline 不能与 --record、--accept 同时使用')
     deviations = load_deviations(args.deviations)
 
-    if shutil.which('systemd-run') is None:
-        parser.error('需要 systemd-run（systemd 用户实例）来隔离 tty')
     programs = {}
     if not args.offline and (args.record or not args.accept):
         programs['original'] = resolve_command(parser, shlex.split(args.original))
@@ -407,6 +418,12 @@ def main():
     run_case = record_case if args.record or args.accept else compare_case
     lock = prepare_root(parser)
     with lock:
+        try:
+            if run_detached(['/usr/bin/true'], RUN_ROOT, {}, b'', args.timeout)[0] != 0:
+                raise CaseError('执行环境自检失败')
+        except CaseError as exc:
+            print(f'ERROR    执行环境不可用: {exc}')
+            return 1
         for path, case in selected:
             if (args.record or args.accept) and case.get('volatile', False):
                 continue

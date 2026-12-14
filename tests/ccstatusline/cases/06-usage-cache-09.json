@@ -58,6 +58,6 @@
     "COLUMNS": "120",
     "HTTPS_PROXY": "http://127.0.0.1:9"
   },
-  "setup": "mkdir -p \"$HOME/.cache/ccstatusline\"\ncat > \"$HOME/.cache/ccstatusline/usage.json\" <<'EOF'\n{\"sessionUsage\": 99, \"sessionResetAt\": \"2023-11-14T22:13:20.000Z\"}\nEOF\n",
+  "setup": "mkdir -p \"$HOME/.claude\" \"$HOME/.cache/ccstatusline\"\necho '{\"claudeAiOauth\":{\"accessToken\":\"fake-test-token\"}}' > \"$HOME/.claude/.credentials.json\"\necho '{\"tokenHash\":\"f107256e2eaaa3db\", \"sessionUsage\": 99, \"sessionResetAt\": \"2023-11-14T22:13:20.000Z\"}' > \"$HOME/.cache/ccstatusline/usage.json\"\n",
   "volatile": false
 }

@@ -57,6 +57,6 @@
     "COLUMNS": "120",
     "HTTPS_PROXY": "http://127.0.0.1:9"
   },
-  "setup": "mkdir -p \"$HOME/.cache/ccstatusline\"\ncat > \"$HOME/.cache/ccstatusline/usage.json\" <<'EOF'\n{\"extraUsageEnabled\": true, \"extraUsageLimit\": 100, \"extraUsageUsed\": 250}\nEOF\n",
+  "setup": "mkdir -p \"$HOME/.claude\" \"$HOME/.cache/ccstatusline\"\necho '{\"claudeAiOauth\":{\"accessToken\":\"fake-test-token\"}}' > \"$HOME/.claude/.credentials.json\"\necho '{\"tokenHash\":\"f107256e2eaaa3db\", \"extraUsageEnabled\": true, \"extraUsageLimit\": 100, \"extraUsageUsed\": 250}' > \"$HOME/.cache/ccstatusline/usage.json\"\n",
   "volatile": false
 }

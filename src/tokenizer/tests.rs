@@ -81,6 +81,17 @@ fn check_random(fixture: &str, name: &str) {
 }
 
 #[test]
+fn long_piece_boundaries_match_linear_merge() {
+    for text in ["a".repeat(1025), "ababcabc".repeat(77), "你好世界abc".repeat(47), " +-=".repeat(113)] {
+        let (mut expected, mut actual) = (Vec::new(), Vec::new());
+        super::merge_short(text.as_bytes(), &mut expected);
+        super::merge_long(text.as_bytes(), &mut actual);
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(count(&"a".repeat(65536)), 8192);
+}
+
+#[test]
 fn directed() {
     let mut cases = 0;
     for line in include_str!("../../tests/tokenizer/directed.jsonl").lines() {

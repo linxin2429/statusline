@@ -3,63 +3,21 @@
 // 缓存可能含有从受保护文件复制出的内容（账户邮箱、会话标题），目录按 0700、文件按 0600 创建。
 
 use super::paths;
+pub use crate::progress::{Progress, fnv1a};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// 长期未更新的缓存文件在同目录新建缓存时清理
 const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
-const FINGERPRINT_LEN: usize = 64;
 
 /// 缓存目录下的文件路径，如 `cache::path("git/abcd.json")`
 pub fn path(name: &str) -> PathBuf {
     paths::cache_dir().join(name)
-}
-
-/// FNV-1a 64 位哈希，用于缓存文件名和内容指纹
-pub fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
-}
-
-/// 文件 [0, offset) 开头与结尾各最多 64 字节的哈希，用来确认缓存对应的前缀没有被改写
-pub fn fingerprint(file: &File, offset: u64) -> io::Result<u64> {
-    let len = (offset as usize).min(FINGERPRINT_LEN);
-    let mut buf = [0u8; 2 * FINGERPRINT_LEN];
-    file.read_exact_at(&mut buf[..len], 0)?;
-    file.read_exact_at(&mut buf[len..2 * len], offset - len as u64)?;
-    Ok(fnv1a(&buf[..2 * len]))
-}
-
-/// 增量扫描的进度：文件身份（路径、设备号、inode）、已处理到的偏移与 [0, offset) 的指纹
-#[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
-pub struct Progress {
-    pub path: String,
-    pub dev: u64,
-    pub ino: u64,
-    pub offset: u64,
-    pub fp: u64,
-}
-
-impl Progress {
-    /// file 处理到 offset 的进度，path 为缓存键用的路径
-    pub fn new(path: String, file: &File, meta: &fs::Metadata, offset: u64) -> io::Result<Progress> {
-        use std::os::unix::fs::MetadataExt;
-        Ok(Progress { path, dev: meta.dev(), ino: meta.ino(), offset, fp: fingerprint(file, offset)? })
-    }
-
-    /// 能否从该进度继续扫描：同一路径、同一文件，没有截短到 offset 之前，且前缀未被改写
-    pub fn matches(&self, path: &str, file: &File, meta: &fs::Metadata) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        self.path == path
-            && self.dev == meta.dev()
-            && self.ino == meta.ino()
-            && self.offset <= meta.len()
-            && fingerprint(file, self.offset).ok() == Some(self.fp)
-    }
 }
 
 /// 读取 JSON 缓存（流式解析，不整体读入内存）。文件不存在或内容无法解析（旧版本格式、被截断）视为未命中；

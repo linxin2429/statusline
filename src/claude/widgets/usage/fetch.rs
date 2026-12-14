@@ -147,13 +147,12 @@ fn cached_token_hash(raw: &[u8]) -> Option<String> {
     }
 }
 
-/// 没有当前 token 时任何缓存都可用；否则缓存的指纹必须一致
-fn token_hash_matches(raw: &[u8], current: Option<&str>) -> bool {
-    current.is_none_or(|c| cached_token_hash(raw).as_deref() == Some(c))
+fn token_hash_matches(raw: &[u8], current: &str) -> bool {
+    cached_token_hash(raw).as_deref() == Some(current)
 }
 
 /// 写入缓存的 JSON：按原版字段顺序，省略缺失字段，最后是 tokenHash
-fn serialize_cache(r: &Record, token_hash: Option<&str>) -> String {
+fn serialize_cache(r: &Record, token_hash: &str) -> String {
     let num = |v: Option<f64>| v.map(number_value);
     let string = |v: &Option<String>| v.clone().map(Value::String);
     let entries: [(&str, Option<Value>); 14] = [
@@ -170,7 +169,7 @@ fn serialize_cache(r: &Record, token_hash: Option<&str>) -> String {
         ("extraUsageUsed", num(r.extra_usage_used)),
         ("extraUsageUtilization", num(r.extra_usage_utilization)),
         ("extraUsageCurrency", string(&r.extra_usage_currency)),
-        ("tokenHash", token_hash.map(|h| Value::String(h.to_string()))),
+        ("tokenHash", Some(Value::String(token_hash.to_string()))),
     ];
     let body: Vec<String> = entries.into_iter().filter_map(|(k, v)| v.map(|v| format!("\"{k}\":{v}"))).collect();
     format!("{{{}}}", body.join(","))
@@ -258,7 +257,7 @@ fn read_active_lock(store: &Store, now: i64) -> Option<UsageError> {
 // ---------- 取数流程 ----------
 
 /// 不看新鲜度读取缓存：指纹一致、没有 error 且满足需求时返回缓存，否则返回该错误
-fn stale_or_error(store: &Store, error: UsageError, current_hash: Option<&str>, required: &[Field]) -> Record {
+fn stale_or_error(store: &Store, error: UsageError, current_hash: &str, required: &[Field]) -> Record {
     let stale = fs::read(&store.cache_file).ok().filter(|raw| token_hash_matches(raw, current_hash)).and_then(|raw| parse_cached(&raw));
     match stale {
         Some(r) if r.error.is_none() && r.satisfies_all(required) => r,
@@ -266,10 +265,12 @@ fn stale_or_error(store: &Store, error: UsageError, current_hash: Option<&str>, 
     }
 }
 
-/// `fetchUsageData`：新鲜缓存 → 无凭据 → 有效锁 → 请求，每一步失败时尽量退回陈旧缓存
+/// 新鲜和过期缓存都必须先确认属于当前凭据。
 pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Field], request: impl FnOnce(&str) -> Response) -> Record {
-    let current_hash = token.map(token_hash);
-    let current_hash = current_hash.as_deref();
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return Record::error(UsageError::NoCredentials);
+    };
+    let current_hash = &token_hash(token);
     if let Some(mtime) = mtime_seconds(&store.cache_file)
         && now - mtime < CACHE_MAX_AGE
         && let Ok(raw) = fs::read(&store.cache_file)
@@ -280,9 +281,6 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
     {
         return r;
     }
-    let Some(token) = token else {
-        return stale_or_error(store, UsageError::NoCredentials, current_hash, required);
-    };
     if let Some(error) = acquire_lock(store, now) {
         return stale_or_error(store, error, current_hash, required);
     }
@@ -531,9 +529,8 @@ mod tests {
         assert_eq!(parse_cached(br#"{"error":"bogus"}"#).unwrap().error, None);
         assert_eq!(parse_cached(br#"{"sessionUsage":"10"}"#), None);
         assert_eq!(parse_cached(b"[1]"), None);
-        assert!(token_hash_matches(b"{}", None));
-        assert!(!token_hash_matches(b"{}", Some("ab")));
-        assert!(token_hash_matches(br#"{"tokenHash":"ab"}"#, Some("ab")));
+        assert!(!token_hash_matches(b"{}", "ab"));
+        assert!(token_hash_matches(br#"{"tokenHash":"ab"}"#, "ab"));
     }
 
     #[test]
@@ -546,7 +543,7 @@ mod tests {
             extra_usage_currency: Some("EUR".into()),
             ..Record::default()
         };
-        let s = serialize_cache(&r, Some("f107256e2eaaa3db"));
+        let s = serialize_cache(&r, "f107256e2eaaa3db");
         assert_eq!(
             s,
             r#"{"sessionUsage":37,"sessionResetAt":"2026-12-14T15:00:00.512345+00:00","weeklyUsage":12.5,"extraUsageEnabled":true,"extraUsageCurrency":"EUR","tokenHash":"f107256e2eaaa3db"}"#
@@ -576,13 +573,15 @@ mod tests {
     fn fresh_cache_skips_request() {
         let dir = TempDir::new("fresh");
         let store = Store::new(&dir.0);
-        fs::write(&store.cache_file, FULL).unwrap();
-        let r = fetch_usage(&store, None, now(), &[Field::SessionUsage], |_| unreachable!());
+        fs::write(&store.cache_file, serialize_cache(&parse_cached(FULL.as_bytes()).unwrap(), &token_hash("t"))).unwrap();
+        let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| unreachable!());
         assert_eq!(r.session_usage, Some(41.25));
-        // 缺少所需字段：没有凭据 → 陈旧缓存也不满足 → no-credentials
-        let r = fetch_usage(&store, None, now(), &[Field::WeeklySonnetUsage], |_| unreachable!());
-        assert_eq!(r, Record::error(UsageError::NoCredentials));
+        for age in [0, 86400] {
+            let r = fetch_usage(&store, None, now() + age, &[Field::SessionUsage], |_| unreachable!());
+            assert_eq!(r, Record::error(UsageError::NoCredentials));
+        }
         // 有 token 但缓存没有指纹：不使用缓存，发出请求
+        fs::write(&store.cache_file, FULL).unwrap();
         let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| Response::Error);
         assert_eq!(r, Record::error(UsageError::ApiError));
         // 请求失败后保留请求前写入的 timeout 锁
@@ -597,6 +596,8 @@ mod tests {
         fs::write(&store.cache_file, FULL.replace('}', &format!(",\"tokenHash\":\"{hash}\"}}"))).unwrap();
         set_mtime(&store.cache_file, 1000);
         fs::write(&store.lock_file, format!(r#"{{"blockedUntil":{},"error":"rate-limited"}}"#, now() + 600)).unwrap();
+        let other = fetch_usage(&store, Some("other"), now(), &[Field::SessionUsage], |_| unreachable!());
+        assert_eq!(other, Record::error(UsageError::RateLimited));
         let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| unreachable!());
         assert_eq!(r.session_usage, Some(41.25));
         let r = fetch_usage(&store, Some("t"), now(), &[Field::ExtraUsageUsed], |_| unreachable!());

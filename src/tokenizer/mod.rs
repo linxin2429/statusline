@@ -31,6 +31,15 @@ fn rank(piece: &[u8]) -> Option<u32> {
 // tiktoken 的 _byte_pair_merge：parts 每项为（段起点，该段与后一段合并后的 rank），
 // 反复合并 rank 最小且最靠左的一对。结束后相邻起点之间即各个 token。
 fn byte_pair_merge(piece: &[u8], parts: &mut Vec<(usize, u32)>) {
+    // 短片段用连续数组，长片段避免每次合并都移动元素并重扫最小 rank。
+    if piece.len() > 128 {
+        merge_long(piece, parts);
+        return;
+    }
+    merge_short(piece, parts);
+}
+
+fn merge_short(piece: &[u8], parts: &mut Vec<(usize, u32)>) {
     let pair_rank = |parts: &[(usize, u32)], i: usize| {
         if i + 3 < parts.len() { rank(&piece[parts[i].0..parts[i + 3].0]).unwrap_or(u32::MAX) } else { u32::MAX }
     };
@@ -58,6 +67,47 @@ fn byte_pair_merge(piece: &[u8], parts: &mut Vec<(usize, u32)>) {
                 min = (r, i);
             }
         }
+    }
+}
+
+fn merge_long(piece: &[u8], parts: &mut Vec<(usize, u32)>) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    let len = piece.len();
+    // 用原始字节偏移充当链表下标。堆按 rank、起点排序，终点用于辨认已失效的候选。
+    let mut links: Vec<_> = (0..=len).map(|i| (i.saturating_sub(1), i + 1)).collect();
+    let mut queue = BinaryHeap::new();
+    let enqueue = |links: &[(usize, usize)], start: usize, queue: &mut BinaryHeap<_>| {
+        let next = links[start].1;
+        if next < len {
+            let end = links[next].1;
+            if let Some(r) = rank(&piece[start..end]) {
+                queue.push(Reverse((r, start, end)));
+            }
+        }
+    };
+    for start in 0..len - 1 {
+        enqueue(&links, start, &mut queue);
+    }
+    while let Some(Reverse((_, start, end))) = queue.pop() {
+        let (prev, next) = links[start];
+        if next >= len || links[next].1 != end {
+            continue;
+        }
+        links[next].1 = len;
+        links[start].1 = end;
+        links[end].0 = start;
+        if start > 0 {
+            enqueue(&links, prev, &mut queue);
+        }
+        enqueue(&links, start, &mut queue);
+    }
+    parts.clear();
+    let mut start = 0;
+    while start <= len {
+        parts.push((start, u32::MAX));
+        start = links[start].1;
     }
 }
 

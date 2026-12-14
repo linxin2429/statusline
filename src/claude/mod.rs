@@ -130,8 +130,12 @@ pub fn run(mut args: Vec<String>) -> i32 {
     };
     let out = compose_output(&lines, loaded.error.is_some(), &ctx.colors);
     let mut stdout = io::stdout().lock();
-    // stdout 被关闭（Claude Code 已不再读取）时无处报告
-    let _ = stdout.write_all(out.as_bytes()).and_then(|()| stdout.flush());
+    if let Err(e) = stdout.write_all(out.as_bytes()).and_then(|()| stdout.flush())
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        eprintln!("statusline: 写入 stdout 失败: {e}");
+        return 1;
+    }
     0
 }
 

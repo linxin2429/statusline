@@ -83,6 +83,6 @@
     "COLUMNS": "120",
     "HTTPS_PROXY": "http://127.0.0.1:9"
   },
-  "setup": "mkdir -p \"$HOME/.cache/ccstatusline\"\ncat > \"$HOME/.cache/ccstatusline/usage.json\" <<'EOF'\n{\"sessionUsage\": 41.25, \"sessionResetAt\": \"2100-01-01T00:00:00.000Z\", \"weeklyUsage\": 9.95, \"weeklyResetAt\": \"2023-11-14T22:13:20+00:00\", \"weeklySonnetUsage\": 3, \"weeklyOpusUsage\": 0, \"extraUsageEnabled\": true, \"extraUsageLimit\": 5000, \"extraUsageUsed\": 1234.5, \"extraUsageUtilization\": 24.69, \"extraUsageCurrency\": \"EUR\"}\nEOF\n",
+  "setup": "mkdir -p \"$HOME/.claude\" \"$HOME/.cache/ccstatusline\"\necho '{\"claudeAiOauth\":{\"accessToken\":\"fake-test-token\"}}' > \"$HOME/.claude/.credentials.json\"\ncat > \"$HOME/.cache/ccstatusline/usage.json\" <<'EOF'\n{\"tokenHash\":\"f107256e2eaaa3db\", \"sessionUsage\": 41.25, \"sessionResetAt\": \"2100-01-01T00:00:00.000Z\", \"weeklyUsage\": 9.95, \"weeklyResetAt\": \"2023-11-14T22:13:20+00:00\", \"weeklySonnetUsage\": 3, \"weeklyOpusUsage\": 0, \"extraUsageEnabled\": true, \"extraUsageLimit\": 5000, \"extraUsageUsed\": 1234.5, \"extraUsageUtilization\": 24.69, \"extraUsageCurrency\": \"EUR\"}\nEOF\n",
   "volatile": false
 }

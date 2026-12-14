@@ -128,7 +128,7 @@ fn session_name(item: &Item, ctx: &RenderContext) -> WidgetResult {
     let Some(path) = ctx.data.transcript_path() else {
         return Ok(String::new());
     };
-    let title = ctx.misc.session_title.get_or_init(|| session_name::latest_title(path));
+    let title = lazy(&ctx.misc.session_title, || session_name::latest_title(path).map_err(RenderError::from))?;
     Ok(title.as_deref().map_or_else(String::new, |t| common::raw_or_labeled(item, "会话: ", t)))
 }
 

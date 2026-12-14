@@ -56,7 +56,11 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 
 状态栏的内容由配置文件 `~/.config/ccstatusline/settings.json` 控制，格式与 ccstatusline-zh 2.2.25 相同，支持全部 widget 及其选项、powerline、flex 模式、颜色级别、渐变和多行。可以用 `npx ccstatusline-zh` 的界面编辑这份配置，也可以直接改 JSON。用 `--config <路径>` 可指定其他配置文件。
 
-旧版本配置只在内存中迁移，不写回文件。与原版的已知差异见 `tests/ccstatusline/deviations.txt`。缓存放在 `~/.cache/statusline/`。
+旧版本配置只在内存中迁移，不写回文件。与原版的已知差异见 `tests/ccstatusline/deviations.txt`。
+
+- Git 和 transcript 缓存放在 `~/.cache/statusline/`。远程 URL 仅在渲染时解析，不写入磁盘缓存。访问旧 Git 缓存时会重写该文件。Git 查询或活动块扫描失败会向 stderr 报告错误并非零退出。
+- PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR，查询失败时显示不可用。查询结果和失败状态均保留 30 秒。
+- 用量优先使用 stdin 中的 `rate_limits`。读取用量缓存前必须验证当前凭据的指纹，无凭据时不会显示其他账户的缓存数据。
 
 使用 `skills` widget 时，在同一个 `settings.json` 中加入 hook：
 
@@ -69,7 +73,7 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 }
 ```
 
-技能记录写在 `~/.cache/ccstatusline/skills/`，与 ccstatusline 的 hook 通用。
+技能记录写在 `~/.cache/ccstatusline/skills/`，与 ccstatusline 的 hook 通用。本程序写入时将技能目录权限限制为 0700，记录文件限制为 0600。
 
 ## 测试
 
@@ -78,6 +82,10 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 cargo test --release
 cargo clippy --release --all-targets
 cargo fmt --check
+
+# Claude Code 隔离回归测试，使用临时仓库与模拟命令
+cargo build --release
+python3 -B -m unittest -v regression_test
 
 # Claude Code 对照测试，候选程序默认为 release 产物
 python3 scripts/compare_ccstatusline.py                  # 在线：与原版比较，需要 node 和全局安装的 ccstatusline-zh
@@ -101,8 +109,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | FAIL | 未登记用例与参照不同，或登记用例与认可输出不同，打印差异 |
 | VOLATILE | 依赖当前时间或运行环境，不录制、不比较，打印输出供人工核对 |
 | GOLDEN | 仅在线模式：原版输出与 `expected/` 不同，原版环境变化或录制过期 |
+| ERROR | 执行环境、用例或启动出错，跳过相关比较与录制 |
 
-有 FAIL、STALE、GOLDEN 或 ERROR 时退出码非 0。用例运行在固定目录 `/tmp/ccsl-compare`，同一时间只能运行一个对照。集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
+有 FAIL、STALE、GOLDEN 或 ERROR 时退出码非 0。对照脚本需要可用的 systemd 用户实例，每次运行先自检，再由监督进程单独报告被测程序的退出码。用例运行在固定目录 `/tmp/ccsl-compare`，同一时间只能运行一个对照。集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
 
 `scripts/tokenizer_fixture.py` 用 tiktoken 重新生成 `tests/tokenizer/` 下的分词对照数据。
 

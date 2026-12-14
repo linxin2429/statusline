@@ -1,6 +1,6 @@
 // git 组 widget 测试：在临时目录中建真实仓库（不读写持久缓存，持久缓存的测试见 repo.rs），PR 数据直接注入 State。
 
-use super::review::{Checks, ReviewData};
+use super::review::{Checks, ReviewData, ReviewStatus};
 use crate::claude::widgets::testing::{Fixture, item};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -179,10 +179,10 @@ fn conflicts() {
     let setup = "git init -q -b main . && for f in a b c; do echo $f > $f.txt; done && git add . && git commit -q -m init \
         && git checkout -q -b other && echo O1 > a.txt && echo O2 > b.txt && echo x > both.txt && git add . && git commit -q -m other \
         && git checkout -q main && echo M1 > a.txt && echo M2 > b.txt && echo y > both.txt && git add . && git commit -q -m main \
-        && (git merge other >/dev/null 2>&1 || true)";
+        && (git merge other >/dev/null 2>&1 || true) && mkdir sub";
     let d = TempDir::new("conflicts", setup);
     for settings in [settings_with(&["git-status"]), settings_with(&[])] {
-        let f = Fixture::with_settings(&stdin_for(&d.path("")), &settings);
+        let f = Fixture::with_settings(&stdin_for(&d.path("sub")), &settings);
         let ctx = f.ctx();
         assert_eq!(r(&ctx, r#"{"type":"git-conflicts"}"#), "⚠ 3");
         assert_eq!(r(&ctx, r#"{"type":"git-conflicts","rawValue":true}"#), "3");
@@ -291,8 +291,8 @@ fn origin_upstream_and_fork() {
     assert_eq!(r(&ctx, r#"{"type":"git-is-fork"}"#), "isFork: false");
 }
 
-fn pr(provider: Option<&str>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> Option<ReviewData> {
-    Some(ReviewData {
+fn pr(provider: Option<&str>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> ReviewStatus {
+    ReviewStatus::Ready(Some(ReviewData {
         number: 42.0,
         url: url.into(),
         title: title.into(),
@@ -300,7 +300,7 @@ fn pr(provider: Option<&str>, url: &str, state: &str, decision: &str, title: &st
         review_decision: decision.into(),
         provider: provider.map(str::to_string),
         checks,
-    })
+    }))
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn review_and_ci() {
 
     // 没有 PR 数据时名词由 origin 主机决定
     let ctx = f.ctx();
-    ctx.git.review.set(None).unwrap();
+    ctx.git.review.set(ReviewStatus::Ready(None)).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), "(无 MR)");
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideNoGit":"true"}}"#), "");
 }

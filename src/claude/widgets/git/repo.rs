@@ -6,14 +6,13 @@
 
 use super::remote::{RemoteInfo, parse_remote_url};
 use crate::claude::cache;
-use crate::claude::context::RenderContext;
+use crate::claude::context::{RenderContext, RenderError};
 use crate::claude::paths;
 use crate::claude::widgets::common::{is_js_space, resolve_cwd};
 use crate::sys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +21,8 @@ use std::time::Duration;
 
 /// 单个 git 命令的期限（原版不设超时），超时按失败处理
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const CACHE_VERSION: u8 = 2;
+type Query<T> = Result<T, RenderError>;
 
 /// 需要逐文件状态的 widget：出现任意一个时改用 `git status` 一次取得分支、领先落后与冲突数
 const STATUS_WIDGETS: [&str; 8] = [
@@ -57,11 +58,11 @@ pub struct Probe {
     pub git_dir: Option<String>,
 }
 
-/// 远程名与其 fetch URL
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Remote {
-    pub name: String,
-    pub url: Option<String>,
+/// 仅在渲染期间使用，原始 URL 可能含凭据
+#[derive(Debug, PartialEq)]
+struct Remote {
+    name: String,
+    info: Option<RemoteInfo>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -80,7 +81,6 @@ struct Entries {
     changes: Option<Timed<(u64, u64)>>,
     ahead_behind: Option<Timed<Option<(i64, i64)>>>,
     conflicts: Option<Timed<u64>>,
-    remotes: Option<Timed<Vec<Remote>>>,
     tracking: Option<Timed<Option<String>>>,
 }
 
@@ -89,6 +89,8 @@ type Stamp = Option<(i64, i64)>;
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
+    #[serde(default)]
+    version: u8,
     cwd: String,
     head: Stamp,
     index: Stamp,
@@ -164,6 +166,7 @@ pub struct Repo {
     now_ms: i64,
     persist: Option<Persist>,
     entries: RefCell<Entries>,
+    remotes: OnceCell<Query<Vec<Remote>>>,
     dirty: Cell<bool>,
 }
 
@@ -190,7 +193,7 @@ impl Repo {
             }
             _ => None,
         };
-        let entries = persist.as_ref().map(load_entries).unwrap_or_default();
+        let (entries, dirty) = persist.as_ref().map(load_entries).unwrap_or_default();
         Repo {
             cwd,
             runnable,
@@ -199,148 +202,181 @@ impl Repo {
             now_ms: ctx.now_ms,
             persist,
             entries: RefCell::new(entries),
-            dirty: Cell::new(false),
+            remotes: OnceCell::new(),
+            dirty: Cell::new(dirty),
         }
     }
 
-    fn cached<T: Clone>(&self, slot: fn(&mut Entries) -> &mut Option<Timed<T>>, compute: impl FnOnce() -> T) -> T {
+    fn cached<T: Clone>(&self, slot: fn(&mut Entries) -> &mut Option<Timed<T>>, compute: impl FnOnce() -> Query<T>) -> Query<T> {
         if let Some(t) = slot(&mut self.entries.borrow_mut())
             && (self.ttl_ms == 0.0 || (self.now_ms - t.at) as f64 <= self.ttl_ms)
         {
-            return t.v.clone();
+            return Ok(t.v.clone());
         }
-        let v = compute();
+        let v = compute()?;
         *slot(&mut self.entries.borrow_mut()) = Some(Timed { at: self.now_ms, v: v.clone() });
         self.dirty.set(true);
-        v
+        Ok(v)
     }
 
-    /// 运行 git，stdout 分块交给 sink，stderr 丢弃。返回是否成功退出；无法启动、读取失败、超时都算失败
-    fn run_git(&self, args: &[&str], c_locale: bool, sink: &mut dyn FnMut(&[u8])) -> bool {
-        if !self.runnable {
-            return false;
-        }
+    /// 返回 false 仅表示已知的缺失状态。stderr 可能含凭据，只用于分类。
+    fn run_git(&self, args: &[&str], sink: &mut dyn FnMut(&[u8])) -> Query<bool> {
         let mut cmd = Command::new("git");
         // GIT_OPTIONAL_LOCKS=0：git status 不刷新 index，避免 index mtime 变化让缓存失效
-        cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
-        if c_locale {
-            cmd.env("LC_ALL", "C");
-        }
+        cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
         if let Some(c) = &self.cwd {
             cmd.current_dir(c);
         }
-        let opts = sys::Options { timeout: Some(GIT_TIMEOUT), ..sys::Options::default() };
-        sys::run(&mut cmd, &opts, sink).is_ok_and(|exit| exit.status.success())
+        let opts = sys::Options { timeout: Some(GIT_TIMEOUT), stderr: true, ..sys::Options::default() };
+        let failure = |reason: String| RenderError::new(format!("git {} 失败: {reason}", args.join(" ")));
+        let exit = sys::run(&mut cmd, &opts, sink).map_err(|e| failure(e.to_string()))?;
+        if exit.status.success() {
+            return Ok(true);
+        }
+        let err = String::from_utf8_lossy(&exit.stderr);
+        let absent = match args {
+            ["status" | "remote", ..] | ["rev-parse", "--is-inside-work-tree", ..] => {
+                err.contains("not a git repository") || err.contains("must be run in a work tree")
+            }
+            ["rev-parse", "--short", "HEAD"] => err.contains("Needed a single revision"),
+            ["rev-list", ..] | ["rev-parse", .., "@{upstream}"] => {
+                err.contains("no upstream configured")
+                    || err.contains("HEAD does not point to a branch")
+                    || err.contains("no such branch")
+                    || err.contains("unknown revision or path")
+                    || err.contains("not stored as a remote-tracking branch")
+            }
+            _ => false,
+        };
+        if absent { Ok(false) } else { Err(failure(exit.status.to_string())) }
     }
 
-    /// 成功且输出非空时返回去掉结尾空白的文本
-    fn git_text(&self, args: &[&str], c_locale: bool) -> Option<String> {
+    fn git_text(&self, args: &[&str]) -> Query<String> {
         let mut bytes = Vec::new();
-        if !self.run_git(args, c_locale, &mut |chunk| bytes.extend_from_slice(chunk)) {
-            return None;
+        if !self.run_git(args, &mut |chunk| bytes.extend_from_slice(chunk))? {
+            return Ok(String::new());
         }
         let text = String::from_utf8_lossy(&bytes);
         let text = text.trim_end_matches(is_js_space);
-        (!text.is_empty()).then(|| text.to_string())
+        Ok(text.to_string())
     }
 
     /// cwd 是否在 git 工作树内
-    pub fn inside(&self) -> bool {
+    pub fn inside(&self) -> Query<bool> {
         if !self.runnable {
-            return false;
+            return Ok(false);
         }
-        if self.status_planned { self.status().is_some() } else { self.probe().inside }
+        Ok(if self.status_planned { self.status()?.is_some() } else { self.probe()?.inside })
     }
 
-    pub fn probe(&self) -> Probe {
+    pub fn probe(&self) -> Query<Probe> {
         self.cached(
             |e| &mut e.probe,
             || {
-                let text = self.git_text(&["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-dir"], false);
-                parse_probe(text.as_deref())
+                let text = self.git_text(&["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-dir"])?;
+                Ok(parse_probe(Some(&text)))
             },
         )
     }
 
-    pub fn status(&self) -> Option<StatusSummary> {
+    pub fn status(&self) -> Query<Option<StatusSummary>> {
         self.cached(
             |e| &mut e.status,
             || {
                 let mut parser = StatusParser::default();
-                let ok = self.run_git(&["status", "--porcelain=v2", "--branch", "-z"], false, &mut |chunk| parser.feed(chunk));
-                ok.then(|| parser.finish())
+                let ok = self.run_git(&["status", "--porcelain=v2", "--branch", "-z"], &mut |chunk| parser.feed(chunk))?;
+                Ok(ok.then(|| parser.finish()))
             },
         )
     }
 
-    pub fn branch(&self) -> Option<String> {
+    pub fn branch(&self) -> Query<Option<String>> {
         if self.status_planned {
-            return self.status()?.branch;
+            return Ok(self.status()?.and_then(|s| s.branch));
         }
-        self.cached(|e| &mut e.branch, || self.git_text(&["symbolic-ref", "--short", "HEAD"], false))
+        self.cached(|e| &mut e.branch, || self.git_text(BRANCH_ARGS).map(nonempty))
     }
 
-    pub fn short_sha(&self) -> Option<String> {
-        self.cached(|e| &mut e.sha, || self.git_text(&["rev-parse", "--short", "HEAD"], false))
+    pub fn short_sha(&self) -> Query<Option<String>> {
+        self.cached(|e| &mut e.sha, || self.git_text(&["rev-parse", "--short", "HEAD"]).map(nonempty))
     }
 
     /// 未暂存与已暂存的 (新增行, 删除行) 之和
-    pub fn changes(&self) -> (u64, u64) {
+    pub fn changes(&self) -> Query<(u64, u64)> {
         self.cached(
             |e| &mut e.changes,
             || {
                 // diff 摘要会随 locale 翻译，固定为 C 以便解析
-                let unstaged = parse_shortstat(self.git_text(&["diff", "--shortstat"], true).as_deref().unwrap_or(""));
-                let staged = parse_shortstat(self.git_text(&["diff", "--cached", "--shortstat"], true).as_deref().unwrap_or(""));
-                (unstaged.0 + staged.0, unstaged.1 + staged.1)
+                let unstaged = parse_shortstat(&self.git_text(&["diff", "--shortstat"])?);
+                let staged = parse_shortstat(&self.git_text(&["diff", "--cached", "--shortstat"])?);
+                Ok((unstaged.0 + staged.0, unstaged.1 + staged.1))
             },
         )
     }
 
-    pub fn ahead_behind(&self) -> Option<(i64, i64)> {
+    pub fn ahead_behind(&self) -> Query<Option<(i64, i64)>> {
         if self.status_planned {
-            return self.status()?.ahead_behind;
+            return Ok(self.status()?.and_then(|s| s.ahead_behind));
         }
         self.cached(
             |e| &mut e.ahead_behind,
-            || parse_ahead_behind(&self.git_text(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], false)?),
+            || Ok(parse_ahead_behind(&self.git_text(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?)),
         )
     }
 
-    pub fn conflicts(&self) -> u64 {
+    pub fn conflicts(&self) -> Query<u64> {
         if self.status_planned {
-            return self.status().map_or(0, |s| s.conflicts);
+            return Ok(self.summary()?.conflicts);
         }
-        self.cached(|e| &mut e.conflicts, || self.git_text(&["ls-files", "--unmerged"], false).map_or(0, |t| count_unmerged(&t)))
+        self.cached(
+            |e| &mut e.conflicts,
+            || {
+                let mut bytes = Vec::new();
+                self.run_git(&["ls-files", "--unmerged", "-z", "--", ":/"], &mut |chunk| bytes.extend_from_slice(chunk))?;
+                Ok(count_unmerged(&bytes))
+            },
+        )
     }
 
-    pub fn remotes(&self) -> Vec<Remote> {
-        self.cached(|e| &mut e.remotes, || self.git_text(&["remote", "-v"], false).map_or_else(Vec::new, |t| parse_remotes(&t)))
+    pub fn summary(&self) -> Query<StatusSummary> {
+        self.status()?.ok_or_else(|| RenderError::new("无法获取 Git 工作树状态"))
+    }
+
+    fn remotes(&self) -> Query<&[Remote]> {
+        if !self.runnable {
+            return Ok(&[]);
+        }
+        self.remotes.get_or_init(|| Ok(parse_remotes(&self.git_text(&["remote", "-v"])?))).as_deref().map_err(Clone::clone)
     }
 
     /// 当前分支 upstream 的简写（如 `origin/main`）
-    pub fn tracking_ref(&self) -> Option<String> {
-        self.cached(|e| &mut e.tracking, || self.git_text(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], false))
+    fn tracking_ref(&self) -> Query<Option<String>> {
+        self.cached(
+            |e| &mut e.tracking,
+            || self.git_text(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).map(nonempty),
+        )
     }
 
     /// 指定远程的 URL 解析结果
-    pub fn remote_info(&self, name: &str) -> Option<RemoteInfo> {
-        let remotes = self.remotes();
-        let url = remotes.iter().find(|r| r.name == name)?.url.as_deref()?;
-        parse_remote_url(url)
+    pub fn remote_info(&self, name: &str) -> Query<Option<&RemoteInfo>> {
+        Ok(self.remotes()?.iter().find(|r| r.name == name).and_then(|r| r.info.as_ref()))
     }
 
     /// 上游仓库：名为 upstream 的远程（URL 可解析时），否则当前分支跟踪的远程
-    pub fn upstream_info(&self) -> Option<RemoteInfo> {
-        if let Some(info) = self.remote_info("upstream") {
-            return Some(info);
+    pub fn upstream_info(&self) -> Query<Option<&RemoteInfo>> {
+        if let Some(info) = self.remote_info("upstream")? {
+            return Ok(Some(info));
         }
-        let upstream_ref = self.tracking_ref()?;
-        let mut names: Vec<String> = self.remotes().into_iter().map(|r| r.name).collect();
-        // 名字长的优先（a/b 先于 a），等长保持 git 的字母序
-        names.sort_by_key(|n| std::cmp::Reverse(n.encode_utf16().count()));
-        let name = names.into_iter().find(|n| upstream_ref == *n || upstream_ref.starts_with(&format!("{n}/")))?;
-        self.remote_info(&name)
+        let remotes = self.remotes()?;
+        if remotes.is_empty() {
+            return Ok(None);
+        }
+        let Some(upstream_ref) = self.tracking_ref()? else { return Ok(None) };
+        Ok(remotes
+            .iter()
+            .filter(|r| upstream_ref == r.name || upstream_ref.starts_with(&format!("{}/", r.name)))
+            .max_by_key(|r| r.name.len())
+            .and_then(|r| r.info.as_ref()))
     }
 }
 
@@ -350,18 +386,26 @@ impl Drop for Repo {
             return;
         }
         if let Some(p) = &self.persist {
-            let file = CacheFile { cwd: p.key.clone(), head: p.head, index: p.index, entries: self.entries.take() };
+            let file = CacheFile { version: CACHE_VERSION, cwd: p.key.clone(), head: p.head, index: p.index, entries: self.entries.take() };
             cache::store(&p.path, &file);
         }
     }
 }
 
 /// 读取持久缓存；cwd 或 HEAD/index 的 mtime 不一致时整份作废。读取失败按未命中处理（与原版相同）
-fn load_entries(p: &Persist) -> Entries {
+fn load_entries(p: &Persist) -> (Entries, bool) {
     match cache::load::<CacheFile>(&p.path) {
-        Some(f) if f.cwd == p.key && f.head == p.head && f.index == p.index => f.entries,
-        _ => Entries::default(),
+        // 旧版可能含远程凭据或错误计数，即使本次只查询远程也重写。
+        Some(f) if f.version != CACHE_VERSION => (Entries::default(), true),
+        Some(f) if f.cwd == p.key && f.head == p.head && f.index == p.index => (f.entries, false),
+        _ => (Entries::default(), false),
     }
+}
+
+pub(super) const BRANCH_ARGS: &[&str] = &["branch", "--show-current"];
+
+fn nonempty(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
 }
 
 fn parse_probe(text: Option<&str>) -> Probe {
@@ -476,10 +520,14 @@ fn parse_shortstat(stat: &str) -> (u64, u64) {
 }
 
 /// `ls-files --unmerged` 中不同路径的个数
-fn count_unmerged(text: &str) -> u64 {
-    let paths: HashSet<String> =
-        text.split('\n').map(|line| line.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")).filter(|p| !p.is_empty()).collect();
-    paths.len() as u64
+fn count_unmerged(bytes: &[u8]) -> u64 {
+    // 同一路径的各 stage 相邻，按原始字节比较（文件名可含空白或非 UTF-8 字节）。
+    let mut last = None;
+    bytes
+        .split(|&b| b == 0)
+        .filter_map(|r| Some(&r[r.iter().position(|&b| b == b'\t')? + 1..]))
+        .filter(|&path| last.replace(path) != Some(path))
+        .count() as u64
 }
 
 /// `remote -v`：每个远程一项（git 已按名字排序），URL 取 fetch 行
@@ -490,14 +538,17 @@ fn parse_remotes(text: &str) -> Vec<Remote> {
         if name.is_empty() {
             continue;
         }
-        let url = rest.strip_suffix(" (fetch)").filter(|u| !u.is_empty()).map(str::to_string);
+        let info = rest
+            .rsplit_once(" (fetch)")
+            .filter(|(_, suffix)| suffix.is_empty() || (suffix.starts_with(" [") && suffix.ends_with(']')))
+            .and_then(|(url, _)| parse_remote_url(url));
         match list.last_mut() {
             Some(r) if r.name == name => {
-                if r.url.is_none() {
-                    r.url = url;
+                if r.info.is_none() {
+                    r.info = info;
                 }
             }
-            _ => list.push(Remote { name: name.to_string(), url }),
+            _ => list.push(Remote { name: name.to_string(), info }),
         }
     }
     list
@@ -546,13 +597,13 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         assert_eq!(parse_shortstat(""), (0, 0));
         assert_eq!(parse_ahead_behind("3\t4"), Some((3, 4)));
         assert_eq!(parse_ahead_behind("3"), None);
-        assert_eq!(count_unmerged("100644 a 1\ta.txt\n100644 b 2\ta.txt\n100644 c 2\tb c.txt"), 2);
+        assert_eq!(count_unmerged(b"100644 a 1\ta.txt\x00100644 b 2\ta.txt\x00100644 c 2\tb c.txt"), 2);
         assert_eq!(
-            parse_remotes("nourl\t\norigin\tgit@x:a/b.git (fetch)\norigin\thttps://y/a/b (push)\nz\tu (fetch)\nz\tu (push)"),
+            parse_remotes("nourl\t\norigin\tgit@x:a/b.git (fetch) [blob:none]\norigin\thttps://y/a/b (push)\nz\tu (fetch)\nz\tu (push)"),
             vec![
-                Remote { name: "nourl".into(), url: None },
-                Remote { name: "origin".into(), url: Some("git@x:a/b.git".into()) },
-                Remote { name: "z".into(), url: Some("u".into()) }
+                Remote { name: "nourl".into(), info: None },
+                Remote { name: "origin".into(), info: parse_remote_url("git@x:a/b.git") },
+                Remote { name: "z".into(), info: None }
             ]
         );
         assert_eq!(parse_probe(Some("true\n/r\n.git")), Probe { inside: true, toplevel: Some("/r".into()), git_dir: Some(".git".into()) });
@@ -581,7 +632,7 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         let sha = |ttl: u32, now: i64| {
             let f = Fixture::with_settings(&stdin, &format!(r#"{{"gitCacheTtlSeconds":{ttl}}}"#));
             let ctx = RenderContext::new(&f.data, &f.settings, None, now);
-            Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap()
+            Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap().unwrap()
         };
         // 把缓存里的 sha 换成标记值：读到标记说明命中缓存
         let path = cache_dir.join(format!("git/{}.json", hash16(&[cwd.as_bytes()])));

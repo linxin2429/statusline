@@ -1,5 +1,5 @@
 // PR/MR 与 CI 状态：渲染时只读缓存，缺失或过期时启动后台子进程（自身可执行文件）通过 gh/glab 刷新。
-// 缓存文件与原版 ccstatusline 相同（$HOME/.cache/ccstatusline/git-review/，格式一致），两者可以互用。
+// 成功结果兼容 ccstatusline 的缓存。失败单独记录，退避期间显示不可用。
 
 use super::REVIEW_REFRESH_FLAG;
 use super::remote::parse_remote_url;
@@ -11,13 +11,14 @@ use crate::sys;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// 缓存超过 30 秒视为过期（仍会显示，同时后台刷新）
+/// 缓存超过 30 秒视为过期
 const CACHE_TTL_MS: f64 = 30_000.0;
 const CLI_TIMEOUT: Duration = Duration::from_millis(5000);
 /// 刷新锁超过 30 秒视为遗留，可以删除重建
@@ -78,14 +79,6 @@ fn cache_path(cwd: &str, reference: &str) -> PathBuf {
     cache_dir().join(format!("git-review-{}.json", hash16(&[cwd.as_bytes(), b"\0", reference.as_bytes()])))
 }
 
-/// 缓存引用：`branch:<分支>`、detached 时 `head:<短 SHA>`，都取不到时 `unknown`
-pub fn cache_ref(branch: Option<&str>, short_sha: impl FnOnce() -> Option<String>) -> String {
-    match branch {
-        Some(b) => format!("branch:{b}"),
-        None => short_sha().map_or_else(|| "unknown".to_string(), |s| format!("head:{s}")),
-    }
-}
-
 fn lock_path(cache_path: &Path) -> PathBuf {
     let mut s = cache_path.as_os_str().to_owned();
     s.push(".lock");
@@ -96,8 +89,17 @@ fn mtime_ms(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 * 1000.0 + m.mtime_nsec() as f64 / 1e6
 }
 
+type Lookup = Result<Option<ReviewData>, String>;
+
+#[derive(Debug)]
+pub enum ReviewStatus {
+    Pending,
+    Ready(Option<ReviewData>),
+    Unavailable,
+}
+
 struct Cached {
-    data: Option<ReviewData>,
+    data: Lookup,
     checks_queried: bool,
     stale: bool,
 }
@@ -147,109 +149,139 @@ fn decode(content: &str) -> Option<(Option<ReviewData>, bool)> {
     is_review_data(&v).then(|| (Some(review_from(&v)), v.get("checks").is_some()))
 }
 
-/// 读缓存；不存在或无法解析时为 None
-fn read_cache(path: &Path, now_ms: i64) -> Option<Cached> {
-    let meta = fs::metadata(path).ok()?;
+/// 从同一个文件描述符获取时间戳和内容，避免后台原子替换时读取两个版本。
+fn read_cache(path: &Path, now_ms: i64) -> io::Result<Option<Cached>> {
+    let mut file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
     let stale = now_ms as f64 - mtime_ms(&meta) > CACHE_TTL_MS;
-    let bytes = fs::read(path).ok()?;
-    let content = String::from_utf8_lossy(&bytes);
-    let (data, checks_queried) = decode(content.trim_matches(is_js_space))?;
-    Some(Cached { data, checks_queried, stale })
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    let content = content.trim_matches(is_js_space);
+    if let Some((data, checks_queried)) = decode(content) {
+        return Ok(Some(Cached { data: Ok(data), checks_queried, stale }));
+    }
+    if let Ok(failure) = serde_json::from_str::<Value>(content)
+        && failure["version"] == 2
+        && let Some(reason) = failure["error"].as_str()
+    {
+        return Ok(Some(Cached { data: Err(reason.to_owned()), checks_queried: true, stale }));
+    }
+    Ok(None)
 }
 
-/// 渲染时读取 PR/MR 数据：从不同步调用 gh/glab。缓存缺失、过期或缺少 checks 时安排后台刷新，过期数据照常返回
-pub fn get_cached(cwd: &str, reference: &str, include_checks: bool, now_ms: i64) -> Option<ReviewData> {
+/// 缓存缺失、过期或缺少 checks 时安排后台刷新，过期的状态不再显示。
+pub fn get_cached(cwd: &str, reference: &str, include_checks: bool, now_ms: i64) -> Result<ReviewStatus, String> {
     let path = cache_path(cwd, reference);
-    let cached = read_cache(&path, now_ms);
+    let cached = read_cache(&path, now_ms).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     let needs_refresh = cached.as_ref().is_none_or(|c| c.stale || (include_checks && !c.checks_queried));
     if needs_refresh {
-        schedule_refresh(cwd, &path, include_checks, now_ms);
+        schedule_refresh(cwd, reference, &path, include_checks, now_ms)?;
     }
-    cached.and_then(|c| c.data)
+    match cached.filter(|c| !c.stale) {
+        Some(c) => c.data.map(ReviewStatus::Ready),
+        None => Ok(ReviewStatus::Pending),
+    }
 }
 
-/// 建刷新锁（O_EXCL）；他人持有未过期的锁或无法创建时为 None
-fn create_lock(cache_path: &Path, now_ms: i64) -> Option<PathBuf> {
-    DirBuilder::new().recursive(true).mode(0o700).create(cache_dir()).ok()?;
+/// 建刷新锁（O_EXCL），只有他人持锁时才跳过刷新。
+fn create_lock(cache_path: &Path, now_ms: i64) -> io::Result<Option<PathBuf>> {
+    DirBuilder::new().recursive(true).mode(0o700).create(cache_dir())?;
     let lock = lock_path(cache_path);
     for _ in 0..2 {
-        if fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
-            return Some(lock);
+        match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock) {
+            Ok(_) => return Ok(Some(lock)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
         }
-        let meta = fs::metadata(&lock).ok()?;
+        let meta = match fs::metadata(&lock) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         if now_ms as f64 - mtime_ms(&meta) <= LOCK_STALE_MS {
-            return None;
+            return Ok(None);
         }
-        fs::remove_file(&lock).ok()?;
+        if let Err(e) = fs::remove_file(&lock)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
     }
-    None
+    Ok(None)
 }
 
-/// 以新会话启动 `<自身> --internal-refresh-git-review-cache <cwd> <checks|metadata> <lock>`，不等待。
-/// 刷新只是尽力而为：拿不到锁或启动失败时本次不刷新，与原版相同
-fn schedule_refresh(cwd: &str, cache_path: &Path, include_checks: bool, now_ms: i64) {
-    let Some(lock) = create_lock(cache_path, now_ms) else {
-        return;
+/// 把缓存引用交给后台进程，避免它在 checkout 后重新推导分支与锁路径。
+fn schedule_refresh(cwd: &str, reference: &str, cache_path: &Path, include_checks: bool, now_ms: i64) -> Result<(), String> {
+    let Some(lock) = create_lock(cache_path, now_ms).map_err(|e| format!("创建刷新锁失败: {e}"))? else {
+        return Ok(());
     };
     let spawned = std::env::current_exe().and_then(|exe| {
         let mut cmd = Command::new(exe);
         cmd.arg(REVIEW_REFRESH_FLAG)
             .arg(cwd)
             .arg(if include_checks { "checks" } else { "metadata" })
-            .arg(&lock)
+            .arg(reference)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // SAFETY: setsid 是 async-signal-safe，在 fork 后的子进程中调用
         unsafe {
             cmd.pre_exec(|| {
-                libc::setsid();
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
                 Ok(())
             });
         }
         cmd.spawn()
     });
-    if spawned.is_err() {
+    if let Err(e) = spawned {
         let _ = fs::remove_file(&lock);
+        return Err(format!("无法启动刷新进程: {e}"));
     }
+    Ok(())
 }
 
 // ---------- 后台刷新子进程 ----------
 
 /// 刷新子进程入口，`args` 是标志之后的参数。参数不全时什么也不做
 pub fn refresh_from_cli(args: &[String]) -> i32 {
-    let (Some(cwd), Some(mode), Some(lock)) = (args.first(), args.get(1), args.get(2)) else {
+    let (Some(cwd), Some(mode), Some(reference)) = (args.first(), args.get(1), args.get(2)) else {
         return 0;
     };
-    if cwd.is_empty() || !(mode == "metadata" || mode == "checks") || lock.is_empty() {
+    if cwd.is_empty() || !(mode == "metadata" || mode == "checks") || !reference.starts_with("branch:") && !reference.starts_with("head:") {
         return 0;
     }
-    let path =
-        cache_path(cwd, &cache_ref(current_branch(cwd).as_deref(), || nonempty(git_for_cache(&["rev-parse", "--short", "HEAD"], cwd))));
-    fetch(cwd, &path, mode == "checks");
-    // 分支在刷新期间变了时锁不属于当前缓存，留给 30 秒过期
-    if Path::new(lock) == lock_path(&path) {
-        let _ = fs::remove_file(lock);
+    let path = cache_path(cwd, reference);
+    let result = fetch(cwd, reference, &path, mode == "checks");
+    if let Err(e) = fs::remove_file(lock_path(&path))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("statusline: 删除 PR 刷新锁失败: {e}");
+    }
+    if let Err(e) = result {
+        eprintln!("statusline: 刷新 PR 失败: {e}");
+        return 1;
     }
     0
 }
 
-fn nonempty(s: String) -> Option<String> {
-    (!s.is_empty()).then_some(s)
-}
-
-/// 刷新用的 git 调用：不经缓存，超时 5 秒，失败为空串
-fn git_for_cache(args: &[&str], cwd: &str) -> String {
+/// 刷新用的 git 调用不经缓存，允许仓库没有 origin。
+fn git_for_cache(args: &[&str], cwd: &str) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(cwd);
-    match sys::run_capture(&mut cmd, None, CLI_TIMEOUT) {
-        Ok(c) if c.status.success() => String::from_utf8_lossy(&c.stdout).trim_matches(is_js_space).to_string(),
-        _ => String::new(),
+    cmd.args(args).current_dir(cwd).env("LC_ALL", "C");
+    let c = sys::run_capture_all(&mut cmd, CLI_TIMEOUT).map_err(|e| format!("git {}: {e}", args[0]))?;
+    if c.status.success() {
+        Ok(String::from_utf8_lossy(&c.stdout).trim_matches(is_js_space).to_string())
+    } else if args[0] == "remote" && String::from_utf8_lossy(&c.stderr).contains("No such remote") {
+        Ok(String::new())
+    } else {
+        Err(format!("git {}: {}", args[0], c.status))
     }
-}
-
-fn current_branch(cwd: &str) -> Option<String> {
-    nonempty(git_for_cache(&["symbolic-ref", "--short", "HEAD"], cwd))
 }
 
 fn named_provider(host: &str) -> Option<&'static str> {
@@ -297,13 +329,6 @@ fn remaining(deadline: Instant) -> Option<Duration> {
     Some(left.clamp(Duration::from_millis(1), CLI_TIMEOUT))
 }
 
-fn cli_available(cli: &str, deadline: Instant) -> bool {
-    let Some(timeout) = remaining(deadline) else {
-        return false;
-    };
-    sys::run_capture(Command::new(cli).arg("--version"), None, timeout).is_ok_and(|c| c.status.success())
-}
-
 fn cli_authed(cli: &str, host: &str) -> bool {
     sys::run_capture(Command::new(cli).args(["auth", "status", "--hostname", host]), None, CLI_TIMEOUT).is_ok_and(|c| c.status.success())
 }
@@ -318,38 +343,38 @@ fn provider_candidates(host: Option<&str>) -> Vec<&'static str> {
     ["glab", "gh"].into_iter().filter(|cli| cli_authed(cli, host)).collect()
 }
 
-/// gh/glab 查询失败的原因：`Exit` 为非零退出（gh 据此改用不含 checks 的字段重试）
-enum QueryError {
-    Exit,
-    Other,
-}
-
-/// 运行 CLI 查询，成功时解析 stdout 的 JSON（空输出为 None）
-fn query_json(cli: &str, args: &[&str], cwd: &str, deadline: Instant) -> Result<Option<Value>, QueryError> {
-    let timeout = remaining(deadline).ok_or(QueryError::Other)?;
+/// 只有明确的无结果响应才清空旧 PR。错误信息只保留退出状态，不复制可能带有凭据的 CLI 输出。
+fn query_json(cli: &str, args: &[&str], cwd: &str, deadline: Instant) -> Result<Option<Value>, String> {
+    let timeout = remaining(deadline).ok_or_else(|| format!("{cli} 超时"))?;
     let mut cmd = Command::new(cli);
-    cmd.args(args).current_dir(cwd);
-    let c = sys::run_capture(&mut cmd, None, timeout).map_err(|_| QueryError::Other)?;
+    cmd.args(args).current_dir(cwd).env("LC_ALL", "C").env("GH_PROMPT_DISABLED", "1");
+    let c = sys::run_capture_all(&mut cmd, timeout).map_err(|e| format!("{cli}: {e}"))?;
     if !c.status.success() {
-        return Err(QueryError::Exit);
+        let err = String::from_utf8_lossy(&c.stderr).to_ascii_lowercase();
+        if err.contains("no pull requests found")
+            || err.contains("no merge requests found")
+            || err.contains("no merge request found")
+            || err.contains("no open merge requests")
+        {
+            return Ok(None);
+        }
+        // 仅在明确缺少 CI 字段权限时单独取 PR 元数据，空结果和其他错误不重试。
+        if cli == "gh"
+            && args.get(3) == Some(&GH_CHECKS_FIELDS)
+            && (err.contains("statuscheckrollup") || err.contains("resource not accessible by integration"))
+        {
+            let mut metadata = args.to_vec();
+            metadata[3] = GH_METADATA_FIELDS;
+            return query_json(cli, &metadata, cwd, deadline);
+        }
+        return Err(format!("{cli}: {}", c.status));
     }
     let out = String::from_utf8_lossy(&c.stdout);
     let out = out.trim_matches(is_js_space);
-    if out.is_empty() {
+    if out.is_empty() || out == "null" {
         return Ok(None);
     }
-    serde_json::from_str(out).map(Some).map_err(|_| QueryError::Other)
-}
-
-/// JSON 的真值判断（`if (!parsed)`）
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
+    serde_json::from_str(out).map(Some).map_err(|e| format!("{cli} JSON 无效: {e}"))
 }
 
 fn classify_check(entry: &Value) -> &'static str {
@@ -397,35 +422,11 @@ fn compute_rollup(rollup: Option<&Value>) -> Option<Checks> {
     Some(Checks { state: state.into(), failing: failing.into(), pending: pending.into(), success: success.into() })
 }
 
-fn fetch_gh(cwd: &str, repo_ref: Option<&str>, include_checks: bool, deadline: Instant) -> Result<Option<ReviewData>, QueryError> {
-    let mut args: Vec<String> = vec!["pr".into(), "view".into()];
-    if let Some(r) = repo_ref {
-        let Some(branch) = current_branch(cwd) else {
-            return Ok(None);
-        };
-        args.extend([branch, "--repo".into(), r.into()]);
-    }
-    let query = |fields: &str| {
-        let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
-        a.extend(["--json", fields]);
-        query_json("gh", &a, cwd, deadline)
-    };
-    let parsed = if include_checks {
-        match query(GH_CHECKS_FIELDS) {
-            // 非零退出时可能是没有 checks 权限，改用不含 statusCheckRollup 的字段
-            Err(QueryError::Exit) => query(GH_METADATA_FIELDS)?,
-            other => other?,
-        }
-    } else {
-        query(GH_METADATA_FIELDS)?
-    };
-    let Some(p) = parsed.filter(truthy) else {
-        return Ok(None);
-    };
+fn parse_gh(p: Value) -> Result<ReviewData, String> {
     let (Some(number), Some(url)) = (p.get("number").and_then(Value::as_f64), p.get("url").and_then(Value::as_str)) else {
-        return Ok(None);
+        return Err("gh 缺少 number 或 url".into());
     };
-    Ok(Some(ReviewData {
+    Ok(ReviewData {
         number,
         url: url.to_string(),
         title: str_field(&p, "title"),
@@ -433,7 +434,7 @@ fn fetch_gh(cwd: &str, repo_ref: Option<&str>, include_checks: bool, deadline: I
         review_decision: str_field(&p, "reviewDecision"),
         provider: Some("gh".into()),
         checks: compute_rollup(p.get("statusCheckRollup")),
-    }))
+    })
 }
 
 fn map_glab_state(state: &str) -> String {
@@ -446,23 +447,11 @@ fn map_glab_state(state: &str) -> String {
     }
 }
 
-fn fetch_glab(cwd: &str, repo_ref: Option<&str>, deadline: Instant) -> Result<Option<ReviewData>, QueryError> {
-    let mut args: Vec<String> = vec!["mr".into(), "view".into()];
-    if let Some(r) = repo_ref {
-        let Some(branch) = current_branch(cwd) else {
-            return Ok(None);
-        };
-        args.extend([branch, "--repo".into(), r.into()]);
-    }
-    args.extend(["--output".into(), "json".into()]);
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(p) = query_json("glab", &a, cwd, deadline)?.filter(truthy) else {
-        return Ok(None);
-    };
+fn parse_glab(p: Value) -> Result<ReviewData, String> {
     let (Some(number), Some(url)) = (p.get("iid").and_then(Value::as_f64), p.get("web_url").and_then(Value::as_str)) else {
-        return Ok(None);
+        return Err("glab 缺少 iid 或 web_url".into());
     };
-    Ok(Some(ReviewData {
+    Ok(ReviewData {
         number,
         url: url.to_string(),
         title: str_field(&p, "title"),
@@ -470,25 +459,20 @@ fn fetch_glab(cwd: &str, repo_ref: Option<&str>, deadline: Instant) -> Result<Op
         review_decision: String::new(),
         provider: Some("glab".into()),
         checks: None,
-    }))
+    })
 }
 
-/// 先按当前目录查询，没有结果再用 `<分支> --repo <origin 仓库>` 查询
-fn fetch_from_provider(
-    provider: &str,
-    cwd: &str,
-    repo_ref: Option<&str>,
-    include_checks: bool,
-    deadline: Instant,
-) -> Result<Option<ReviewData>, QueryError> {
-    let fetch = |r: Option<&str>| if provider == "gh" { fetch_gh(cwd, r, include_checks, deadline) } else { fetch_glab(cwd, r, deadline) };
-    if let Ok(Some(data)) = fetch(None) {
-        return Ok(Some(data));
+/// 使用发起刷新时的分支，保留 CLI 按当前仓库选择默认远程的行为。
+fn fetch_from_provider(provider: &str, cwd: &str, branch: Option<&str>, include_checks: bool, deadline: Instant) -> Lookup {
+    let mut args = if provider == "gh" {
+        vec!["pr", "view", "--json", if include_checks { GH_CHECKS_FIELDS } else { GH_METADATA_FIELDS }]
+    } else {
+        vec!["mr", "view", "--output", "json"]
+    };
+    if let Some(branch) = branch {
+        args.extend(["--", branch]);
     }
-    match repo_ref {
-        Some(r) => fetch(Some(r)),
-        None => Ok(None),
-    }
+    query_json(provider, &args, cwd, deadline)?.map(if provider == "gh" { parse_gh } else { parse_glab }).transpose()
 }
 
 #[derive(Serialize)]
@@ -540,40 +524,40 @@ fn encode(data: Option<&ReviewData>, checks_queried: bool) -> String {
     serde_json::to_string(&Stored { version: 1, data, checks_queried }).expect("缓存数据可以序列化")
 }
 
-/// 刷新进程写缓存（原子替换，文件 0600、目录 0700）；失败时写日志，下次渲染会再次尝试
-fn write_cache(path: &Path, data: Option<&ReviewData>, checks_queried: bool) {
-    if let Err(e) = cache::write_atomic(path, encode(data, checks_queried).as_bytes()) {
-        eprintln!("statusline: 写入缓存 {} 失败: {e}", path.display());
+fn query_review(cwd: &str, reference: &str, include_checks: bool) -> Lookup {
+    let origin_url = git_for_cache(&["remote", "get-url", "--", "origin"], cwd)?;
+    let host = parse_remote_url(&origin_url).map(|info| effective_host(&origin_url, &info.host));
+    let deadline = Instant::now() + CLI_TIMEOUT;
+    let branch = reference.strip_prefix("branch:");
+    let mut failure = "未找到可用的 PR 查询工具".to_string();
+    for provider in provider_candidates(host.as_deref()) {
+        match fetch_from_provider(provider, cwd, branch, include_checks, deadline) {
+            Ok(data) => return Ok(data),
+            Err(e) => failure = e,
+        }
     }
+    Err(failure)
 }
 
-fn fetch(cwd: &str, path: &Path, include_checks: bool) {
-    let cached = read_cache(path, sys::now_ms());
-    if let Some(c) = &cached
+fn fetch(cwd: &str, reference: &str, path: &Path, include_checks: bool) -> Result<(), String> {
+    if let Some(c) = read_cache(path, sys::now_ms()).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?
         && !c.stale
         && (!include_checks || c.checks_queried)
     {
-        return;
+        return Ok(());
     }
-    let origin_url = nonempty(git_for_cache(&["remote", "get-url", "--", "origin"], cwd));
-    let origin = origin_url.as_deref().and_then(|u| Some((parse_remote_url(u)?, u)));
-    let host = origin.as_ref().map(|(info, url)| effective_host(url, &info.host));
-    let repo_ref = origin.as_ref().zip(host.as_ref()).map(|((info, _), h)| format!("https://{h}/{}/{}", info.owner, info.repo));
-    let deadline = Instant::now() + CLI_TIMEOUT;
-    for provider in provider_candidates(host.as_deref()) {
-        if !cli_available(provider, deadline) {
-            continue;
-        }
-        if let Ok(Some(data)) = fetch_from_provider(provider, cwd, repo_ref.as_deref(), include_checks, deadline) {
-            write_cache(path, Some(&data), include_checks);
-            return;
-        }
+    let result = query_review(cwd, reference, include_checks);
+    if let Some(sha) = reference.strip_prefix("head:")
+        && (git_for_cache(&["rev-parse", "--short", "HEAD"], cwd)? != sha || !git_for_cache(super::repo::BRANCH_ARGS, cwd)?.is_empty())
+    {
+        return Err("HEAD 已变化".into());
     }
-    // 查询失败时保留旧数据（文件保持过期状态，下次渲染会再刷新）
-    if cached.is_some_and(|c| c.data.is_some()) {
-        return;
-    }
-    write_cache(path, None, true);
+    let content = match &result {
+        Ok(data) => encode(data.as_ref(), include_checks),
+        Err(e) => serde_json::json!({"version":2, "error":e}).to_string(),
+    };
+    cache::write_atomic(path, content.as_bytes()).map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
+    result.map(|_| ())
 }
 
 #[cfg(test)]
@@ -655,10 +639,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("statusline-review-{}", std::process::id()));
         let path = dir.join("sub/git-review-x.json");
-        write_cache(&path, None, false);
+        cache::write_atomic(&path, encode(None, false).as_bytes()).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir.join("sub")), mode(&path)), (0o700, 0o600));
-        assert_eq!(read_cache(&path, sys::now_ms()).map(|c| (c.data, c.checks_queried, c.stale)), Some((None, true, false)));
+        assert_eq!(read_cache(&path, sys::now_ms()).unwrap().map(|c| (c.data, c.checks_queried, c.stale)), Some((Ok(None), true, false)));
         assert_eq!(fs::read_dir(dir.join("sub")).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }

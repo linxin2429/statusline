@@ -10,6 +10,8 @@ use crate::claude::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -31,63 +33,70 @@ enum Cached {
     Idle(Idle),
 }
 
-/// JSONL 集合的状态。文件数与修改时间之和不变（没有新活动、没有增删文件）且未到 `until_ms` 时，
-/// find_block 读到的文件与内容都不变；此时所有时间戳都不晚于当前时刻，“无活动块”的结论随时间推移仍然成立
+#[derive(Clone)]
+struct Jsonl {
+    path: PathBuf,
+    mtime: i64,
+    stamp: u64,
+}
+
+/// 文件集合不变且未越过回看窗口边界时复用完整扫描的空结果。
 #[derive(Serialize, Deserialize)]
 struct Idle {
     files: usize,
-    mtime_sum: i64,
+    signature: u64,
     /// 之后最早有文件移出某个回看窗口的时刻
     until_ms: i64,
 }
 
-fn mtime_sum(files: &[(PathBuf, i64)]) -> i64 {
-    files.iter().fold(0i64, |s, f| s.wrapping_add(f.1))
+fn signature(files: &[Jsonl]) -> u64 {
+    // 目录遍历顺序不固定，扫描时还会按时间排序。
+    files.iter().fold(0u64, |s, f| s.wrapping_add(f.stamp))
 }
 
 impl Idle {
     /// 有修改时间晚于 now 的文件（时钟回拨，可能含有未来的时间戳）时不缓存
-    fn of(files: &[(PathBuf, i64)], now: i64) -> Option<Idle> {
-        if files.iter().any(|f| f.1 > now) {
+    fn of(files: &[Jsonl], now: i64) -> Option<Idle> {
+        if files.iter().any(|f| f.mtime > now) {
             return None;
         }
         // 文件在 mtime + 回看小时数之后移出该窗口
         let until_ms = files
             .iter()
-            .flat_map(|f| LOOKBACK_HOURS.iter().map(move |h| f.1 + h * 3_600_000))
+            .flat_map(|f| LOOKBACK_HOURS.iter().map(move |h| f.mtime + h * 3_600_000))
             .filter(|&t| t >= now)
             .min()
             .unwrap_or(i64::MAX);
-        Some(Idle { files: files.len(), mtime_sum: mtime_sum(files), until_ms })
+        Some(Idle { files: files.len(), signature: signature(files), until_ms })
     }
 
-    fn still_idle(&self, files: &[(PathBuf, i64)], now: i64) -> bool {
-        self.files == files.len() && self.mtime_sum == mtime_sum(files) && now <= self.until_ms
+    fn still_idle(&self, files: &[Jsonl], now: i64) -> bool {
+        self.files == files.len() && self.signature == signature(files) && now <= self.until_ms
     }
 }
 
 /// getCachedBlockMetrics：缓存的块未结束时直接返回（lastActivity 为当前时刻），否则重新扫描并缓存结果
-pub fn cached_block_metrics(now: i64, cache_root: &Path) -> Option<BlockMetrics> {
+pub fn cached_block_metrics(now: i64, cache_root: &Path) -> io::Result<Option<BlockMetrics>> {
     let config_dir = paths::absolute(&paths::claude_config_dir());
     let path = cache_root.join("block").join(format!("{:016x}.json", fnv1a(config_dir.as_os_str().as_bytes())));
     block_with_cache(&config_dir, now, &path)
 }
 
-fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> Option<BlockMetrics> {
+fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Result<Option<BlockMetrics>> {
     let key = config_dir.to_string_lossy();
     let cached = cache::load::<BlockCache>(cache_path).filter(|c| c.config_dir == key).map(|c| c.result);
     if let Some(Cached::Active(start_ms)) = cached
         && now <= start_ms + BLOCK_MS
     {
-        return Some(BlockMetrics { start_ms, last_activity_ms: now });
+        return Ok(Some(BlockMetrics { start_ms, last_activity_ms: now }));
     }
     let mut files = list_jsonl(config_dir)?;
     if let Some(Cached::Idle(idle)) = &cached
         && idle.still_idle(&files, now)
     {
-        return None;
+        return Ok(None);
     }
-    let block = find_block(&mut files, now);
+    let block = find_block(&mut files, now)?;
     let result = match &block {
         Some(b) => Some(Cached::Active(b.start_ms)),
         None => Idle::of(&files, now).map(Cached::Idle),
@@ -95,7 +104,7 @@ fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> Option<Bl
     if let Some(result) = result {
         cache::store(cache_path, &BlockCache { config_dir: key.into_owned(), result });
     }
-    block
+    Ok(block)
 }
 
 /// 修改时间（Unix 毫秒）
@@ -104,24 +113,25 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
 }
 
 /// `<dir>/**/*.jsonl`：跳过以 `.` 开头的目录和文件，跟随符号链接（已访问的目录不重复进入）。
-/// 目录读取失败时跳过；普通文件 stat 失败时返回 None（原版整个函数抛错后返回 null）
-fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<(PathBuf, i64)>) -> Option<()> {
-    let Ok(entries) = fs::read_dir(dir) else { return Some(()) };
-    for entry in entries.flatten() {
+/// 枚举失败时不能根据部分文件推断活动块。
+fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<Jsonl>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
         let name = entry.file_name();
         let name = name.as_bytes();
         if name.starts_with(b".") {
             continue;
         }
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else { continue };
+        let file_type = entry.file_type()?;
         let meta = if file_type.is_symlink() {
             match fs::metadata(&path) {
                 Ok(m) => m,
-                Err(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
             }
         } else if file_type.is_file() || file_type.is_dir() {
-            entry.metadata().ok()?
+            entry.metadata()?
         } else {
             continue;
         };
@@ -130,17 +140,18 @@ fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<(P
                 collect_jsonl(&path, visited, out)?;
             }
         } else if meta.is_file() && name.ends_with(b".jsonl") {
-            out.push((path, mtime_ms(&meta)));
+            let mut hash = DefaultHasher::new();
+            (&path, meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()).hash(&mut hash);
+            out.push(Jsonl { path, mtime: mtime_ms(&meta), stamp: hash.finish() });
         }
     }
-    Some(())
+    Ok(())
 }
 
-/// 文件中带 usage（input/output_tokens 都是数字）、非 sidechain、时间戳为有效字符串的记录时间；读取出错时为空
-fn file_timestamps(path: &Path, out: &mut Vec<i64>) {
-    let before = out.len();
-    let Ok(file) = File::open(path) else { return };
-    let read = jsonl::for_each_line(&file, 0, false, |line| {
+/// 文件中带 usage（input/output_tokens 都是数字）、非 sidechain、时间戳为有效字符串的记录时间。
+fn file_timestamps(path: &Path, out: &mut Vec<i64>) -> io::Result<()> {
+    let file = File::open(path)?;
+    jsonl::for_each_line(&file, 0, false, |line| {
         let Some(e) = line.entry else { return };
         let Some(u) = e.usage() else { return };
         if u.input.is_none() || u.output.is_none() || e.sidechain {
@@ -149,30 +160,31 @@ fn file_timestamps(path: &Path, out: &mut Vec<i64>) {
         if let Ts::Str(Some(ms)) = e.ts {
             out.push(ms);
         }
-    });
-    if read.is_err() {
-        out.truncate(before);
-    }
+    })?;
+    Ok(())
 }
 
-/// `<configDir>/projects` 下所有 JSONL 及其修改时间；有文件 stat 失败时为 None
-fn list_jsonl(config_dir: &Path) -> Option<Vec<(PathBuf, i64)>> {
+/// `<configDir>/projects` 尚未创建是正常空结果。
+fn list_jsonl(config_dir: &Path) -> io::Result<Vec<Jsonl>> {
     let projects = config_dir.join("projects");
     let mut files = Vec::new();
     let mut visited = HashSet::new();
-    if let Ok(meta) = fs::metadata(&projects) {
-        visited.insert((meta.dev(), meta.ino()));
-    }
+    let meta = match fs::metadata(&projects) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(files),
+        Err(e) => return Err(e),
+    };
+    visited.insert((meta.dev(), meta.ino()));
     collect_jsonl(&projects, &mut visited, &mut files)?;
-    Some(files)
+    Ok(files)
 }
 
 /// findMostRecentBlockStartTime(configDir, 5)，files 来自 list_jsonl
-fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
+fn find_block(files: &mut [Jsonl], now: i64) -> io::Result<Option<BlockMetrics>> {
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
-    files.sort_by_key(|f| std::cmp::Reverse(f.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.mtime));
 
     // 回看窗口逐级扩大，文件集合只增不减，每个文件只读一次
     let mut timestamps: Vec<i64> = Vec::new();
@@ -181,8 +193,9 @@ fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
     let mut work_start: Option<i64> = None;
     for (k, hours) in LOOKBACK_HOURS.iter().enumerate() {
         let cutoff = now - hours * 3_600_000;
-        while files_read < files.len() && files[files_read].1 >= cutoff {
-            file_timestamps(&files[files_read].0, &mut timestamps);
+        while files_read < files.len() && files[files_read].mtime >= cutoff {
+            let path = &files[files_read].path;
+            file_timestamps(path, &mut timestamps).map_err(|e| io::Error::new(e.kind(), format!("读取 {} 失败: {e}", path.display())))?;
             files_read += 1;
         }
         if timestamps.is_empty() {
@@ -191,7 +204,7 @@ fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
         timestamps.sort_unstable_by(|a, b| b.cmp(a));
         let recent = *most_recent.get_or_insert(timestamps[0]);
         if now - recent > BLOCK_MS {
-            return None;
+            return Ok(None);
         }
         let mut start = recent;
         let mut found_gap = false;
@@ -207,7 +220,7 @@ fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
             break;
         }
     }
-    let (most_recent, work_start) = (most_recent?, work_start?);
+    let (Some(most_recent), Some(work_start)) = (most_recent, work_start) else { return Ok(None) };
 
     // 从连续工作起点开始按升序划分块：超过当前块终点的时间戳开启新块，起点取 UTC 整点
     let mut current: Option<(i64, i64)> = None;
@@ -218,11 +231,11 @@ fn find_block(files: &mut [(PathBuf, i64)], now: i64) -> Option<BlockMetrics> {
             current = Some(block);
             // 块由其中的时间戳开启，所以必然有活动；第一个包含当前时刻的块即为结果
             if now >= block.0 && now <= block.1 {
-                return Some(BlockMetrics { start_ms: block.0, last_activity_ms: most_recent });
+                return Ok(Some(BlockMetrics { start_ms: block.0, last_activity_ms: most_recent }));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -265,13 +278,30 @@ mod tests {
     }
 
     fn block_at(config_dir: &Path, now: i64) -> Option<BlockMetrics> {
-        find_block(&mut list_jsonl(config_dir)?, now)
+        find_block(&mut list_jsonl(config_dir).unwrap(), now).unwrap()
     }
 
     fn write_at(path: &Path, content: &str, mtime_ms: i64) {
         fs::write(path, content).unwrap();
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms as u64);
         File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn incomplete_scan_cannot_be_cached() {
+        let root = crate::sys::testing::temp_dir("incomplete-scan");
+        let projects = root.join("projects");
+        fs::create_dir(&projects).unwrap();
+        let path = projects.join("entry.jsonl");
+        let now = crate::sys::now_ms();
+        let mut files = [Jsonl { path: path.clone(), mtime: now, stamp: 0 }];
+        assert!(find_block(&mut files, now).is_err());
+        fs::create_dir(&path).unwrap();
+        assert!(find_block(&mut files, now).is_err());
+        fs::remove_dir(&path).unwrap();
+        write_at(&path, &line(&time::to_iso(now), ""), now);
+        assert!(find_block(&mut files, now).unwrap().is_some());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -284,29 +314,31 @@ mod tests {
         let iso = |ms: i64| time::to_iso(ms);
         let old = now - 6 * 3_600_000;
         write_at(&p.join("x.jsonl"), &line(&iso(old), ""), old);
-        assert_eq!(block_with_cache(&root, now, &cache_path), None);
-        // 内容变成有活动、但修改时间与文件数不变：沿用缓存的“无活动块”，不重新解析
+        assert_eq!(block_with_cache(&root, now, &cache_path).unwrap(), None);
+        // 替换文件并保留 mtime，旧的空结果也应失效。
         let recent = line(&iso(now - 600_000), "");
-        write_at(&p.join("x.jsonl"), &recent, old);
-        assert_eq!(block_with_cache(&root, now, &cache_path), None);
-        // 修改时间更新（新活动）后重新扫描，并缓存活动块
-        write_at(&p.join("x.jsonl"), &recent, now - 600_000);
-        let b = block_with_cache(&root, now, &cache_path).unwrap();
+        write_at(&p.join("new"), &recent, old);
+        fs::rename(p.join("new"), p.join("x.jsonl")).unwrap();
+        let b = block_with_cache(&root, now, &cache_path).unwrap().unwrap();
         assert_eq!(iso(b.start_ms), "2026-01-01T11:00:00.000Z");
-        assert_eq!(block_with_cache(&root, now + 60_000, &cache_path).map(|b| b.start_ms), Some(b.start_ms));
+        assert_eq!(block_with_cache(&root, now + 60_000, &cache_path).unwrap().map(|b| b.start_ms), Some(b.start_ms));
         // 块结束后重新扫描：没有活动块
         let later = now + 6 * 3_600_000;
-        assert_eq!(block_with_cache(&root, later, &cache_path), None);
+        assert_eq!(block_with_cache(&root, later, &cache_path).unwrap(), None);
         // 新增文件（修改时间不是最新）也使缓存失效
         write_at(&p.join("y.jsonl"), &line(&iso(later - 60_000), ""), now - 3 * 3_600_000);
-        assert_eq!(block_with_cache(&root, later, &cache_path).map(|b| iso(b.start_ms)).as_deref(), Some("2026-01-01T17:00:00.000Z"));
+        assert_eq!(
+            block_with_cache(&root, later, &cache_path).unwrap().map(|b| iso(b.start_ms)).as_deref(),
+            Some("2026-01-01T17:00:00.000Z")
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn idle_state_expires_when_lookback_window_changes() {
         let now = 100 * 3_600_000;
-        let files = vec![(PathBuf::from("a"), now - 6 * 3_600_000), (PathBuf::from("b"), now - 15 * 3_600_000)];
+        let file = |path: &str, mtime| Jsonl { path: path.into(), mtime, stamp: fnv1a(path.as_bytes()) };
+        let files = vec![file("a", now - 6 * 3_600_000), file("b", now - 15 * 3_600_000)];
         let idle = Idle::of(&files, now).unwrap();
         // a 在 4 小时后移出 10 小时窗口；b 已在 10 小时窗口外，5 小时后移出 20 小时窗口
         assert_eq!((idle.files, idle.until_ms), (2, now + 4 * 3_600_000));
@@ -314,9 +346,9 @@ mod tests {
         assert!(!idle.still_idle(&files, now + 4 * 3_600_000 + 1));
         assert!(!idle.still_idle(&files[..1], now));
         // 文件数不变，但较早的文件被更新的文件替换
-        assert!(!idle.still_idle(&[files[0].clone(), (PathBuf::from("c"), now - 14 * 3_600_000)], now));
+        assert!(!idle.still_idle(&[files[0].clone(), file("c", now - 14 * 3_600_000)], now));
         // 修改时间晚于当前时刻时不缓存
-        assert!(Idle::of(&[(PathBuf::from("c"), now + 1)], now).is_none());
+        assert!(Idle::of(&[file("c", now + 1)], now).is_none());
         let empty = Idle::of(&[], now).unwrap();
         assert!(empty.still_idle(&[], now + 1_000 * 3_600_000));
     }

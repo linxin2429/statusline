@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mpr=(PR 查询中)",
+    "\u001b[0mpr-raw=(PR 查询中)",
+    "\u001b[0mpr-nostatus=(PR 查询中)",
+    "\u001b[0mpr-notitle=(PR 查询中)",
+    "\u001b[0mpr-bare=(PR 查询中)",
+    "\u001b[0mci=-",
+    "\u001b[0mci-raw=-",
+    ""
+  ]
+}
