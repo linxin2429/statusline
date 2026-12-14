@@ -76,33 +76,60 @@ flowchart LR
 - [x] Codex 模式，与 Claude Code 部分合并到分支 `rust-provider`；删除 Python 实现及其测试。
 - [x] 验证：`cargo test --release` 212 项通过（1 项需本地 rollout 数据，默认忽略）；clippy 无警告；对照 506 个用例 PASS 473、DEVIATION 24、VOLATILE 9、FAIL 0；Codex 集成测试 9 项通过。
 - [x] 第一轮评审修复：缓存读写失败降级、主目录解析、transcript 与 git 路径交给操作系统解析、韩文字母宽度、观察端大消息后换连接、git/gh 子进程读管道受同一期限约束、缓存权限、effort 与 session-name 的长行流式解析、缓存清理。修复后 `cargo test --release` 227 项通过；对照 511 个用例 PASS 476、DEVIATION 26、VOLATILE 9、FAIL 0；Codex 集成测试 9 项通过。
-- [ ] 生成中的内存测量、切换 Codex 与 Claude Code 的配置、并入 `main`。
+- [x] 内存实测：Codex 三个会话同时生成与 Claude Code 冷热缓存渲染，见“内存实测”。
+- [ ] 切换 Codex 与 Claude Code 的配置、并入 `main`。
 
-## 内存
+## 内存实测
 
-### 原实现
+在提交 52ce6f8 上用 `scripts/measure_memory.py` 测量，运行方式见脚本开头。单位 MB，1 MB = 1024 KiB。
 
-Python 版 Codex 状态栏：每个工作目录一个 `provider.py` 进程，分词和观察会话由每个 `CODEX_HOME` 一个的 `rate_service.py` 共享服务运行。隔离 Daemon 中三个工作目录各一个状态栏进程、三个会话同时生成，单位 MB：
+### Codex 状态栏
 
-| 阶段 | 每个状态栏进程 RSS / PSS | 共享服务 RSS / PSS | 合计 RSS / PSS |
-| --- | --- | --- | --- |
-| 空闲 | 15.7 / 8.1 | 26.0 / 15.4 | 73.0 / 39.6 |
-| 三个会话同时生成 | 15.7 / 8.1 | 79.5 / 68.4 | 126.6 / 92.6 |
-| 释放分词器后 | 15.7 / 8.1 | 31.1 / 20.0 | 78.1 / 44.2 |
+沿用 `integration_test.py` 的隔离环境：临时 `CODEX_HOME`、独立 Daemon、回环地址上的模拟模型。三个工作目录（git 仓库）各起一个状态栏进程，每个进程每 0.5 秒按 TUI 的方式读取一次状态栏；三个会话同时生成，每个约 10 秒。数据取自 `/proc/<pid>/smaps_rollup`，私有为 `Private_Clean + Private_Dirty`；生成中取各进程的峰值，合计取同一时刻总和的峰值。Python 版取自提交 494f826（`provider.py`、`rate_service.py` 及其依赖），导出到 `/tmp` 运行，合计包含它的共享服务。两边的三个状态栏在生成中都显示了实时速率（各 18 次），生成后显示平均值。
 
-更早的结构没有共享服务，每个状态栏进程在首次显示实时速率后约 77 MB 并一直保留，三个目录约 231 MB。
+| 阶段 | 实现 | 每个状态栏进程 RSS / PSS / 私有 | 共享服务 RSS / PSS / 私有 | 合计 RSS / PSS / 私有 |
+| --- | --- | --- | --- | --- |
+| 空闲 | Rust | 4.4 / 1.4 / 0.3 | 无 | 13.3 / 4.3 / 0.8 |
+| 空闲 | Python | 15.5–15.7 / 8.2–8.3 / 7.5 | 26.1 / 15.7 / 14.2 | 72.8 / 40.5 / 36.6 |
+| 生成中（峰值） | Rust | 4.9 / 1.6–1.8 / 0.3–0.5 | 无 | 14.8 / 5.0 / 1.0 |
+| 生成中（峰值） | Python | 15.5–15.7 / 8.4 / 7.5 | 101.1 / 91.2 / 88.8 | 147.9 / 116.4 / 111.2 |
+| 生成后 5 秒 | Rust | 5.0 / 1.7 / 0.4 | 无 | 15.1 / 5.2 / 1.1 |
+| 生成后 5 秒 | Python | 15.5–15.7 / 8.4 / 7.5 | 79.6 / 69.6 / 67.2 | 126.4 / 94.9 / 89.7 |
+| 生成后 130 秒 | Rust | 5.0 / 1.7 / 0.4 | 无 | 15.1 / 5.2 / 1.1 |
+| 生成后 130 秒 | Python | 15.5–15.7 / 8.4 / 7.5 | 31.1 / 21.1 / 18.7 | 77.9 / 46.4 / 41.2 |
 
-### Rust 版
+Rust 版每个进程的 RSS 大部分是可执行文件的共享只读页，私有内存不到 0.5 MB。Python 版的共享服务在空闲 120 秒后释放分词器，“生成后 130 秒”一行反映释放之后的状态。
+
+### Claude Code 单次渲染
+
+两个程序在同一种隔离 HOME 布局中运行，只传入 `PATH`、`HOME`、`COLUMNS=200`、`CCSTATUSLINE_WIDTH=200`。配置放在 `$HOME/.config/ccstatusline/settings.json`：用户当前的配置（7 个 widget，两行），以及在它的基础上换成全部 86 种 widget 的配置。工作目录是有 200 个文件、已暂存/未暂存/未跟踪改动和 GitHub 远程地址的 git 仓库；隔离 HOME 中 gh 未登录、没有用量凭据，不访问网络，jj 未安装。transcript 按 Claude Code 的结构合成（thinking、tool_use、工具结果、`/effort` 输出、压缩边界），时间戳在最近 4 小时内，放在 `$HOME/.claude/projects` 下供 5 小时块扫描。
+
+峰值 RSS 由 `/usr/bin/time -f %M` 记录，耗时为墙钟时间（含 `/usr/bin/time` 约 1 ms）。冷缓存：每次运行前删除 `$HOME/.cache`；热缓存：保留之前运行留下的缓存，每次运行前向 transcript 追加一轮对话（约 30 KB），模拟会话进行中的后续渲染。各取 5 次中位数。典型 transcript 下两个程序的输出除 free-memory 的读数外一致。
+
+| 配置 | transcript | 程序 | 冷缓存峰值 RSS | 冷缓存耗时 | 热缓存峰值 RSS | 热缓存耗时 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 用户配置 | 小（0.07 MB） | statusline | 4.7 | 8 ms | 3.1 | 1 ms |
+| 用户配置 | 小（0.07 MB） | ccstatusline-zh | 95.2 | 234 ms | 95.2 | 216 ms |
+| 用户配置 | 典型（2.05 MB） | statusline | 4.7 | 10 ms | 3.1 | 2 ms |
+| 用户配置 | 典型（2.05 MB） | ccstatusline-zh | 102.3 | 243 ms | 104.1 | 233 ms |
+| 用户配置 | 大（70.05 MB） | statusline | 4.6 | 43 ms | 3.1 | 2 ms |
+| 用户配置 | 大（70.05 MB） | ccstatusline-zh | 318.5 | 702 ms | 318.2 | 670 ms |
+| 全部 86 种 widget | 小（0.07 MB） | statusline | 4.7 | 18 ms | 3.1 | 3 ms |
+| 全部 86 种 widget | 小（0.07 MB） | ccstatusline-zh | 109.8 | 340 ms | 109.7 | 282 ms |
+| 全部 86 种 widget | 典型（2.05 MB） | statusline | 4.7 | 25 ms | 3.3 | 3 ms |
+| 全部 86 种 widget | 典型（2.05 MB） | ccstatusline-zh | 124.9 | 379 ms | 125.2 | 299 ms |
+| 全部 86 种 widget | 大（70.05 MB） | statusline | 4.7 | 218 ms | 3.3 | 3 ms |
+| 全部 86 种 widget | 大（70.05 MB） | ccstatusline-zh | 696.6 | 1925 ms | 462.5 | 1159 ms |
+
+statusline 的峰值 RSS 与 transcript 大小和 widget 数量基本无关；transcript 流式读取，热缓存时只解析新增的行。
+
+### 单项场景
 
 | 场景 | 结果 |
 | --- | --- |
-| Codex 状态栏，三个进程初始化后空闲 | 每个 RSS 2.5 MB / PSS 0.9 MB，合计 PSS 2.7 MB |
-| Claude Code 单次渲染，12 个 widget（含 git、transcript、5 小时块、用量），transcript 21 MB | 峰值 RSS：无缓存 5.0 MB、有缓存 3.1 MB；原版 node 分别为 377 MB、294 MB |
-
 | Codex 状态栏，观察端收到一条 12 MB 通知后继续显示实时速率 | RSS 3.8 MB 并保持（换连接前一直保持在 15.8 MB） |
 | 单次渲染，transcript 含一条 54 MB 的候选行（thinking-effort 的工具结果行、session-name 的超长行） | 峰值 RSS 3.1 MB，与只显示模型名时的 2.8 MB 接近；整行读入时分别为 108 MB、56 MB |
-
-空进程常驻 1.2 MB、私有 76 KB。三个会话同时生成时的内存尚未测量。
+| 空进程 | 常驻 1.2 MB、私有 76 KB |
 
 ## 风险
 

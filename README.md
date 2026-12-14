@@ -91,3 +91,5 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 对照脚本的用例在 `tests/ccstatusline/cases/`，结果为 PASS、DEVIATION（已登记的差异）、VOLATILE（依赖当前时间或运行环境，不自动比较，打印双方输出供人工核对）或 FAIL。集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
 
 `scripts/tokenizer_fixture.py` 用 tiktoken 重新生成 `tests/tokenizer/` 下的分词对照数据。
+
+`scripts/measure_memory.py` 测量 Rust 版与原实现的内存（`.venv/bin/python -EsB scripts/measure_memory.py`），需要上面两项测试的全部依赖，结果记录在 `docs/plans/0006-rust-statusline.md`。
