@@ -11,6 +11,8 @@
 | JS 空白规则 | `js_trim`、`is_js_space` 移到核心模块 `fmt.rs`，`widgets/common.rs` 重新导出，核心模块统一使用 |
 | 对照测试 | 原版输出录制为 golden 文件，已登记差异的用例另存本程序认可的输出，离线逐字节比较；登记已过期的用例报出 |
 | Codex 慢操作 | 渲染不等待 `gh`；配置不需要仓库信息时不启动 git |
+| 子进程组与信号 | 子进程在独立进程组中运行，Claude Code 发给状态栏进程组的 SIGTERM 到不了它们，因此本进程收到 SIGTERM、SIGINT、SIGHUP 时先转发给运行中的子进程组再退出 |
+| 与原版的关系 | 用户决定之后的迭代不再以 ccstatusline 为准，只改进本程序。golden 文件作为回归基线，有意的行为变化直接更新认可输出；原版自身的竞态（custom-command 不读 stdin 时偶尔输出 `[Exit: 0]`）不再处理 |
 
 ## 分工
 
@@ -31,9 +33,9 @@
 
 ## 进度
 
-- [ ] 5 个子任务完成并各自验证
-- [ ] 合入集成分支，重新生成本程序认可的 golden 输出并逐项核对差异
-- [ ] 集成分支完整验证
+- [x] 5 个子任务完成并各自验证
+- [x] 合入集成分支。唯一冲突在 `widgets/common.rs`（两边各追加函数），两者都保留；新增的 8 个 JS 空白对照用例已录制 golden，与原版一致
+- [x] 集成分支完整验证：fmt、clippy 0 警告、单元测试 256 通过 1 忽略、离线对照 PASS=484 DEVIATION=26 VOLATILE=9、`integration_test.py` 通过
 - [ ] 并入 `main` 并重新构建 release
 
 ## 风险
