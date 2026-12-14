@@ -208,23 +208,15 @@ pub fn apply_line_gradient_segment(
     let denominator = (total_width - 1) as f64;
     let mut out = String::with_capacity(text.len() * 4);
     let mut column = start_column;
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(esc) = ansi::parse_escape(text, i) {
-            out.push_str(&text[i..esc.end]);
-            i = esc.end;
-            continue;
+    for piece in ansi::pieces(text) {
+        match piece {
+            ansi::Piece::Escape(seq, _) => out.push_str(seq),
+            ansi::Piece::Cluster(cluster) => {
+                out.push_str(&gradient_code_at(stops, column as f64 / denominator, level));
+                out.push_str(cluster);
+                column += width::cluster_width(cluster);
+            }
         }
-        // 簇不跨越下一个转义序列
-        let mut seg_end = i;
-        while seg_end < text.len() && ansi::parse_escape(text, seg_end).is_none() {
-            seg_end += text[seg_end..].chars().next().expect("字符边界").len_utf8();
-        }
-        let end = i + width::cluster_end(&text[i..seg_end], 0);
-        out.push_str(&gradient_code_at(stops, column as f64 / denominator, level));
-        out.push_str(&text[i..end]);
-        column += width::cluster_width(&text[i..end]);
-        i = end;
     }
     (out, column)
 }
