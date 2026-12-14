@@ -292,7 +292,8 @@ def check_orphans(cases, deviations):
             if valid and need_deviation:
                 valid = deviation_reason(deviations, path.stem, case) is not None
             if not valid:
-                errors.append(f'{path.relative_to(REPO_ROOT)} 没有对应的用例，应删除')
+                what = '非 volatile 的登记用例' if need_deviation else '非 volatile 用例'
+                errors.append(f'{path.relative_to(REPO_ROOT)} 没有对应的{what}，应删除')
     return errors
 
 
@@ -400,12 +401,13 @@ def main():
             counts['ERROR'] += 1
             print(f'ERROR    {message}')
 
+    selected = [(path, case) for path, case in cases if matches(path, case, args.only)]
+    if not selected:
+        parser.error('没有匹配 --only 的用例')
     run_case = record_case if args.record or args.accept else compare_case
     lock = prepare_root(parser)
     with lock:
-        for path, case in cases:
-            if not matches(path, case, args.only):
-                continue
+        for path, case in selected:
             if (args.record or args.accept) and case.get('volatile', False):
                 continue
             reason = deviation_reason(deviations, path.stem, case)
