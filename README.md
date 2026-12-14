@@ -79,8 +79,9 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 
 ```sh
 # 单元测试（含与 tiktoken 0.12.0 的逐 token 对照）与静态检查
-cargo test --release
-cargo clippy --release --all-targets
+# fast 配置与 release 优化级别相同，但关闭 LTO、启用增量编译，改代码后几秒即可重新编译
+cargo test --profile fast
+cargo clippy --profile fast --all-targets
 cargo fmt --check
 
 # Claude Code 隔离回归测试，使用临时仓库与模拟命令
