@@ -1,11 +1,11 @@
-# 在隔离 CODEX_HOME、隔离共享 Daemon 和回环地址上的模拟模型中验证状态栏，不连接用户会话或付费模型。
-# 运行：.venv/bin/python -EsB -m unittest -v integration_test
-# 需要 PATH 中的 codex。真实 TUI 用例另需 tmux，缺少时跳过。升级 Codex 后应重新运行。
+# 在隔离 CODEX_HOME、隔离共享 Daemon 和回环地址上的模拟模型中验证 Rust 状态栏，不连接用户会话或付费模型。
+# 先构建 release 可执行文件，再运行：.venv/bin/python -EsB -m unittest -v integration_test
+# STATUSLINE 环境变量可指定其他可执行文件。需要 PATH 中的 codex。真实 TUI 用例另需 tmux，缺少时跳过。
+# 升级 Codex 后应重新运行。
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -15,16 +15,19 @@ import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
 
 from websockets.sync.client import unix_connect
 
 ROOT = Path(__file__).resolve().parent
+BINARY = Path(os.environ.get("STATUSLINE", ROOT / "target/x86_64-unknown-linux-gnu/release/statusline"))
 APPROVAL = "item/commandExecution/requestApproval"
 TOOL = "item/tool/call"
 DELTA = "item/agentMessage/delta"
 DONE = "turn/completed"
 DELTAS = 12
+# 与状态栏的观察端租约相同。
+LEASE = 6.0
+LIVE = re.compile(r"~\d+\.\d tok/s")
 VERSION = subprocess.run(["codex", "--version"], capture_output=True, text=True,
                          check=True).stdout.split()[-1]
 HOME = WORK = SOCKET = None
@@ -153,22 +156,6 @@ class Client:
         self.ws.close()
 
 
-def watcher(thread):
-    import live_rate
-
-    class Watch(live_rate.Observer):
-        def __init__(self):
-            super().__init__(thread)
-            self.seen = []
-
-        def consume(self, method, params):
-            if method == DELTA:
-                self.seen.append((params["turnId"], params["itemId"]))
-            super().consume(method, params)
-
-    return Watch()
-
-
 def until(predicate, timeout=5):
     limit = time.monotonic() + timeout
     while not predicate():
@@ -191,7 +178,8 @@ def daemon(action):
 
 def setUpModule():
     global HOME, WORK, SOCKET
-    sys.path.insert(0, str(ROOT))
+    if not os.access(BINARY, os.X_OK):
+        raise RuntimeError(f"找不到状态栏可执行文件 {BINARY}，先运行 cargo build --release")
     base = Path(tempfile.mkdtemp(prefix="codex-rate-it-"))
     HOME, WORK = base / "home", base / "project"
     HOME.mkdir(mode=0o700)
@@ -214,8 +202,8 @@ trust_level = "trusted"
 [features]
 tui_extensions_statusline = true
 [mcp_servers.token_rate]
-command = "{sys.executable}"
-args = ["-EsB", "{ROOT}/provider.py"]
+command = "{BINARY}"
+args = ["codex"]
 env_vars = ["CODEX_HOME"]
 omit_tools_from = ["direct", "deferred", "code_mode"]
 [tui]
@@ -229,9 +217,6 @@ status_line = ["model-with-reasoning", "project-name", "used-tokens"]
 
 def tearDownModule():
     try:
-        for pid in services():
-            os.kill(pid, signal.SIGTERM)
-        until(lambda: not services())
         daemon("stop")
     finally:
         # Daemon 停止命令返回后，子进程可能还在写入插件目录，短暂重试删除。
@@ -246,60 +231,112 @@ def tearDownModule():
                 time.sleep(.2)
 
 
-class ObserverTest(unittest.TestCase):
-    def setUp(self):
-        import live_rate
-        self.owner = Client("codex-tui")
-        self.addCleanup(self.owner.close)
-        for target, value in (("live_rate.sys.stderr", None), ("live_rate.LEASE", 2.0)):
-            patcher = patch(target, value) if value else patch(target)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.live_rate = live_rate
+class Provider:
+    # 以 Codex 的方式启动状态栏进程：stdio MCP，只带少量环境变量。
+    def __init__(self, cwd, home=None):
+        self.process = subprocess.Popen([str(BINARY), "codex"], cwd=cwd,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                                             "CODEX_HOME": str(home or HOME)}, text=True)
+        self.cwd = cwd
+        self.sequence = 0
+        self.stderr = None
+        self.lock = threading.Lock()
+        self.keepers = []
+        self.request("initialize", protocolVersion="2025-06-18")
 
-    def watch(self, thread):
-        # 像 TUI 一样每 0.5 秒读取一次状态栏，维持观察端租约。
-        observer = watcher(thread)
+    def stop(self):
+        if self.process.stdin.closed:
+            return self.stderr
+        for close in self.keepers:
+            close()
+        self.process.stdin.close()
+        self.process.wait(10)
+        self.stderr = self.process.stderr.read()
+        self.process.stderr.close()
+        self.process.stdout.close()
+        return self.stderr
+
+    def request(self, method, **params):
+        with self.lock:
+            self.sequence += 1
+            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method,
+                                                "params": params}) + "\n")
+            self.process.stdin.flush()
+            response = json.loads(self.process.stdout.readline())
+            assert response["id"] == self.sequence, response
+            return response
+
+    def read(self, thread, state):
+        snapshot = {"app": {"cli_version": VERSION}, "config": {"statusline_items": ["used-tokens"]},
+                    "thread": {"id": thread, "agent": {"state": state}, "workspace": {"cwd": str(self.cwd)},
+                               "model": {"display_name": "gpt-5.4"}, "usage": {"context": {}}}}
+        result = self.request("resources/read", uri="ui://token-rate/status",
+                              _meta={"com.openai/codex-statusline-state": snapshot})["result"]
+        return [c["children"][0] for c in json.loads(result["contents"][0]["text"])["children"]
+                if isinstance(c, dict)]
+
+    def threads(self):
+        # 主线程之外每个观察端连接一个线程，连接结束后线程退出。
+        return len(os.listdir(f"/proc/{self.process.pid}/task"))
+
+    def keep(self, thread):
+        # 像 TUI 一样每 0.5 秒读取一次状态栏，维持观察端租约，直到进程停止。
         stop = threading.Event()
 
-        def keep():
+        def loop():
             while not stop.wait(.5):
-                observer.label(SOCKET, "ready", VERSION)
+                self.read(thread, "ready")
+
+        self.read(thread, "ready")
+        worker = threading.Thread(target=loop, daemon=True)
+        worker.start()
 
         def close():
-            if not stop.is_set():
-                stop.set()
-                observer.deadline = 0
-                observer.worker.join(10)
+            stop.set()
+            worker.join(5)
 
-        observer.label(SOCKET, "ready", VERSION)
-        threading.Thread(target=keep, daemon=True).start()
-        self.addCleanup(close)
+        self.keepers.append(close)
+
+
+def live(labels):
+    return [label for label in labels if label and LIVE.fullmatch(label[0])]
+
+
+class ObserverTest(unittest.TestCase):
+    # 通过状态栏进程的输出黑盒验证观察端。
+    def setUp(self):
+        self.owner = Client("codex-tui")
+        self.addCleanup(self.owner.close)
+        self.provider = Provider(WORK)
+        self.addCleanup(self.provider.stop)
+
+    def watch(self, thread):
+        self.provider.keep(thread)
+        until(lambda: self.provider.threads() == 2)
         time.sleep(.3)
-        observer.close = close
-        return observer
 
     def test_identity_unchanged(self):
         thread = self.owner.make()
         self.owner.start(thread)
         self.assertEqual(self.owner.finish(), "completed")
         baseline = Model.calls[-1]
-        observer = self.watch(thread)
+        self.watch(thread)
+        Model.modes.append("long")
         self.owner.start(thread)
-        until(lambda: observer.joined)
+        # 出现实时速率说明观察端已接入并收到增量。
+        until(lambda: live([self.provider.read(thread, "working")]), timeout=10)
         # 排队的轮次不经过 turn/start，沿用会话里当前记录的客户端信息。
         self.owner.queue(thread)
         self.assertEqual([self.owner.finish(), self.owner.finish()], ["completed", "completed"])
-        until(lambda: not observer.joined)
-        self.assertEqual(len(observer.seen), 2 * DELTAS)
         for call in Model.calls[-2:]:
             self.assertEqual((call["user-agent"], call["originator"]),
                              (baseline["user-agent"], baseline["originator"]))
         until(lambda: len([n for n in notifications() if n["thread-id"] == thread]) == 3)
         self.assertEqual({n["client"] for n in notifications() if n["thread-id"] == thread}, {"codex-tui"})
+        self.assertNotIn("连接中断", self.provider.stop())
 
         # 对照：使用其他客户端名称恢复会话会改写排队轮次的客户端和 User-Agent，说明上面的检查有效。
-        observer.close()
         other = Client("codex_rate_meter", "1.0")
         try:
             self.owner.start(thread)
@@ -315,28 +352,27 @@ class ObserverTest(unittest.TestCase):
 
     def test_first_turn_of_new_thread(self):
         thread = self.owner.make()
-        observer = self.watch(thread)
+        self.watch(thread)
+        Model.modes.append("long")
         self.owner.start(thread)
-        self.assertEqual(self.owner.finish(), "completed")
-        until(lambda: not observer.joined)
-        self.assertEqual(len(observer.seen), DELTAS)
-        self.assertFalse(observer.error)
+        labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
+        self.assertTrue(live(labels), labels)
+        self.assertNotIn(["实时速率不可用"], labels)
 
     def test_live_label_during_turn(self):
         thread = self.owner.make()
-        observer = self.watch(thread)
+        self.watch(thread)
         Model.modes.append("long")
         self.owner.start(thread)
-        until(lambda: observer.joined)
-        labels = self.owner.sample(lambda: observer.label(SOCKET, "working", VERSION))
-        live = [label for label in labels if label]
-        self.assertTrue(live)
-        self.assertTrue(all(label.startswith("~") and label.endswith(" tok/s") for label in live), live)
-        self.assertIsNone(labels[0])
+        labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
+        self.assertTrue(live(labels), labels)
+        # 样本不足 1 秒时显示状态文字。
+        self.assertEqual(labels[0], ["Working"])
+        self.assertTrue(all(label == ["Working"] or LIVE.fullmatch(label[0]) for label in labels), labels)
 
     def test_interactive_requests_stay_with_owner(self):
         thread = self.owner.make()
-        observer = self.watch(thread)
+        self.watch(thread)
         for mode, method, decision, status in [("approval", APPROVAL, "decline", "declined"),
                                                ("approval", APPROVAL, "accept", "completed"),
                                                ("tool", TOOL, "", "completed")]:
@@ -344,11 +380,11 @@ class ObserverTest(unittest.TestCase):
             Model.modes.append(mode)
             self.owner.start(thread)
             request = self.owner.expect(method)
-            until(lambda: observer.joined)
-            time.sleep(.2)
+            # 等观察端收到 active 状态并订阅，请求只由会话所有者回复。
+            time.sleep(.5)
+            self.assertEqual(self.provider.threads(), 2)
             self.owner.respond(request, decision)
             self.assertEqual(self.owner.finish(), "completed")
-            until(lambda: not observer.joined)
             items = self.owner.call("thread/read", threadId=thread, includeTurns=True)["thread"]["turns"][-1]["items"]
             record = next(i for i in items if i["type"] in ("commandExecution", "dynamicToolCall"))
             self.assertEqual(record["status"], status, mode)
@@ -357,94 +393,40 @@ class ObserverTest(unittest.TestCase):
         self.owner.expect(DELTA)
         self.owner.call("turn/interrupt", threadId=thread, turnId=turn)
         self.assertEqual(self.owner.finish(), "interrupted")
-        until(lambda: not observer.joined)
-        self.assertIsNone(observer.item)
-        self.assertFalse(observer.window.parts)
+        # 中断后窗口清空，只显示状态文字。
+        until(lambda: self.provider.read(thread, "working") == ["Working"])
+        self.assertNotIn("连接中断", self.provider.stop())
 
     def test_lease_expiry_and_reconnect(self):
         thread = self.owner.make()
-        observer = watcher(thread)
-        with patch.object(self.live_rate, "LEASE", .8):
-            observer.label(SOCKET, "ready", VERSION)
-            time.sleep(.2)
-            self.owner.start(thread)
-            until(lambda: observer.joined)
-            until(lambda: not observer.worker.is_alive())
-            self.assertFalse(observer.joined)
-            self.assertEqual(self.owner.finish(), "completed")
-        before = len(observer.seen)
-        observer.label(SOCKET, "ready", VERSION)
-        time.sleep(.2)
+        self.provider.read(thread, "ready")
+        until(lambda: self.provider.threads() == 2)
+        time.sleep(.3)
+        Model.modes.append("long")
         self.owner.start(thread)
-        until(lambda: observer.joined)
-        self.assertEqual(self.owner.finish(), "completed")
-        until(lambda: not observer.joined)
-        self.assertEqual(len(observer.seen) - before, DELTAS)
-        observer.deadline = 0
-        observer.worker.join(10)
+        labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
+        self.assertTrue(live(labels), labels)
+        # 停止读取后租约到期，观察端退订并断开，线程退出。
+        until(lambda: self.provider.threads() == 1, timeout=LEASE + 3)
+        Model.modes.append("long")
+        self.provider.read(thread, "ready")
+        until(lambda: self.provider.threads() == 2)
+        time.sleep(.3)
+        self.owner.start(thread)
+        labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
+        self.assertTrue(live(labels), labels)
+        self.assertNotIn("连接中断", self.provider.stop())
 
     def test_missing_daemon_socket(self):
-        observer = watcher("none")
-        observer.label(HOME / "missing.sock", "working", VERSION)
-        observer.worker.join(5)
-        self.assertFalse(observer.error)
-        self.assertIsNone(observer.label(HOME / "missing.sock", "working", VERSION))
-
-
-class Provider:
-    # 以 Codex 的方式启动状态栏进程：stdio MCP，只带少量环境变量。
-    def __init__(self, cwd):
-        self.process = subprocess.Popen([sys.executable, "-EsB", str(ROOT / "provider.py")], cwd=cwd,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-                                             "CODEX_HOME": str(HOME)}, text=True)
-        self.sequence = 0
-        self.stderr = None
-        self.request("initialize", protocolVersion="2025-06-18")
-
-    def stop(self):
-        if self.process.stdin.closed:
-            return self.stderr
-        self.process.stdin.close()
-        self.process.wait(10)
-        self.stderr = self.process.stderr.read()
-        self.process.stderr.close()
-        self.process.stdout.close()
-        return self.stderr
-
-    def request(self, method, **params):
-        self.sequence += 1
-        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method,
-                                            "params": params}) + "\n")
-        self.process.stdin.flush()
-        response = json.loads(self.process.stdout.readline())
-        assert response["id"] == self.sequence, response
-        return response
-
-    def read(self, thread, state):
-        snapshot = {"app": {"cli_version": VERSION}, "config": {"statusline_items": ["used-tokens"]},
-                    "thread": {"id": thread, "agent": {"state": state}, "workspace": {"cwd": str(WORK)},
-                               "model": {"display_name": "gpt-5.4"}, "usage": {"context": {}}}}
-        result = self.request("resources/read", uri="ui://token-rate/status",
-                              _meta={"com.openai/codex-statusline-state": snapshot})["result"]
-        return [c["children"][0] for c in json.loads(result["contents"][0]["text"])["children"]
-                if isinstance(c, dict)]
-
-    def mapped(self, name):
-        return name in Path(f"/proc/{self.process.pid}/maps").read_text()
-
-
-def services():
-    # 属于本次隔离 CODEX_HOME 的共享实时速率服务进程。
-    found = []
-    for entry in Path("/proc").iterdir():
-        try:
-            if (entry.name.isdigit() and b"rate_service.py" in (entry / "cmdline").read_bytes() and
-                    f"CODEX_HOME={HOME}".encode() in (entry / "environ").read_bytes().split(b"\0")):
-                found.append(int(entry.name))
-        except OSError:
-            continue
-    return found
+        empty = HOME.parent / "no-daemon"
+        empty.mkdir(exist_ok=True)
+        provider = Provider(WORK, home=empty)
+        self.addCleanup(provider.stop)
+        for _ in range(3):
+            self.assertEqual(provider.read("none", "working"), ["Working"])
+            time.sleep(.1)
+        self.assertEqual(provider.threads(), 1)
+        self.assertEqual(provider.stop().count("状态栏实时速率 未连接共享 App Server"), 1)
 
 
 class ProviderTest(unittest.TestCase):
@@ -455,10 +437,9 @@ class ProviderTest(unittest.TestCase):
         self.addCleanup(self.provider.stop)
 
     def warm(self, provider, thread):
-        # 第一次读取启动共享服务，再读一次让服务为该会话建立观察连接。
+        # 第一次读取为该会话建立观察连接。
         provider.read(thread, "ready")
-        until(lambda: (HOME / "statusline-rate/rate.sock").exists())
-        provider.read(thread, "ready")
+        until(lambda: provider.threads() == 2)
         time.sleep(.3)
 
     def test_live_and_average(self):
@@ -470,14 +451,13 @@ class ProviderTest(unittest.TestCase):
         Model.modes.append("long")
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
-        self.assertTrue(any(label and re.fullmatch(r"~\d+\.\d tok/s", label[0]) for label in labels), labels)
+        self.assertTrue(live(labels), labels)
         until(lambda: re.fullmatch(r"\d+\.\d tok/s avg", "".join(self.provider.read(thread, "ready"))))
-        # 状态栏进程本身不加载分词器和 websockets。
-        self.assertFalse(self.provider.mapped("tiktoken"))
-        self.assertEqual(len(services()), 1)
-        self.assertEqual(self.provider.stop(), "")
+        stderr = self.provider.stop()
+        self.assertNotIn("连接中断", stderr)
+        self.assertNotIn("计时失败", stderr)
 
-    def test_providers_share_one_service(self):
+    def test_providers_in_parallel(self):
         other_dir = WORK.parent / "project2"
         other_dir.mkdir(exist_ok=True)
         other = Provider(other_dir)
@@ -490,11 +470,9 @@ class ProviderTest(unittest.TestCase):
         self.owner.start(second)
         labels = self.owner.sample(lambda: (self.provider.read(first, "working"), other.read(second, "working")))
         self.owner.finish()
-        self.assertTrue(any(a and a[0].startswith("~") for a, _ in labels), labels)
-        self.assertTrue(any(b and b[0].startswith("~") for _, b in labels), labels)
-        self.assertEqual(len(services()), 1)
-        self.assertFalse(other.mapped("tiktoken"))
-        self.assertEqual(other.stop(), "")
+        self.assertTrue(live(a for a, _ in labels), labels)
+        self.assertTrue(live(b for _, b in labels), labels)
+        self.assertNotIn("连接中断", other.stop())
 
 
 @unittest.skipUnless(shutil.which("tmux"), "需要 tmux")
