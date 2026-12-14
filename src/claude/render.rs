@@ -762,3 +762,257 @@ pub fn count_powerline_theme_slots(items: &[Item], pre: &[PreRendered]) -> usize
     }
     count
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claude::widgets::testing::{Fixture, item};
+    use serde_json::{Value, json};
+
+    // 期望输出与原版 ccstatusline-zh 2.2.25 在相同配置、相同 CCSTATUSLINE_WIDTH 下的输出一致
+    fn render(width: Option<i64>, mut settings: Value) -> Vec<String> {
+        for line in settings["lines"].as_array_mut().unwrap() {
+            for (i, it) in line.as_array_mut().unwrap().iter_mut().enumerate() {
+                it.as_object_mut().unwrap().entry("id").or_insert_with(|| i.to_string().into());
+            }
+        }
+        let mut f = Fixture::with_settings(r#"{"model":"M"}"#, &settings.to_string());
+        f.terminal_width = width;
+        render_lines(&f.ctx()).unwrap()
+    }
+
+    fn t(text: &str, extra: Value) -> Value {
+        let mut v = json!({"type": "custom-text", "customText": text});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    fn cmd(command: &str, extra: Value) -> Value {
+        let mut v = json!({"type": "custom-command", "commandPath": command});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    fn flex() -> Value {
+        json!({"type": "flex-separator"})
+    }
+
+    #[test]
+    fn powerline_caps_and_separator_colors() {
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "powerline": {"enabled": true, "separators": ["\u{E0B0}", "\u{E0B2}"], "separatorInvertBackground": [false, true],
+                              "startCaps": ["\u{E0B6}"], "endCaps": ["\u{E0B4}"]},
+                "lines": [
+                    [t("A", json!({"color": "white", "backgroundColor": "bgRed"})), t("B", json!({"color": "black", "backgroundColor": "bgBlue"})),
+                     t("C", json!({"color": "yellow", "backgroundColor": "bgBlue"})), t("D", json!({"color": "cyan"}))],
+                    [t("E", json!({"color": "white"})), t("F", json!({"color": "black", "backgroundColor": "bgGreen"})),
+                     t("G", json!({"color": "red", "backgroundColor": "bgGreen"}))],
+                    [t("H", json!({})), t("I", json!({}))],
+                ],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec![
+                // 背景不同：前景取前一段背景；背景相同：反色分隔符取下一段前景；下一段无背景：只设前景
+                "\x1b[31m\u{E0B6}\x1b[39m\x1b[37m\x1b[41mA\x1b[49m\x1b[39m\x1b[31m\x1b[44m\u{E0B0}\x1b[39m\x1b[49m\x1b[30m\x1b[44mB\x1b[49m\x1b[39m\x1b[33m\x1b[44m\u{E0B2}\x1b[39m\x1b[49m\x1b[33m\x1b[44mC\x1b[49m\x1b[39m\x1b[34m\u{E0B0}\x1b[39m\x1b[36mD\x1b[49m\x1b[39m\u{E0B4}",
+                // 分隔符序号跨行延续；前一段无背景：前景取下一段背景
+                "\u{E0B6}\x1b[37mE\x1b[49m\x1b[39m\x1b[32m\u{E0B2}\x1b[39m\x1b[30m\x1b[42mF\x1b[49m\x1b[39m\x1b[30m\x1b[42m\u{E0B0}\x1b[39m\x1b[49m\x1b[31m\x1b[42mG\x1b[49m\x1b[39m\x1b[32m\u{E0B4}\x1b[39m",
+                "\u{E0B6}\x1b[37mH\x1b[49m\x1b[39m\u{E0B2}\x1b[37mI\x1b[49m\x1b[39m\u{E0B4}",
+            ]
+        );
+    }
+
+    #[test]
+    fn powerline_bold_dim_resets() {
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "powerline": {"enabled": true, "separators": [">"], "endCaps": ["]"]},
+                "lines": [[
+                    t("A", json!({"bold": true, "backgroundColor": "bgRed"})),
+                    t("B", json!({"dim": true, "backgroundColor": "bgBlue"})),
+                    t("C", json!({"bold": true, "dim": true, "backgroundColor": "bgRed"})),
+                    t("D (x)", json!({"dim": "parens", "backgroundColor": "bgGreen"})),
+                    t("E", json!({"bold": true, "dim": true, "backgroundColor": "bgBlue"})),
+                ]],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec![
+                "\x1b[1m\x1b[37m\x1b[41mA\x1b[49m\x1b[39m\x1b[31m\x1b[44m>\x1b[39m\x1b[49m\x1b[22m\x1b[2m\x1b[37m\x1b[44mB\x1b[49m\x1b[39m\x1b[22m\x1b[34m\x1b[41m>\x1b[39m\x1b[49m\x1b[22m\x1b[1m\x1b[2m\x1b[37m\x1b[41mC\x1b[49m\x1b[39m\x1b[22;1m\x1b[31m\x1b[42m>\x1b[39m\x1b[49m\x1b[22m\x1b[37m\x1b[42mD \x1b[2m(x)\x1b[22m\x1b[49m\x1b[39m\x1b[32m\x1b[44m>\x1b[39m\x1b[49m\x1b[1m\x1b[2m\x1b[37m\x1b[44mE\x1b[49m\x1b[39m\x1b[22;1m\x1b[34m]\x1b[39m\x1b[22m"
+            ]
+        );
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "powerline": {"enabled": true, "separators": [">"]},
+                "lines": [
+                    [t("A", json!({"bold": true, "backgroundColor": "bgRed"})), t("B", json!({"bold": true, "dim": true, "backgroundColor": "bgBlue"}))],
+                    [t("C", json!({"dim": true})), t("D", json!({"bold": true}))],
+                ],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec![
+                "\x1b[1m\x1b[37m\x1b[41mA\x1b[49m\x1b[39m\x1b[31m\x1b[44m>\x1b[39m\x1b[49m\x1b[22m\x1b[1m\x1b[2m\x1b[37m\x1b[44mB\x1b[49m\x1b[39m\x1b[22m",
+                "\x1b[2m\x1b[37mC\x1b[49m\x1b[39m\x1b[22m>\x1b[22m\x1b[1m\x1b[37mD\x1b[49m\x1b[39m\x1b[22m",
+            ]
+        );
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "globalBold": true,
+                "powerline": {"enabled": true, "separators": [">"], "endCaps": ["]"]},
+                "lines": [[t("A", json!({"backgroundColor": "bgRed"})), t("B", json!({"backgroundColor": "bgBlue"}))]],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec![
+                "\x1b[1m\x1b[37m\x1b[41mA\x1b[49m\x1b[39m\x1b[31m\x1b[44m>\x1b[39m\x1b[49m\x1b[22m\x1b[1m\x1b[37m\x1b[44mB\x1b[49m\x1b[39m\x1b[34m]\x1b[39m\x1b[22m"
+            ]
+        );
+    }
+
+    #[test]
+    fn powerline_flex_segments_and_caps() {
+        let settings = json!({
+            "colorLevel": 1,
+            "flexMode": "full",
+            "powerline": {"enabled": true, "separators": [">"], "startCaps": ["[", "{"], "endCaps": ["]", "}"]},
+            "lines": [
+                [flex(), t("A", json!({"backgroundColor": "bgRed"})), t("B", json!({"backgroundColor": "bgBlue"})), flex(),
+                 t("C", json!({"bold": true, "backgroundColor": "bgGreen"})), flex()],
+                [t("D", json!({"backgroundColor": "bgRed"})), flex(), t("E", json!({"backgroundColor": "bgBlue"}))],
+            ],
+        });
+        assert_eq!(
+            render(Some(40), settings.clone()),
+            vec![
+                // 每段各有端帽，端帽序号按段推进并跨行延续；最后一个元素后有 flex 时端帽放在 flex 之前
+                "         \x1b[31m[\x1b[39m\x1b[37m\x1b[41mA\x1b[49m\x1b[39m\x1b[31m\x1b[44m>\x1b[39m\x1b[49m\x1b[37m\x1b[44mB\x1b[49m\x1b[39m\x1b[34m]\x1b[39m         \x1b[32m{\x1b[39m\x1b[1m\x1b[37m\x1b[42mC\x1b[49m\x1b[39m\x1b[32m}\x1b[39m\x1b[22m        ",
+                "\x1b[31m[\x1b[39m\x1b[37m\x1b[41mD\x1b[49m\x1b[39m\x1b[31m]\x1b[39m                            \x1b[34m{\x1b[39m\x1b[37m\x1b[44mE\x1b[49m\x1b[39m\x1b[34m}\x1b[39m",
+            ]
+        );
+        // 宽度未知：flex 换成一个空格
+        assert_eq!(
+            render(None, settings)[1],
+            "\x1b[31m[\x1b[39m\x1b[37m\x1b[41mD\x1b[49m\x1b[39m\x1b[31m]\x1b[39m \x1b[34m{\x1b[39m\x1b[37m\x1b[44mE\x1b[49m\x1b[39m\x1b[34m}\x1b[39m"
+        );
+    }
+
+    #[test]
+    fn truncation_across_segments() {
+        let out = render(
+            Some(30),
+            json!({
+                "colorLevel": 1,
+                "flexMode": "full",
+                "powerline": {"enabled": true, "separators": [">"], "endCaps": ["]"]},
+                "lines": [[t(&"a".repeat(15), json!({"backgroundColor": "bgRed"})), t(&"b".repeat(15), json!({"backgroundColor": "bgBlue", "bold": true}))]],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec!["\x1b[37m\x1b[41maaaaaaaaaaaaaaa\x1b[49m\x1b[39m\x1b[31m\x1b[44m>\x1b[39m\x1b[49m\x1b[1m\x1b[37m\x1b[44mbbbbb..."]
+        );
+        let out = render(
+            Some(40),
+            json!({
+                "colorLevel": 1,
+                "flexMode": "full",
+                "lines": [[t(&"a".repeat(12), json!({"color": "red"})), json!({"type": "separator"}),
+                           t(&"b".repeat(12), json!({"backgroundColor": "bgBlue"})), flex(), t(&"c".repeat(12), json!({"bold": true}))]],
+            }),
+        );
+        assert_eq!(out, vec!["\x1b[31maaaaaaaaaaaa\x1b[39m | \x1b[44m\x1b[37mbbbbbbbbbbbb\x1b[39m\x1b[49m\x1b[1m\x1b[37mcccc..."]);
+    }
+
+    #[test]
+    fn powerline_gradient_skips_preserved_colors() {
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 3,
+                "overrideForegroundColor": "gradient:ff0000,0000ff",
+                "powerline": {"enabled": true, "separators": [">"]},
+                "lines": [[t("AB", json!({"backgroundColor": "bgRed"})), cmd("printf '\\033[32mX'", json!({"preserveColors": true})),
+                           t("CD", json!({"backgroundColor": "bgBlue"}))]],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec![
+                "\x1b[48;2;204;0;0m\x1b[38;2;255;0;0mA\x1b[38;2;179;79;128mB\x1b[49m\x1b[39m\x1b[38;2;204;0;0m>\x1b[39mX\x1b[0m\x1b[38;2;52;101;164m>\x1b[39m\x1b[48;2;52;101;164m\x1b[38;2;101;78;194mC\x1b[38;2;0;0;255mD\x1b[49m\x1b[39m"
+            ]
+        );
+    }
+
+    #[test]
+    fn preserved_command_colors() {
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "powerline": {"enabled": true, "separators": [">"]},
+                "lines": [[cmd("printf '\\033[31mX'", json!({"preserveColors": true, "backgroundColor": "bgBlue", "bold": true})),
+                           t("Y", json!({"backgroundColor": "bgRed", "bold": true}))]],
+            }),
+        );
+        assert_eq!(
+            out,
+            vec!["\x1b[44m\x1b[31mX\x1b[0m\x1b[34m\x1b[41m>\x1b[39m\x1b[49m\x1b[22m\x1b[1m\x1b[37m\x1b[41mY\x1b[49m\x1b[39m\x1b[22m"]
+        );
+        // 前景覆盖时去掉命令输出的 SGR；主题背景仍然生效
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "overrideForegroundColor": "magenta",
+                "powerline": {"enabled": true, "separators": [">"], "theme": "nord"},
+                "lines": [[cmd("printf '\\033[31mX'", json!({"preserveColors": true})), t("Y", json!({}))]],
+            }),
+        );
+        assert_eq!(out, vec!["\x1b[106mX\x1b[0m\x1b[96m\x1b[100m>\x1b[39m\x1b[49m\x1b[35m\x1b[100mY\x1b[49m\x1b[39m"]);
+        let out = render(
+            Some(120),
+            json!({
+                "colorLevel": 1,
+                "lines": [[cmd("printf '\\033[32mabcdef'", json!({"preserveColors": true, "maxWidth": 3})), json!({"type": "separator"}),
+                           t("Z", json!({"bold": true, "dim": true}))]],
+            }),
+        );
+        assert_eq!(out, vec!["... | \x1b[1m\x1b[2m\x1b[37mZ\x1b[39m\x1b[22m"]);
+    }
+
+    #[test]
+    fn slot_counts() {
+        let items: Vec<Item> = [
+            r#"{"type":"custom-text"}"#,
+            r#"{"type":"custom-text","merge":true}"#,
+            r#"{"type":"custom-text"}"#,
+            r#"{"type":"separator"}"#,
+            r#"{"type":"custom-text"}"#,
+            r#"{"type":"flex-separator"}"#,
+            r#"{"type":"custom-text"}"#,
+            r#"{"type":"custom-text"}"#,
+        ]
+        .iter()
+        .map(|j| item(j))
+        .collect();
+        let pre: Vec<PreRendered> =
+            ["a", "b", "c", "", "d", "", "", "f"].iter().map(|s| PreRendered { content: s.to_string(), plain_length: s.len() }).collect();
+        assert_eq!(count_separator_slots(&items, &pre), 2);
+        assert_eq!(count_powerline_start_cap_slots(&items, &pre), 2);
+        assert_eq!(count_powerline_theme_slots(&items, &pre), 4);
+    }
+}
