@@ -563,7 +563,9 @@ Rust 实现应在解析 stdin 时保留这个规范化结果（或单独实现�
   - 实测：`sleep 2; echo x`、timeout 200 → 约 0.2 秒返回 `[超时]`。
   - 实测：`(sleep 2 &) ; echo bg`、timeout 300 → sh 已正常退出，但后台进程仍占用 stdout，到期判为 `[超时]`。
   - 实测：`trap '' TERM; sleep 1.5`、timeout 300 → `[超时]`（错误码 ETIMEDOUT 优先于 signal/status）。
-- Rust 实现：spawn 后写 stdin、读 stdout 直到 EOF，同时等待进程；截止时间到达时对 sh 发 SIGTERM，不再读取，返回 `[超时]`。孤儿孙进程原版不处理，Rust 也不必处理。
+- Rust 实现：sh 在独立进程组中运行。spawn 后写 stdin、读 stdout 直到 EOF，同时等待进程；截止时间到达时向整个进程组发 SIGKILL，回收 sh 后立即返回 `[超时]`。与原版不同，忽略 SIGTERM 的 sh 和仍占用管道的后台孙进程都会被结束，不留下孤儿进程；输出与原版相同。
+- stdout 超过 maxBuffer 时，Rust 同样发 SIGTERM，但发给整个进程组（管道中的其他命令一并结束），sh 的退出方式决定结果，与原版相同。
+- 状态栏进程收到 SIGTERM、SIGINT 或 SIGHUP（如 Claude Code 取消上一次运行）时，先把信号转发给运行中命令的进程组再退出；否则独立进程组中的命令收不到 Claude Code 发给状态栏进程组的 SIGTERM。
 
 ### 结果映射
 

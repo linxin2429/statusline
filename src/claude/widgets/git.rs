@@ -5,10 +5,11 @@ mod remote;
 mod repo;
 mod review;
 
-use super::common::{apply_max_width, raw_or_labeled, slot_symbol, symbol, symbol_prefix};
+use super::common::{apply_max_width, raw_or_labeled, root_dir_name, slot_symbol, symbol, symbol_prefix};
 use crate::claude::context::{RenderContext, WidgetResult};
 use crate::claude::fmt;
 use crate::claude::hyperlink::{build_ide_file_url, encode_path_segments, render_osc8_link};
+use crate::claude::paths;
 use crate::claude::settings::Item;
 use repo::Repo;
 use review::ReviewData;
@@ -22,7 +23,7 @@ pub struct State {
 }
 
 fn repo<'a>(ctx: &'a RenderContext) -> &'a Repo {
-    ctx.git.repo.get_or_init(|| Repo::new(ctx))
+    ctx.git.repo.get_or_init(|| Repo::new(ctx, Some(&paths::cache_dir())))
 }
 
 pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
@@ -130,7 +131,7 @@ fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Option
             let Some(root) = repo.probe().toplevel else {
                 return no_git(item, "无 Git");
             };
-            let name = apply_max_width(&root_dir_name(&root), item);
+            let name = apply_max_width(root_dir_name(&root), item);
             let ide = match item.metadata("linkToIDE") {
                 Some(mode @ ("vscode" | "cursor")) => Some(mode),
                 _ => item.metadata_flag("linkToCursor").then_some("cursor"),
@@ -207,13 +208,6 @@ fn branch_widget(item: &Item, repo: &Repo) -> Option<String> {
         return Some(render_osc8_link(&format!("{}/tree/{}", origin.web_url(), encode_path_segments(&branch)), &text));
     }
     Some(text)
-}
-
-/// 根目录路径的最后一段
-fn root_dir_name(root: &str) -> String {
-    let trimmed = root.trim_end_matches(['/', '\\']);
-    let normalized = if trimmed.is_empty() { root } else { trimmed };
-    normalized.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(normalized).to_string()
 }
 
 /// 由 `rev-parse --git-dir` 判断 worktree：主工作树为 `main`，linked worktree 为其名字，其他（如子模块）为 None

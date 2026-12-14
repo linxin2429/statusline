@@ -1,7 +1,8 @@
 // 用量 API 取数：凭据、磁盘缓存（usage.json）、并发锁（usage.lock）与 HTTPS 请求。
 // 缓存与锁沿用原版位置 $HOME/.cache/ccstatusline/ 和格式，原版与本程序交替运行时共享同一份缓存和退避状态。
 // 请求调用系统 curl：token 与请求头经 stdin 的 `-K -` 配置传入，不出现在命令行参数中。
-// 缓存、锁的读写失败按原版降级处理（视为未命中或静默忽略），请求失败映射为对应的用量错误。
+// 缓存、锁的读写失败按原版降级处理（视为未命中，写日志后忽略），请求失败映射为对应的用量错误并写日志。
+// 本程序的进程之间用缓存目录的 flock 串行化“检查锁并占用”，原版进程不参与这一互斥。
 
 use super::data::{Field, Record};
 use crate::claude::cache;
@@ -11,7 +12,9 @@ use crate::claude::status::number_value;
 use crate::sys;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
@@ -205,6 +208,27 @@ fn write_logged(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// 检查并占用请求锁：已有有效锁时返回它的错误，否则写入 `now+30 / timeout` 锁。
+/// 检查与写入都在缓存目录的 flock 内完成，多个会话不会同时判定锁无效（包括接管过期锁）后各自请求。
+/// 拿不到 flock 时与写锁失败一样只写日志，照常检查和写锁
+fn acquire_lock(store: &Store, now: i64) -> Option<UsageError> {
+    let _guard = lock_dir(store).inspect_err(|e| eprintln!("statusline: 锁定 {} 失败: {e}", store.lock_file.display())).ok();
+    if let Some(error) = read_active_lock(store, now) {
+        return Some(error);
+    }
+    write_lock(store, now + LOCK_MAX_AGE, UsageError::Timeout);
+    None
+}
+
+/// 对锁文件所在目录加排他 flock（不存在时按 0700 创建），返回的文件关闭时释放
+fn lock_dir(store: &Store) -> io::Result<fs::File> {
+    let dir = store.lock_file.parent().ok_or_else(|| io::Error::other("锁文件路径没有上级目录"))?;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let guard = fs::File::open(dir)?;
+    guard.lock()?;
+    Ok(guard)
+}
+
 /// `readActiveUsageLock`：合法的 JSON 锁按 blockedUntil 判断（error 缺省为 timeout）；
 /// 其他内容（旧格式、未知 error）按 mtime + 30 秒判断，有效时为 timeout
 fn read_active_lock(store: &Store, now: i64) -> Option<UsageError> {
@@ -259,14 +283,14 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
     let Some(token) = token else {
         return stale_or_error(store, UsageError::NoCredentials, current_hash, required);
     };
-    if let Some(error) = read_active_lock(store, now) {
+    if let Some(error) = acquire_lock(store, now) {
         return stale_or_error(store, error, current_hash, required);
     }
-    write_lock(store, now + LOCK_MAX_AGE, UsageError::Timeout);
     let body = match request(token) {
         Response::Success(body) => body,
         Response::RateLimited(retry_after) => {
-            write_lock(store, now + retry_after, UsageError::RateLimited);
+            // Retry-After 可以是任意大的数字，饱和到 i64::MAX（与原版一样长期退避）
+            write_lock(store, now.saturating_add(retry_after), UsageError::RateLimited);
             return stale_or_error(store, UsageError::RateLimited, current_hash, required);
         }
         // 保留请求前写入的 timeout 锁
@@ -343,6 +367,7 @@ pub fn parse_retry_after(value: &str, now_ms: i64) -> Option<i64> {
         return None;
     }
     if v.bytes().all(|b| b.is_ascii_digit()) {
+        // 全是数字时只有溢出会解析失败，饱和到 i64::MAX
         let seconds = v.parse::<i64>().unwrap_or(i64::MAX);
         return (seconds > 0).then_some(seconds);
     }
@@ -413,14 +438,19 @@ fn classify_output(stdout: &[u8], now_ms: i64) -> Response {
     match code {
         "200" if !body.is_empty() => Response::Success(body.to_string()),
         "429" => Response::RateLimited(parse_retry_after(retry_after, now_ms).unwrap_or(DEFAULT_RATE_LIMIT_BACKOFF)),
-        _ => Response::Error,
+        _ => {
+            eprintln!("statusline: 用量 API 请求失败: HTTP {code}，响应体 {} 字节", body.len());
+            Response::Error
+        }
     }
 }
 
-/// 请求用量 API。curl 不可用、连接失败、超时、非 200/429 或 200 空响应体都算请求失败
+/// 请求用量 API。curl 不可用、连接失败、超时、非 200/429 或 200 空响应体都算请求失败，原因写入日志
 pub fn request_usage_api(token: &str, now_ms: i64) -> Response {
     let proxy = std::env::var("HTTPS_PROXY").ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    // 代理地址可能含账号密码，日志不输出它的值
     if proxy.as_deref().is_some_and(|p| !looks_like_url(p)) {
+        eprintln!("statusline: 用量 API 请求失败: HTTPS_PROXY 不是合法 URL");
         return Response::Error;
     }
     run_curl(&curl_config(USAGE_API_URL, token, proxy.as_deref()), now_ms)
@@ -436,7 +466,15 @@ fn run_curl(config: &str, now_ms: i64) -> Response {
     }
     match sys::run_capture(&mut cmd, Some(config.as_bytes()), REQUEST_TIMEOUT) {
         Ok(out) if out.status.success() => classify_output(&out.stdout, now_ms),
-        _ => Response::Error,
+        // curl 的退出码说明失败原因（如 6 解析域名失败、7 连接失败、28 超时）
+        Ok(out) => {
+            eprintln!("statusline: 用量 API 请求失败: curl {}", out.status);
+            Response::Error
+        }
+        Err(e) => {
+            eprintln!("statusline: 用量 API 请求失败: 无法运行 curl: {e}");
+            Response::Error
+        }
     }
 }
 
@@ -608,6 +646,45 @@ mod tests {
     }
 
     #[test]
+    fn huge_retry_after_saturates() {
+        let dir = TempDir::new("retry-max");
+        let store = Store::new(&dir.0);
+        let n = now();
+        assert_eq!(parse_retry_after("99999999999999999999999", n * 1000), Some(i64::MAX));
+        let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| Response::RateLimited(i64::MAX));
+        assert_eq!(r, Record::error(UsageError::RateLimited));
+        assert_eq!(fs::read_to_string(&store.lock_file).unwrap(), format!(r#"{{"blockedUntil":{},"error":"rate-limited"}}"#, i64::MAX));
+        assert_eq!(read_active_lock(&store, n + 1_000_000), Some(UsageError::RateLimited));
+    }
+
+    #[test]
+    fn concurrent_sessions_take_expired_lock_once() {
+        let dir = TempDir::new("race");
+        let store = Store::new(&dir.0);
+        let n = now();
+        // 过期锁：每个会话都会尝试接管
+        fs::write(&store.lock_file, format!(r#"{{"blockedUntil":{}}}"#, n - 5)).unwrap();
+        let barrier = std::sync::Barrier::new(16);
+        let acquired: usize = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..16)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        acquire_lock(&store, n).is_none()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap() as usize).sum()
+        });
+        assert_eq!(acquired, 1);
+        assert_eq!(read_active_lock(&store, n), Some(UsageError::Timeout));
+        // 锁目录不存在时自动创建
+        let missing = Store::new(&dir.0.join("new"));
+        assert_eq!(acquire_lock(&missing, n), None);
+        assert_eq!(acquire_lock(&missing, n), Some(UsageError::Timeout));
+    }
+
+    #[test]
     fn curl_output_classification() {
         let now_ms = 1_767_225_600_000;
         assert_eq!(classify_output(b"{\"a\":1}\n200\n", now_ms), Response::Success("{\"a\":1}".into()));
@@ -672,5 +749,9 @@ mod tests {
         let (url, server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert_eq!(run_curl(&curl_config(&url, "t", None), now_ms), Response::Error);
         server.join().unwrap();
+
+        // 连接被拒绝：curl 非零退出
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(run_curl(&curl_config(&format!("http://127.0.0.1:{port}/"), "t", None), now_ms), Response::Error);
     }
 }

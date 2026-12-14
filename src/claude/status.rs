@@ -154,7 +154,7 @@ fn string(v: &Value, path: &str) -> Check<Field<String>> {
 
 /// 字符串转数字（JS `Number(s)`）：十进制，或不带符号的 0x/0o/0b 整数
 fn string_to_number(s: &str) -> Option<f64> {
-    let t = s.trim();
+    let t = super::fmt::js_trim(s);
     let radix = |p: &str, r: u32| t.get(..2).filter(|h| h.eq_ignore_ascii_case(p)).and_then(|_| u64::from_str_radix(&t[2..], r).ok());
     if let Some(n) = radix("0x", 16).or_else(|| radix("0o", 8)).or_else(|| radix("0b", 2)) {
         return Some(n as f64);
@@ -394,6 +394,9 @@ mod tests {
         assert!(parse(r#"{"cost":null}"#).is_err());
         assert!(parse(r#"{"cost":{"total_cost_usd":"abc"}}"#).is_err());
         assert!(parse(r#"{"cost":{"total_cost_usd":"  "}}"#).is_err());
+        // JS trim 去 U+FEFF、不去 U+0085
+        assert_eq!(parse("{\"cost\":{\"total_cost_usd\":\"\u{FEFF}1.50\"}}").unwrap().cost.unwrap().total_cost_usd, Some(1.5));
+        assert!(parse("{\"cost\":{\"total_cost_usd\":\"\u{85}1.50\"}}").is_err());
         assert!(parse(r#"{"rate_limits":{"five_hour":null}}"#).is_err());
         assert!(parse(r#"[]"#).is_err());
         assert!(parse(r#"{"rate_limits":{"seven_day_opus":null}}"#).is_ok());

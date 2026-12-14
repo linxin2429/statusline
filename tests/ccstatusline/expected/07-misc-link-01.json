@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[38;5;188mA:\u001b[39m\u001b[38;5;30m\u001b]8;;https://example.com/\u001b\\🔗 Docs\u001b]8;;\u001b\\\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mB:\u001b[39m\u001b[38;5;30m\u001b]8;;https://example.com/a%20b?q=1#f\u001b\\https://example.com/a b?q=1#f\u001b]8;;\u001b\\\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mC:\u001b[39m\u001b[38;5;30m\u001b]8;;file:///tmp/x.txt\u001b\\🔗 file:///tmp/x.txt\u001b]8;;\u001b\\\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mD:\u001b[39m\u001b[38;5;30m\u001b]8;;http://example.com/y\u001b\\🔗 HTTP://example.com:80/x/../y\u001b]8;;\u001b\\\u001b[39m",
+    ""
+  ]
+}

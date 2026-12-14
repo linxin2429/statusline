@@ -1,6 +1,8 @@
 // link widget 用到的 WHATWG URL 解析子集：只解析 http、https、file 三种 scheme（其他 scheme 在 link 中一律无效），
 // 输出与 Node `new URL(s).href` 相同的规范化结果。IDNA 只做小写、全角映射与 punycode，不含完整 UTS46 映射表。
 
+use crate::claude::widgets::common::percent_decode;
+
 /// 解析结果：规范化后的 href 与 pathname
 #[derive(Debug, PartialEq)]
 pub struct Parsed {
@@ -72,25 +74,6 @@ fn encode_into(out: &mut String, s: &str, in_set: fn(char) -> bool) {
 fn encode(s: &str, in_set: fn(char) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     encode_into(&mut out, s, in_set);
-    out
-}
-
-fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16))
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
     out
 }
 

@@ -1,0 +1,7 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[38;5;188mA:\u001b[39m\u001b[38;5;188m{\"hook_event_name\":\"Status\",\"session_id\":\"s1\",\"cwd\":\"/tmp/ccsl-compare/work\",\"model\":{\"id\":\"claude-opus\",\"display_name\":\"Opus\"},\"workspace\":{\"current_dir\":\"/tmp/ccsl-compare/work\",\"project_dir\":\"/tmp/ccsl-compare/work\"},\"cost\":{\"total_cost_usd\":1.5,\"total_duration_ms\":12000},\"context_window\":{\"current_usage\":{\"input_tokens\":5},\"used_percentage\":null},\"vim\":null,\"rate_limits\":{\"five_hour\":{\"used_percentage\":42.5,\"resets_at\":1700000000}},\"zzz_extra\":{\"keep\":true,\"n\":1}}\u001b[39m",
+    ""
+  ]
+}

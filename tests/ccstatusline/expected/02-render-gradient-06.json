@@ -1,0 +1,8 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[31mHello\u001b[39m | \u001b[41m\u001b[37mWorld\u001b[39m\u001b[49m",
+    "\u001b[0m\u001b[37m中文 😀 end\u001b[39m",
+    ""
+  ]
+}

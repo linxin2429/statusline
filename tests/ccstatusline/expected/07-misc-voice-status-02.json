@@ -1,0 +1,22 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[38;5;188micon:\u001b[39m\u001b[38;5;96m🎤 ○\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+raw:\u001b[39m\u001b[38;5;96m○\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+nf:\u001b[39m\u001b[38;5;96m\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon+nf+raw:\u001b[39m\u001b[38;5;96m\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text:\u001b[39m\u001b[38;5;96m🎤 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+nf:\u001b[39m\u001b[38;5;96m 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188micon-text+nf+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext:\u001b[39m\u001b[38;5;96m关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext+nf:\u001b[39m\u001b[38;5;96m关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mtext+nf+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword:\u001b[39m\u001b[38;5;96m语音 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword+nf:\u001b[39m\u001b[38;5;96m语音 关闭\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mword+nf+raw:\u001b[39m\u001b[38;5;96moff\u001b[39m",
+    ""
+  ]
+}

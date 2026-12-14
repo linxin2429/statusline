@@ -1,0 +1,22 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mstaged-files=S:3",
+    "\u001b[0munstaged-files=M:3",
+    "\u001b[0muntracked-files=?:2",
+    "\u001b[0mstaged-raw=3",
+    "\u001b[0munstaged-raw=3",
+    "\u001b[0muntracked-raw=2",
+    "\u001b[0mstatus=+*?",
+    "\u001b[0mstaged=+",
+    "\u001b[0munstaged=*",
+    "\u001b[0muntracked=?",
+    "\u001b[0mstaged-raw2=true",
+    "\u001b[0mclean=✗",
+    "\u001b[0mclean-raw=dirty",
+    "\u001b[0mstatus-sym=SU",
+    "\u001b[0mstaged-char=●",
+    "\u001b[0munstaged-char-empty=",
+    ""
+  ]
+}

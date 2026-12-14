@@ -13,7 +13,7 @@
 3. `--config`：取 `indexOf("--config")` 的下一个参数。下一个参数缺失或以 `--` 开头：stderr 打印 `--config requires a file path argument`，退出码 1。否则从 argv 中删除这两个参数，配置路径为 `path.resolve(arg)`（相对进程 cwd）。没有 `--config` 时为 `$HOME/.config/ccstatusline/settings.json`（`os.homedir()`，即 `HOME` 环境变量）。
 4. argv 含 `--hook`：进入 hook 模式（第 8 节），不读取 ccstatusline 配置。
 5. stdin 不是 TTY：渲染模式。
-   - 读入全部 stdin（UTF-8）。读取出错视为无输入。
+   - 读入全部 stdin（UTF-8）。读取出错视为无输入。Rust 实现改为报“读取 stdin 失败: <原因>”并以退出码 1 结束（`--hook` 模式相同）。
    - 内容为空或 `trim()` 后为空：stderr `No input received`，退出码 1。
    - `JSON.parse` 失败：stderr `Error parsing JSON: <error>`，退出码 1。
    - `StatusJSONSchema.safeParse` 失败：stderr `Invalid status JSON format: <zod message>`，退出码 1。

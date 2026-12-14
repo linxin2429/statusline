@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mowner=no remote",
+    "\u001b[0mrepo=no remote",
+    "\u001b[0mowner-repo=no remote",
+    "\u001b[0mowner-link=no remote",
+    "\u001b[0mrepo-link=no remote",
+    "\u001b[0mowner-repo-link=no remote",
+    "\u001b[0mowner-repo-hide=",
+    ""
+  ]
+}

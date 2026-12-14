@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mowner=a",
+    "\u001b[0mrepo=b",
+    "\u001b[0mowner-repo=a/b",
+    "\u001b[0mowner-link=\u001b]8;;https://example.org/a/b\u001b\\a\u001b]8;;\u001b\\",
+    "\u001b[0mrepo-link=\u001b]8;;https://example.org/a/b\u001b\\b\u001b]8;;\u001b\\",
+    "\u001b[0mowner-repo-link=\u001b]8;;https://example.org/a/b\u001b\\a/b\u001b]8;;\u001b\\",
+    "\u001b[0mowner-repo-hide=a/b",
+    ""
+  ]
+}

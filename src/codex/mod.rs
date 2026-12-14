@@ -13,8 +13,6 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use serde_json::Value;
-
 const GIT: &str = "/usr/bin/git";
 const GH: &str = "/usr/bin/gh";
 const SOCKET: &str = "app-server-control/app-server-control.sock";
@@ -41,10 +39,21 @@ pub fn run() -> ExitCode {
 }
 
 fn codex_home() -> Result<PathBuf, String> {
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return Ok(PathBuf::from(home));
+    match std::env::var_os("CODEX_HOME") {
+        Some(home) => checked_home(PathBuf::from(home)),
+        None => Ok(crate::sys::home_dir()?.join(".codex")),
     }
-    Ok(crate::sys::home_dir()?.join(".codex"))
+}
+
+// 与 sys::home_dir 对 HOME 的规则相同：空值或相对路径会让 socket 与会话记录的路径落到进程当前目录。
+fn checked_home(home: PathBuf) -> Result<PathBuf, String> {
+    if home.as_os_str().is_empty() {
+        return Err("CODEX_HOME 为空".into());
+    }
+    if !home.is_absolute() {
+        return Err(format!("CODEX_HOME 不是绝对路径: {}", home.display()));
+    }
+    Ok(home)
 }
 
 fn serve(state: &mut State, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -73,12 +82,10 @@ pub(crate) struct State {
     socket: PathBuf,
     git: PathBuf,
     gh: PathBuf,
-    reported: HashMap<&'static str, String>,
+    log: Log,
     rates: Lru<String, status::Rate>,
     repositories: Lru<(String, u64), Option<git::Repository>>,
-    pull_requests: Lru<(String, String, u64), Option<Value>>,
-    #[cfg(test)]
-    log: Vec<String>,
+    pull_requests: Lru<(String, String), status::PullRequest>,
 }
 
 impl State {
@@ -88,29 +95,37 @@ impl State {
             home,
             git: PathBuf::from(GIT),
             gh: PathBuf::from(GH),
-            reported: HashMap::new(),
+            log: Log::default(),
             rates: Lru::new(RATES),
             repositories: Lru::new(REPOSITORIES),
             pull_requests: Lru::new(REPOSITORIES),
-            #[cfg(test)]
-            log: Vec::new(),
         }
     }
+}
 
-    // 每类问题只在原因变化时记录一次，避免每秒刷新重复写日志。
-    fn report(&mut self, kind: &'static str, message: Option<String>) {
+// 写入 stderr 的去重日志：每类问题只在原因变化时记录一次，恢复正常后再出现时重新记录，避免每秒刷新重复写日志。
+#[derive(Default)]
+pub(crate) struct Log {
+    last: HashMap<&'static str, String>,
+    #[cfg(test)]
+    pub(crate) lines: Vec<String>,
+}
+
+impl Log {
+    // message 为 None 表示该类问题已恢复。
+    pub(crate) fn report(&mut self, kind: &'static str, message: Option<String>) {
         match message {
             None => {
-                self.reported.remove(kind);
+                self.last.remove(kind);
             }
             Some(message) => {
-                if self.reported.get(kind) == Some(&message) {
+                if self.last.get(kind) == Some(&message) {
                     return;
                 }
                 eprintln!("{kind} {message}");
                 #[cfg(test)]
-                self.log.push(format!("{kind} {message}"));
-                self.reported.insert(kind, message);
+                self.lines.push(format!("{kind} {message}"));
+                self.last.insert(kind, message);
             }
         }
     }
@@ -154,6 +169,8 @@ pub(crate) mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use serde_json::Value;
+
     use super::*;
 
     // 测试用临时目录，离开作用域时删除。
@@ -193,14 +210,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn codex_home_must_be_absolute() {
+        assert_eq!(checked_home(PathBuf::from("/data/codex")), Ok(PathBuf::from("/data/codex")));
+        assert_eq!(checked_home(PathBuf::new()), Err("CODEX_HOME 为空".into()));
+        assert_eq!(checked_home(PathBuf::from("codex")), Err("CODEX_HOME 不是绝对路径: codex".into()));
+    }
+
+    #[test]
     fn report_once_per_reason() {
-        let mut state = State::new(PathBuf::from("/nonexistent"));
+        let mut log = Log::default();
         for _ in 0..3 {
-            state.report("类", Some("原因".into()));
+            log.report("类", Some("原因".into()));
         }
-        state.report("类", None);
-        state.report("类", Some("原因".into()));
-        assert_eq!(state.log.len(), 2);
+        log.report("其他", Some("原因".into()));
+        log.report("类", None);
+        log.report("类", Some("原因".into()));
+        assert_eq!(log.lines, ["类 原因", "其他 原因", "类 原因"]);
     }
 
     #[test]

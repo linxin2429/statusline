@@ -4,7 +4,7 @@
 
 use super::entry::{Entry, Kind, Stop};
 use super::jsonl;
-use crate::claude::cache::{self, fingerprint, fnv1a};
+use crate::claude::cache::{self, Progress, fnv1a};
 use crate::claude::context::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
 use crate::claude::paths;
 use serde::de::DeserializeOwned;
@@ -12,11 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// 缓存格式版本，结构变化时递增
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// 速度窗口上限（毫秒）：早于最新时间戳这么久的请求不会落进任何窗口
 const MAX_WINDOW_MS: i64 = 120_000;
 /// Invalid Date 在缓存中的编码（有效日期的范围是 ±8.64e15）
@@ -36,22 +35,14 @@ pub trait Sink: Default + Clone + Serialize + DeserializeOwned {
 #[derive(Deserialize)]
 struct CacheFile<S> {
     v: u32,
-    path: String,
-    dev: u64,
-    ino: u64,
-    offset: u64,
-    fp: u64,
+    progress: Progress,
     state: S,
 }
 
 #[derive(Serialize)]
 struct CacheFileRef<'a, S> {
     v: u32,
-    path: &'a str,
-    dev: u64,
-    ino: u64,
-    offset: u64,
-    fp: u64,
+    progress: Progress,
     state: &'a S,
 }
 
@@ -73,15 +64,8 @@ pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
     let path_str = abs.to_string_lossy();
     let cache_path = cache_file::<S>(cache_root, &abs);
     let cached = cache::load::<CacheFile<S>>(&cache_path);
-    let resume = cached.filter(|c| {
-        c.v == VERSION
-            && c.path == path_str
-            && c.dev == meta.dev()
-            && c.ino == meta.ino()
-            && c.offset <= meta.len()
-            && fingerprint(&file, c.offset).ok() == Some(c.fp)
-    });
-    let (mut state, start) = resume.map_or_else(|| (S::default(), 0), |c| (c.state, c.offset));
+    let resume = cached.filter(|c| c.v == VERSION && c.progress.matches(&path_str, &file, &meta));
+    let (mut state, start) = resume.map_or_else(|| (S::default(), 0), |c| (c.state, c.progress.offset));
     let mut committed = start;
     // 末尾不完整的行计入前的状态，即写入缓存的状态
     let mut before_partial: Option<S> = None;
@@ -104,11 +88,7 @@ pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
         }
         let record = CacheFileRef {
             v: VERSION,
-            path: &path_str,
-            dev: meta.dev(),
-            ino: meta.ino(),
-            offset: committed,
-            fp: fingerprint(&file, committed).ok()?,
+            progress: Progress::new(path_str.into_owned(), &file, &meta, committed).ok()?,
             state: saved.as_ref().unwrap_or(&state),
         };
         cache::store(&cache_path, &record);
@@ -618,7 +598,7 @@ mod tests {
         assert_eq!(last.agents.iter().collect::<Vec<_>>(), ["a1"]);
         assert_eq!(last.compaction().count, 1);
         let cached: CacheFile<MainState> = cache::load(&cache_path).unwrap();
-        assert_eq!(cached.offset, written.len() as u64);
+        assert_eq!(cached.progress.offset, written.len() as u64);
         let duration = |s: &MainState| speed_collection(&[&s.speed], &[]).session_average.total_duration_ms;
         assert_eq!(duration(&last), 40000.0);
         // 同样长度但改写了内容（结尾附近）、以及截短后都从头扫描

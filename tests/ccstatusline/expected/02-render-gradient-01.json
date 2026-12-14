@@ -1,0 +1,16 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mHello World",
+    "\u001b[0m\u001b[1m\u001b[40ma b\tc\u001b[49m\u001b[22m",
+    "\u001b[0mRainbow text here",
+    "\u001b[0mRetro",
+    "\u001b[0msingle",
+    "\u001b[0mbad",
+    "\u001b[0m中文😀x",
+    "\u001b[0mZ",
+    "\u001b[0mx\u001b[2m(dim)\u001b[22my",
+    "\u001b[0m\u001b[37mx\u001b[39m  ",
+    ""
+  ]
+}

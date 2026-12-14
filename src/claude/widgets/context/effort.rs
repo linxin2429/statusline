@@ -6,7 +6,7 @@
 // 扫描进度和结果缓存在 effort/<路径哈希>.json，下次只读新增的完整行。
 
 use crate::claude::ansi;
-use crate::claude::cache::{self, fingerprint, fnv1a};
+use crate::claude::cache::{self, Progress, fnv1a};
 use crate::claude::paths;
 use crate::claude::status::StatusJson;
 use crate::claude::widgets::common::js_trim;
@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 const KNOWN: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -251,15 +251,10 @@ fn line_decision(content: &str) -> Option<Option<String>> {
     Some(model_effort_match(&visible[MODEL_PREFIX.len() - 1..]).map(str::to_string))
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct ScanCache {
-    path: String,
-    dev: u64,
-    ino: u64,
-    /// 已处理到的位置（紧跟在某个换行符之后）
-    offset: u64,
-    /// [0, offset) 的内容指纹（`cache::fingerprint`），用于发现文件被改写；缓存不保存 transcript 原文
-    fp: u64,
+    /// 已处理到的位置紧跟在某个换行符之后；缓存只保存前缀指纹，不保存 transcript 原文
+    progress: Progress,
     /// 最后一条决定性行匹配到的力度（没有决定性行或它不含力度时为 None，两者对结果等价）
     found: Option<String>,
 }
@@ -277,20 +272,13 @@ pub fn transcript_effort(path: &Path, cache_file: &Path) -> Option<String> {
         return None;
     }
     let key = paths::absolute(path).to_string_lossy().into_owned();
-    let resume = cache::load::<ScanCache>(cache_file).filter(|c| {
-        c.path == key
-            && c.dev == meta.dev()
-            && c.ino == meta.ino()
-            && c.offset <= meta.len()
-            && fingerprint(&file, c.offset).ok() == Some(c.fp)
-    });
-    let (start, found) = resume.as_ref().map_or((0, None), |c| (c.offset, c.found.clone()));
+    let resume = cache::load::<ScanCache>(cache_file).filter(|c| c.progress.matches(&key, &file, &meta));
+    let (start, found) = resume.as_ref().map_or((0, None), |c| (c.progress.offset, c.found.clone()));
     let scan = scan(&mut file, start, found).ok()?;
-    let changed = resume.as_ref().is_none_or(|c| c.offset != scan.committed_offset || c.found != scan.committed);
+    let changed = resume.as_ref().is_none_or(|c| c.progress.offset != scan.committed_offset || c.found != scan.committed);
     if changed && scan.committed_offset > 0 {
-        let fp = fingerprint(&file, scan.committed_offset).ok()?;
-        let entry = ScanCache { path: key, dev: meta.dev(), ino: meta.ino(), offset: scan.committed_offset, fp, found: scan.committed };
-        cache::store(cache_file, &entry);
+        let progress = Progress::new(key, &file, &meta, scan.committed_offset).ok()?;
+        cache::store(cache_file, &ScanCache { progress, found: scan.committed });
     }
     scan.result
 }
@@ -463,7 +451,7 @@ mod tests {
         let s = |v: &str| Some(v.to_string());
         assert_eq!(transcript_effort(&t, &c), s("low"));
         let saved: ScanCache = cache::load(&c).unwrap();
-        assert_eq!(saved.offset, std::fs::metadata(&t).unwrap().len());
+        assert_eq!(saved.progress.offset, std::fs::metadata(&t).unwrap().len());
         assert_eq!(saved.found, s("low"));
         // 末尾未换行的行参与结果但不写入缓存
         write!(f, "{}", line("<local-command-stdout>Set model to Opus</local-command-stdout>").trim_end()).unwrap();

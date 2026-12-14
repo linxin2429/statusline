@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0mmode=⎇",
+    "\u001b[0mmode-raw=true",
+    "\u001b[0mmode-char=🌲",
+    "\u001b[0mmode-char-empty=",
+    "\u001b[0mmode-char-empty-raw=true",
+    "\u001b[0mname=my-feature",
+    "\u001b[0mbranch=worktree-my-feature",
+    "\u001b[0morig=main",
+    "\u001b[0mname-raw=my-feature",
+    ""
+  ]
+}

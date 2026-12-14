@@ -1,4 +1,18 @@
-// 数字格式：与原版 JS 显示一致的 toFixed、Number→String、Math.round、parseInt 与 formatTokens。
+// 与原版 JS 一致的基础语义：空白字符集与 trim，数字格式 toFixed、Number→String、Math.round、parseInt 与 formatTokens。
+
+/// JS `\s` 与 `String.prototype.trim` 的空白字符集（与 `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
+pub fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+/// JS `String.prototype.trim()`
+pub fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
 
 /// JS `Number.prototype.toString()`：整数不带小数点，其他取最短往返表示（不使用科学计数法）
 pub fn num(x: f64) -> String {
@@ -54,9 +68,9 @@ pub fn round(x: f64) -> f64 {
     (x + 0.5).floor()
 }
 
-/// JS `parseInt(s, 10)`：跳过前导空白，可选符号，取最长的数字前缀；没有数字时为 None
+/// JS `parseInt(s, 10)`：跳过前导 JS 空白，可选符号，取最长的数字前缀；没有数字时为 None
 pub fn parse_int(s: &str) -> Option<i64> {
-    let s = s.trim_start();
+    let s = s.trim_start_matches(is_js_space);
     let (negative, rest) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
         Some(b'+') => (false, &s[1..]),
@@ -85,6 +99,14 @@ pub fn format_tokens(count: f64, decimals: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_space() {
+        assert_eq!(js_trim("\u{FEFF} a \u{3000}\r\n"), "a");
+        assert_eq!(js_trim("\u{85}a"), "\u{85}a");
+        assert_eq!(parse_int("\u{FEFF}12"), Some(12));
+        assert_eq!(parse_int("\u{85}12"), None);
+    }
 
     #[test]
     fn js_number_formatting() {

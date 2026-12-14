@@ -102,7 +102,7 @@ Rust 实现要求：
 | cwd | 2.1 的结果；没有结果时不设置 | 同 |
 | stdin | pipe，未写入任何内容即关闭 | `Stdio::null()` 等价（jj 这些子命令不读 stdin） |
 | stderr | 丢弃 | `Stdio::null()` |
-| 超时 | **没有**。jj 卡住时状态栏也卡住 | 不设超时，保持一致 |
+| 超时 | **没有**。jj 卡住时状态栏也卡住 | 5 秒超时，按失败处理（不与原版一致）。jj 在独立进程组中运行，超时时整个进程组被 SIGKILL 结束 |
 | 输出上限 | Node `execFileSync` 默认 `maxBuffer` 为 1024×1024 字节（按原始字节计），stdout 超出即抛错 → 返回 `null`。实测恰好 1 048 576 字节正常，1 048 577 字节失败 | stdout 超过 1 048 576 字节时按失败处理 |
 | 失败 | 找不到 `jj`（ENOENT）、cwd 不存在或不是目录、退出码非 0、被信号终止、超出 maxBuffer：全部返回 `null` | 同 |
 | 解码 | UTF-8，非法字节替换为 U+FFFD | `String::from_utf8_lossy` |

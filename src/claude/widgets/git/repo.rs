@@ -9,15 +9,19 @@ use crate::claude::cache;
 use crate::claude::context::RenderContext;
 use crate::claude::paths;
 use crate::claude::widgets::common::{is_js_space, resolve_cwd};
+use crate::sys;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
+
+/// 单个 git 命令的期限（原版不设超时），超时按失败处理
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 需要逐文件状态的 widget：出现任意一个时改用 `git status` 一次取得分支、领先落后与冲突数
 const STATUS_WIDGETS: [&str; 8] = [
@@ -164,7 +168,8 @@ pub struct Repo {
 }
 
 impl Repo {
-    pub fn new(ctx: &RenderContext) -> Repo {
+    /// `cache_dir` 为本程序的缓存目录，持久缓存放在其下的 `git/`；None 时不读写持久缓存
+    pub fn new(ctx: &RenderContext, cache_dir: Option<&Path>) -> Repo {
         let cwd = resolve_cwd(ctx.data).map(str::to_string);
         // git 在 chdir 后从物理路径向上查找仓库，这里同样先让操作系统解析符号链接与 `..`
         let dir = match &cwd {
@@ -177,10 +182,10 @@ impl Repo {
         let runnable = dir.is_some() && (git_dir.is_some() || std::env::var_os("GIT_DIR").is_some());
         let ttl = ctx.settings.git_cache_ttl_seconds;
         let ttl_ms = if ttl.is_finite() { ttl.clamp(0.0, 60.0) * 1000.0 } else { 5000.0 };
-        let persist = match (&dir, &git_dir) {
-            (Some(d), Some(g)) if runnable && !cfg!(test) => {
+        let persist = match (&dir, &git_dir, cache_dir) {
+            (Some(d), Some(g), Some(cache_dir)) if runnable => {
                 let key = cwd.clone().unwrap_or_else(|| d.to_string_lossy().into_owned());
-                let path = cache::path(&format!("git/{}.json", hash16(&[key.as_bytes()])));
+                let path = cache_dir.join(format!("git/{}.json", hash16(&[key.as_bytes()])));
                 Some(Persist { path, key, head: mtime(&g.join("HEAD")), index: mtime(&g.join("index")) })
             }
             _ => None,
@@ -210,38 +215,22 @@ impl Repo {
         v
     }
 
-    /// 运行 git，stdout 分块交给 sink。返回是否成功退出；无法启动、读取失败都算失败
+    /// 运行 git，stdout 分块交给 sink，stderr 丢弃。返回是否成功退出；无法启动、读取失败、超时都算失败
     fn run_git(&self, args: &[&str], c_locale: bool, sink: &mut dyn FnMut(&[u8])) -> bool {
         if !self.runnable {
             return false;
         }
         let mut cmd = Command::new("git");
         // GIT_OPTIONAL_LOCKS=0：git status 不刷新 index，避免 index mtime 变化让缓存失效
-        cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.args(args).env("GIT_OPTIONAL_LOCKS", "0");
         if c_locale {
             cmd.env("LC_ALL", "C");
         }
         if let Some(c) = &self.cwd {
             cmd.current_dir(c);
         }
-        let Ok(mut child) = cmd.spawn() else {
-            return false;
-        };
-        let mut out = child.stdout.take().expect("stdout 已设为管道");
-        let mut buf = [0u8; 8192];
-        let read_ok = loop {
-            match out.read(&mut buf) {
-                Ok(0) => break true,
-                Ok(n) => sink(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => break false,
-            }
-        };
-        drop(out);
-        if !read_ok {
-            let _ = child.kill();
-        }
-        child.wait().is_ok_and(|s| s.success()) && read_ok
+        let opts = sys::Options { timeout: Some(GIT_TIMEOUT), ..sys::Options::default() };
+        sys::run(&mut cmd, &opts, sink).is_ok_and(|exit| exit.status.success())
     }
 
     /// 成功且输出非空时返回去掉结尾空白的文本
@@ -569,6 +558,58 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         assert_eq!(parse_probe(Some("true\n/r\n.git")), Probe { inside: true, toplevel: Some("/r".into()), git_dir: Some(".git".into()) });
         assert_eq!(parse_probe(Some("false")), Probe::default());
         assert_eq!(hash16(&[b"abc"]), "ba7816bf8f01cfea");
+    }
+
+    /// 持久缓存：TTL 内命中；HEAD 或 index 的 mtime 变化即整份失效；TTL 为 0 时不按时间过期
+    #[test]
+    fn persistent_cache() {
+        use crate::claude::widgets::testing::{Fixture, NOW_MS};
+        use std::time::{Duration, SystemTime};
+        let dir = crate::sys::testing::temp_dir("git-persist");
+        let work = dir.join("work");
+        let cache_dir = dir.join("cache");
+        fs::create_dir_all(&work).unwrap();
+        let setup = Command::new("sh")
+            .args(["-c", "git init -q -b main . && echo hi > a && git add a && git -c user.name=t -c user.email=t@e commit -q -m init"])
+            .current_dir(&work)
+            .envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")])
+            .status()
+            .unwrap();
+        assert!(setup.success());
+        let cwd = work.to_str().unwrap();
+        let stdin = serde_json::json!({ "cwd": cwd }).to_string();
+        let sha = |ttl: u32, now: i64| {
+            let f = Fixture::with_settings(&stdin, &format!(r#"{{"gitCacheTtlSeconds":{ttl}}}"#));
+            let ctx = RenderContext::new(&f.data, &f.settings, None, now);
+            Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap()
+        };
+        // 把缓存里的 sha 换成标记值：读到标记说明命中缓存
+        let path = cache_dir.join(format!("git/{}.json", hash16(&[cwd.as_bytes()])));
+        let seed = || {
+            let mut file: CacheFile = cache::load(&path).unwrap();
+            file.entries.sha = Some(Timed { at: NOW_MS, v: Some("cached".into()) });
+            cache::store(&path, &file);
+        };
+        let touch = |name: &str| {
+            let file = fs::File::options().write(true).open(work.join(".git").join(name)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        };
+
+        let real = sha(5, NOW_MS);
+        assert_ne!(real, "cached");
+        seed();
+        assert_eq!(sha(5, NOW_MS + 5000), "cached");
+        assert_eq!(sha(5, NOW_MS + 5001), real);
+        seed();
+        assert_eq!(sha(0, NOW_MS + 86_400_000), "cached");
+        touch("HEAD");
+        assert_eq!(sha(0, NOW_MS), real);
+        // 重新计算后记下了新的 mtime
+        seed();
+        assert_eq!(sha(0, NOW_MS), "cached");
+        touch("index");
+        assert_eq!(sha(0, NOW_MS), real);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

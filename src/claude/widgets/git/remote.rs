@@ -1,7 +1,7 @@
 // 远程 URL 解析：scp 风格（user@host:owner/repo.git）与 http/https/ssh/git URL。
 // URL 形式按 WHATWG URL 的规则取 host 与 pathname（只实现远程 URL 用得到的部分，不做 IDNA 与 IPv4/IPv6 规范化）。
 
-use crate::claude::widgets::common::js_trim;
+use crate::claude::widgets::common::{js_trim, percent_decode};
 
 /// 远程仓库的位置：http(s) 的 host 含非默认端口，ssh/git 只有主机名
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,25 +141,6 @@ fn parse_authority(authority: &str, scheme: &str, special: bool) -> Option<Strin
         (true, Some(p)) => format!("{host}:{p}"),
         _ => host,
     })
-}
-
-fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16))
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
 }
 
 /// http(s) 的域名：百分号解码后转小写，含禁止字符时失败

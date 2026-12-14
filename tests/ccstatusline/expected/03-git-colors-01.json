@@ -1,0 +1,25 @@
+{
+  "code": 0,
+  "stdout": [
+    "\u001b[0m\u001b[38;5;188mgit-branch=\u001b[39m\u001b[38;5;96m⎇ main\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-changes=\u001b[39m\u001b[38;5;178m(+0,-0)\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-staged-files=\u001b[39m\u001b[38;5;70mS:0\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-unstaged-files=\u001b[39m\u001b[38;5;178mM:0\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-untracked-files=\u001b[39m\u001b[38;5;160m?:1\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-clean-status=\u001b[39m\u001b[38;5;70m✗\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-root-dir=\u001b[39m\u001b[38;5;30mwork\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-worktree=\u001b[39m\u001b[38;5;26m𖠰 main\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-status=\u001b[39m\u001b[38;5;178m?\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-staged=\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-ahead-behind=\u001b[39m\u001b[38;5;30m(no upstream)\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-conflicts=\u001b[39m\u001b[38;5;160m⚠ 0\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-sha=\u001b[39mdcede09",
+    "\u001b[0m\u001b[38;5;188mgit-origin-owner-repo=\u001b[39m\u001b[38;5;30macme/widgets\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-is-fork=\u001b[39m\u001b[38;5;178misFork: false\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-review=\u001b[39m\u001b[38;5;30m\u001b]8;;https://github.com/acme/widgets/pull/8\u001b\\PR #8\u001b]8;;\u001b\\ OPEN x\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mgit-ci-status=\u001b[39m\u001b[38;5;70m✓2\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mworktree-mode=\u001b[39m\u001b[38;5;178m⎇\u001b[39m",
+    "\u001b[0m\u001b[38;5;188mworktree-name=\u001b[39m\u001b[38;5;178mwt1\u001b[39m",
+    ""
+  ]
+}

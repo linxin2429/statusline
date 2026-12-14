@@ -5,19 +5,7 @@ use crate::claude::fmt;
 use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
 
-/// JS `\s` 与 `String.prototype.trim` 的空白字符集（与 `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
-pub fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
-/// JS `String.prototype.trim()`
-pub fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_space)
-}
+pub use crate::claude::fmt::{is_js_space, js_trim};
 
 /// `resolveGitCwd`：stdin 的 cwd、workspace.current_dir、workspace.project_dir 中第一个 trim 后非空的原字符串
 pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {
@@ -87,16 +75,37 @@ pub fn usage_progress_bar(percent: f64, width: usize) -> String {
     format!("[{}{}]", "█".repeat(filled), "░".repeat(width - filled))
 }
 
+/// 根目录最后一段：去掉末尾的 `/`、`\`，取最后一个非空段；没有时用去尾后的串（为空则用原串）
+pub fn root_dir_name(root: &str) -> &str {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    let normalized = if trimmed.is_empty() { root } else { trimmed };
+    normalized.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(normalized)
+}
+
+/// WHATWG URL 的百分号解码：`%` 后跟两位十六进制时解码，其余字节原样保留
+pub fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::claude::widgets::testing::Fixture;
-
-    #[test]
-    fn js_space() {
-        assert_eq!(js_trim("\u{FEFF} a \u{3000}\r\n"), "a");
-        assert_eq!(js_trim("\u{85}a"), "\u{85}a");
-    }
 
     #[test]
     fn cwd_priority() {

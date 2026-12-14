@@ -1,16 +1,17 @@
 // custom-command：用 `/bin/sh -c` 运行命令，stdin 写入规范化后的状态 JSON，按 Node execSync 的语义处理
-// 超时（到进程退出且 stdout EOF 为止，SIGTERM）、1 MiB 输出上限、退出码与信号。stderr 丢弃。
+// 超时（到进程退出且 stdout EOF 为止）、1 MiB 输出上限、退出码与信号。stderr 丢弃。
+// 与原版不同，命令在独立进程组中运行，超时与超出上限时结束整个进程组，不留下孙进程。
 
 use super::{js_trim, utf16_truncate};
 use crate::claude::ansi;
 use crate::claude::settings::Item;
 use crate::claude::status::StatusJson;
+use crate::sys;
 use serde_json::{Map, Value};
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 /// execSync 默认的 maxBuffer
 const MAX_BUFFER: usize = 1024 * 1024;
@@ -199,134 +200,6 @@ fn signal_name(sig: i32) -> Option<&'static str> {
     usize::try_from(sig).ok().and_then(|s| s.checked_sub(1)).and_then(|i| NAMES.get(i).copied())
 }
 
-enum Outcome {
-    Exited {
-        status: ExitStatus,
-        stdout: Vec<u8>,
-    },
-    /// stdout 超过 maxBuffer，已 SIGTERM
-    Overflowed(ExitStatus),
-    TimedOut,
-}
-
-fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
-    // SAFETY: pidfd_open 只创建引用该进程的 fd；成功时 fd 归调用方所有
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fd 是刚创建、未被其他对象持有的有效 fd
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
-
-fn set_nonblocking(fd: i32) -> io::Result<()> {
-    // SAFETY: 只修改本进程持有的管道 fd 的标志
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-fn terminate(pid: u32) {
-    // SAFETY: 向自己启动、尚未回收的子进程发送信号
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-    }
-}
-
-/// 运行 `/bin/sh -c <command>`：写完 stdin 后关闭，收集 stdout 直到 EOF 并等待退出。
-/// timeout 为 None 时不限时；超时向 sh 发 SIGTERM 并立即返回（不等待孙进程）。
-fn execute(command: &str, input: &[u8], timeout: Option<Duration>) -> io::Result<Outcome> {
-    let mut child =
-        Command::new("/bin/sh").arg("-c").arg(command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let deadline = timeout.map(|t| Instant::now() + t);
-    let pid = child.id();
-    let pidfd = pidfd_open(pid)?;
-    let mut stdin = child.stdin.take();
-    let mut stdout = child.stdout.take();
-    if let Some(s) = &stdin {
-        set_nonblocking(s.as_raw_fd())?;
-    }
-    let mut written = 0;
-    if input.is_empty() {
-        stdin = None;
-    }
-    let mut out = Vec::new();
-    let mut overflowed = false;
-    let mut status: Option<ExitStatus> = None;
-    let mut buf = [0u8; 8192];
-    while stdout.is_some() || status.is_none() {
-        let wait_ms = match deadline {
-            Some(d) => {
-                let now = Instant::now();
-                if now >= d {
-                    terminate(pid);
-                    return Ok(Outcome::TimedOut);
-                }
-                (d - now).as_millis().min(i32::MAX as u128) as i32 + 1
-            }
-            None => -1,
-        };
-        let mut fds = Vec::with_capacity(3);
-        if let Some(s) = &stdout {
-            fds.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        }
-        if status.is_none() {
-            fds.push(libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        }
-        if let Some(s) = &stdin {
-            fds.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLOUT, revents: 0 });
-        }
-        // SAFETY: fds 是有效的 pollfd 数组
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
-        if rc < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(e);
-        }
-        for p in &fds {
-            if p.revents == 0 {
-                continue;
-            }
-            if stdout.as_ref().is_some_and(|s| s.as_raw_fd() == p.fd) {
-                let n = stdout.as_mut().expect("stdout 已打开").read(&mut buf)?;
-                if n == 0 {
-                    stdout = None;
-                } else {
-                    out.extend_from_slice(&buf[..n]);
-                    if out.len() > MAX_BUFFER {
-                        // 超过 maxBuffer：与 Node 相同，SIGTERM 结束 sh，结果按其退出方式报告
-                        terminate(pid);
-                        stdout = None;
-                        out = Vec::new();
-                        overflowed = true;
-                    }
-                }
-            } else if p.fd == pidfd.as_raw_fd() {
-                status = Some(child.wait()?);
-            } else if let Some(s) = &mut stdin {
-                match s.write(&input[written..]) {
-                    Ok(n) => written += n,
-                    // 命令不读 stdin 就退出
-                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => written = input.len(),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(e),
-                }
-                if written >= input.len() {
-                    stdin = None;
-                }
-            }
-        }
-    }
-    let status = status.expect("已退出");
-    Ok(if overflowed { Outcome::Overflowed(status) } else { Outcome::Exited { status, stdout: out } })
-}
-
 /// 命令失败时的显示文本：被信号终止为 `[Signal: 名称]`，否则 `[Exit: 退出码]`
 fn failure_text(status: ExitStatus) -> String {
     match status.signal() {
@@ -350,10 +223,14 @@ pub fn render(item: &Item, data: &StatusJson) -> String {
         return "[错误]".to_string();
     }
     let timeout = (timeout_ms > 0.0).then(|| Duration::from_millis(timeout_ms.min(u64::MAX as f64) as u64));
-    let outcome = match execute(command, stdin_json(data).as_bytes(), timeout) {
-        Ok(o) => o,
+    let input = stdin_json(data);
+    let opts = sys::Options { input: Some(input.as_bytes()), max_stdout: Some(MAX_BUFFER), timeout, ..sys::Options::default() };
+    let mut stdout = Vec::new();
+    let exit = match sys::run(Command::new("/bin/sh").arg("-c").arg(command), &opts, &mut |chunk| stdout.extend_from_slice(chunk)) {
+        Ok(exit) => exit,
         Err(e) => {
             return match e.kind() {
+                io::ErrorKind::TimedOut => "[超时]",
                 io::ErrorKind::NotFound => "[命令未找到]",
                 io::ErrorKind::PermissionDenied => "[权限不足]",
                 _ => "[错误]",
@@ -361,14 +238,9 @@ pub fn render(item: &Item, data: &StatusJson) -> String {
             .to_string();
         }
     };
-    let (status, stdout) = match outcome {
-        Outcome::TimedOut => return "[超时]".to_string(),
-        // 原版此时抛出 ENOBUFS 错误，按信号或退出码显示（即使退出码为 0）
-        Outcome::Overflowed(status) => return failure_text(status),
-        Outcome::Exited { status, stdout } => (status, stdout),
-    };
-    if !status.success() {
-        return failure_text(status);
+    // 超过 maxBuffer 时原版抛出 ENOBUFS 错误，按信号或退出码显示（即使退出码为 0）
+    if exit.overflowed || !exit.status.success() {
+        return failure_text(exit.status);
     }
     let text = String::from_utf8_lossy(&stdout);
     let mut output = js_trim(&text).to_string();
@@ -446,6 +318,7 @@ mod tests {
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"kill -s 34 $$"}"#), "[Exit: null]");
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"sleep 2","timeout":100}"#), "[超时]");
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"(sleep 2 &); echo bg","timeout":200}"#), "[超时]");
+        assert_eq!(run(r#"{"type":"custom-command","commandPath":"yes; sleep 2","timeout":5000}"#), "[Signal: SIGTERM]");
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"echo hi","timeout":1.5}"#), "[错误]");
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"echo hi","timeout":-1}"#), "[错误]");
         assert_eq!(run(r#"{"type":"custom-command","commandPath":"echo hi","timeout":0}"#), "hi");
@@ -454,6 +327,20 @@ mod tests {
             run(r#"{"type":"custom-command","commandPath":"head -c 1048577 /dev/zero | tr '\\0' a; sleep 1"}"#),
             "[Signal: SIGTERM]"
         );
+    }
+
+    /// 超时立即返回，忽略 SIGTERM 的 sh 与后台孙进程都被结束
+    #[test]
+    fn timeout_ends_process_group() {
+        let dir = sys::testing::temp_dir("custom-command-timeout");
+        let pid_file = dir.join("pid");
+        let command = format!("trap '' TERM; (sleep 30 & echo $! > '{}'); sleep 30", pid_file.display());
+        let started = std::time::Instant::now();
+        let item = serde_json::json!({ "type": "custom-command", "commandPath": command, "timeout": 300 });
+        assert_eq!(run(&item.to_string()), "[超时]");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        sys::testing::wait_stopped(&sys::testing::read_line_when_ready(&pid_file));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
