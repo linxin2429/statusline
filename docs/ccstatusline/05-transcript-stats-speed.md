@@ -18,7 +18,7 @@
 | cache-timer 状态 | 每个 `cache-timer` 的 `render()` 内部各自读取 | `getTranscriptState(path)` |
 | thinking effort | `thinking-effort` 的 `render()` 内部 | `getTranscriptThinkingEffort(path)` |
 
-每个 widget 的 `render()` 只调用一次（`preRenderAllWidgets`），`null` 被当作 `""`。`settings.minimalistMode === true` 时，渲染前把每个 item 复制为 `{...item, rawValue: true}`，所以下文所有 “rawValue 为真” 的分支在 minimalist 模式下都生效（用例 `05-transcript-minimalist-01`）。
+每个 widget 的 `render()` 只调用一次（`preRenderAllWidgets`），`null` 被当作 `""`。`settings.minimalistMode === true` 时，渲染前把每个 item 复制为 `{...item, rawValue: true}`，所以下文所有 “rawValue 为真” 的分支在 minimalist 模式下都生效。
 
 `transcript_path` 为空字符串与缺失等价（所有判断都是真值判断）。stdin 的数字字段先经 `CoercedNumberSchema`（字符串去空白后 `Number()` 有限则转数字），所以 `cost.total_duration_ms: "100"` 等价于 `100`（见 stdin 规格）。
 
@@ -216,10 +216,6 @@ function collectAgentIds(value, agentIds) {
 - 只接受 `dirent.isFile()` 的条目（符号链接不算），文件名须匹配 `^agent-(.+)\.jsonl$`（`.+` 是贪婪匹配，`agent-a.b.jsonl` 的 id 为 `a.b`），且 id 在引用集合中。
 - 按完整路径去重；两个目录中的同名文件路径不同，会都被计入。readdir 的顺序不影响结果。
 
-### 2.5 用例
-
-`05-transcript-speed-01` 到 `10`、`05-transcript-minimalist-01`。
-
 ## 3. 会话时钟 `session-clock`（`src/widgets/SessionClock.ts`）
 
 默认颜色 `yellow`，支持 rawValue，label 为 `会话: `。
@@ -244,9 +240,7 @@ return item.rawValue ? duration : `会话: ${duration}`;
 - `totalMinutes = floor((last - first) / 60000)`：
   - `< 1` 时为 `<1m`，包括负时长。
   - 否则 `h == 0` 时为 `{m}m`，`m == 0` 时为 `{h}hr`，其他情况为 `{h}hr {m}m`。
-  - 任一时间无效时得到 NaN：`NaN < 1` 为 false，所以输出 `NaNhr NaNm`（用例 13）。
-
-用例：`05-transcript-sessionclock-01` 到 `13`。
+  - 任一时间无效时得到 NaN：`NaN < 1` 为 false，所以输出 `NaNhr NaNm`。
 
 ## 4. 压缩计数 `compaction-counter`
 
@@ -302,8 +296,6 @@ render(item, context) {
   return out;
 }
 ```
-
-用例：`05-transcript-compaction-01` 到 `07`。
 
 ## 5. 缓存计时器 `cache-timer`（`src/widgets/CacheTimer.ts`）
 
@@ -378,8 +370,6 @@ return label + withGlyph(glyph, loc(text));
 - `loc(v)`：rawValue 为真时原样返回；否则 `HOT → 工作中`、`COLD → 已过期`、`n/a → 无数据`，倒计时文本不变。
 - 分钟数可以超过 59（TTL 3600 时为 `59:44`）。时间戳在未来时，剩余时间会超过 TTL。
 
-用例：`05-transcript-cachetimer-01` 到 `10`（08、09、10 依赖当前时间，标记为 volatile）。
-
 ## 6. 时段计时器 `block-timer`（`src/widgets/BlockTimer.ts`）
 
 默认颜色 `yellow`，支持 rawValue。metadata：
@@ -416,8 +406,6 @@ return fmt(item, "时段: ", formatUsageDuration(window.elapsedMs, compact));
 - `usageData` 的来源（详见用量规格）：
   - 首选 stdin 的 `rate_limits.five_hour.resets_at`（epoch 秒，经 `new Date(s * 1000).toISOString()` 转换）。
   - 缺失时走用量 API。block-timer 的需求带 `suppressFetchError`，API 出错（包括没有凭证）时不显示错误，直接回退到 block 指标。
-
-用例：`05-transcript-blocktimer-01` 到 `07`（04、05、07 依赖当前时间，标记为 volatile）。
 
 ## 7. 5 小时 block 推算与缓存（`jsonl-blocks.ts`、`jsonl-cache.ts`）
 
@@ -482,8 +470,6 @@ cachedTokens = cacheRead + cacheCreation;  totalTokens = input + output + cached
 - mostRecent 比较的是数值，且须严格大于，时间相同时保留先出现的条目。
 - 如果第一个候选条目的时间戳无效（Invalid Date 是真值对象），它会一直占据 mostRecent，因为之后任何 `t > NaN` 都为 false。Rust 用 `Option<f64>` 存 NaN 即可模拟。
 
-用例：`05-transcript-tokens-01`、`02`（通过 `tokens-input/output/cached/total`、`context-length` 观察；stdin 不带 `context_window`）。
-
 ## 9. Thinking effort（`jsonl-metadata.ts`）
 
 `getTranscriptThinkingEffort(path)`：读取整个文件（同步），**从最后一行往前**扫描：
@@ -516,7 +502,7 @@ return normalizeThinkingEffort(m?.[1]);      // 不匹配时返回 undefined，�
 - 其次用本函数的结果。为 `undefined` 时回退 Claude settings 中的 `effortLevel`，再没有时显示 `default`。
 - 未知级别显示为 `value?`。
 
-完整规则见 widget 规格；用例：`05-transcript-effort-01` 到 `04`。
+完整规则见 widget 规格。
 
 ## 10. 外部依赖汇总
 
@@ -589,5 +575,4 @@ Rust 实现：
 3. **超大数字**：`1e400` 在 JS 中是 `Infinity`，用于 `preTokens` 时 reclaimed 不是有限值，会被跳过。serde_json 解析成 f64 会报错并丢掉整行，进而改变 count。需要对这些数字字段用宽松的数字解析，或接受这一偏差。
 4. **readdir 顺序与浮点求和**：token 都是整数，求和结果与顺序无关；如果出现非整数 token，浮点求和的顺序可能导致末位差异。这一点没有验证。
 5. **尾部片段被误解析**：cache-timer 尾部读取的第一行是被截断的片段，理论上可能恰好是合法 JSON，概率极低。照搬算法即可保持一致。
-6. **volatile 用例与时间秒数**：volatile 用例（cachetimer-08/09/10、blocktimer-04/05/07）的输出会随运行时刻变化，比较时只能核对格式和大致数值。其中 cachetimer-10 在不同运行中出现过 `0:33` 和 `0:34`。
-7. **block-cache 文件损坏**：缓存文件写入非原子（`writeFileSync` 直接覆盖），并发读到半截时当作“无缓存”处理，Rust 版建议同样容错。是否需要原子写（先写临时文件再 rename）属于实现选择，不影响输出。
+6. **block-cache 文件损坏**：缓存文件写入非原子（`writeFileSync` 直接覆盖），并发读到半截时当作“无缓存”处理，Rust 版建议同样容错。是否需要原子写（先写临时文件再 rename）属于实现选择，不影响输出。

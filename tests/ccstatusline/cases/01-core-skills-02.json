@@ -1,1 +1,0 @@
-{"name": "01-core-skills-02", "description": "没有 session_id 或技能文件不存在时 skillsMetrics 为空（null / EMPTY）", "settings": {"version": 3, "lines": [[{"id": "1", "type": "skills"}, {"id": "2", "type": "separator"}, {"id": "3", "type": "skills", "metadata": {"mode": "count"}}]]}, "stdin": {"session_id": "no-file", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

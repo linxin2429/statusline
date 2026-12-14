@@ -1,53 +1,16 @@
 import hashlib
-import io
 import json
 import os
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
 
-from scripts import compare_ccstatusline as compare
-
-
-BINARY = Path(os.environ.get('STATUSLINE', compare.DEFAULT_CANDIDATE)).resolve()
-
-
-class ComparisonTests(unittest.TestCase):
-    def test_failed_preflight_prevents_recording(self):
-        for mode in ('--record', '--accept', '--offline'):
-            args = ['compare', mode, '--only', '03-git-review-10', '--original', '/usr/bin/true', '/usr/bin/true']
-            with (patch.object(sys, 'argv', args), patch.object(sys, 'stdout', io.StringIO()) as log,
-                  patch.object(compare, 'prepare_root'), patch.object(compare, 'write_golden') as write,
-                  patch.object(compare, 'run_detached', side_effect=compare.CaseError('bus unavailable'))):
-                self.assertEqual(compare.main(), 1)
-                self.assertIn('ERROR', log.getvalue())
-                write.assert_not_called()
-
-    def test_launcher_cannot_supply_program_exit_code(self):
-        for code in (0, 1):
-            failed = subprocess.CompletedProcess([], code, b'', b'bus unavailable')
-            with patch.object(subprocess, 'run', return_value=failed):
-                with self.assertRaisesRegex(compare.CaseError, 'bus unavailable'):
-                    compare.run_detached(['/usr/bin/false'], '/', {}, b'', 2)
-
-    def test_supervisor_preserves_real_failure(self):
-        # 直接运行监督进程，覆盖程序非零退出与 exec 失败。
-        run = subprocess.run
-
-        def local(cmd, **kwargs):
-            return run(cmd[cmd.index(sys.executable):], **kwargs)
-
-        with patch.object(subprocess, 'run', side_effect=local):
-            result = compare.run_detached(['/bin/sh', '-c', 'cat; printf err >&2; exit 1'], '/', {}, b'in', 2)
-            self.assertEqual(result, (1, b'in', b'err'))
-            with self.assertRaises(compare.CaseError):
-                compare.run_detached(['/missing/statusline'], '/', {}, b'', 2)
+RELEASE = Path(__file__).parent / 'target/x86_64-unknown-linux-gnu/release/statusline'
+BINARY = Path(os.environ.get('STATUSLINE', RELEASE)).resolve()
 
 
 class ClaudeTests(unittest.TestCase):

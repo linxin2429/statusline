@@ -91,7 +91,7 @@ const weeklyOpusResetAt = epochSecondsToIsoString(rateLimits.seven_day_opus?.res
 ```
 
 - `epochSecondsToIsoString(s)`：`null`/`undefined`/非有限数返回 `undefined`；否则 `new Date(s * 1000).toISOString()`，即 `YYYY-MM-DDTHH:MM:SS.sssZ`（毫秒截断由 `Date` 完成：`s*1000` 取整方式同 JS `TimeClip`，向零截断）。
-- 若 `|s*1000| > 8.64e15`，`toISOString()` 抛 `RangeError: Invalid time value`，异常一直传到 `main` 的 `catch`：stdout 无输出，stderr 打印 `Error parsing JSON: RangeError: Invalid time value ...`，退出码 1（用例 errors-12）。
+- 若 `|s*1000| > 8.64e15`，`toISOString()` 抛 `RangeError: Invalid time value`，异常一直传到 `main` 的 `catch`：stdout 无输出，stderr 打印 `Error parsing JSON: RangeError: Invalid time value ...`，退出码 1。
 - 全部 8 个字段都是 `undefined` 时结果为 `null`（`rate_limits` 缺失或为 `null` 也是 `null`）。
 - rate_limits 不提供任何 extra usage 字段。
 
@@ -133,7 +133,7 @@ return mergeUsageData(rateLimitsData, apiData);
 
 结果可能是 `null`（例如只有计时器且取数出错被抑制，而 stdin 无 rate_limits）；widget 中统一用 `context.usageData ?? {}`。
 
-要点：同一请求中只要有一个不抑制的缺失需求，错误就会写进 `usageData.error`，所有缺数据的 widget（包括计时器）都显示错误文本（用例 errors-01 与 errors-02 的对比）。
+要点：同一请求中只要有一个不抑制的缺失需求，错误就会写进 `usageData.error`，所有缺数据的 widget（包括计时器）都显示错误文本。
 
 ## 4. 取数（`src/utils/usage-fetch.ts`）
 
@@ -252,7 +252,7 @@ Proxy-Connection: close\r\n
 
 代理 URL 含用户名或密码时追加 `Proxy-Authorization: Basic base64(decodeURIComponent(user):decodeURIComponent(pass))`。代理 URL 协议为 `https:` 时先与代理建立 TLS。
 
-代理选择（`getUsageApiProxyUrl`）：只看 `process.env.HTTPS_PROXY`（大写），`trim()` 后为空视为未设置；不看 `https_proxy`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`。`new URL(proxyUrl)` 抛错时（如 `::not a url::`）请求选项构造失败，直接按 `error` 处理（`api-error`，用例 errors-10）。未设置代理时用 Node 默认 https agent 直连。
+代理选择（`getUsageApiProxyUrl`）：只看 `process.env.HTTPS_PROXY`（大写），`trim()` 后为空视为未设置；不看 `https_proxy`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`。`new URL(proxyUrl)` 抛错时（如 `::not a url::`）请求选项构造失败，直接按 `error` 处理（`api-error`）。未设置代理时用 Node 默认 https agent 直连。
 
 超时：`https.request` 的 `timeout: 5000` 是 socket 空闲超时（5 秒内无读写即触发），触发后 `destroy()` 并按 `error` 处理。没有总时长上限，响应体也没有大小上限。
 
@@ -355,7 +355,7 @@ function formatRawOrLabeledValue(item, labelPrefix, value) {
 }
 ```
 
-`settings.minimalistMode === true` 时通用渲染器把每个 widget 当作 `rawValue: true` 渲染（因此计时器的加载文本也变成 `[Loading]`，用例 percent-08）。
+`settings.minimalistMode === true` 时通用渲染器把每个 widget 当作 `rawValue: true` 渲染（因此计时器的加载文本也变成 `[Loading]`）。
 
 ### 5.3 百分比文本
 
@@ -545,7 +545,7 @@ for (const z of Intl.supportedValuesOf("timeZone")) {
 | hi-IN | `am` | `pm` | `12` | सोम मंगल बुध गुरु शुक्र शनि रवि | `GMT+8` | `GMT-5` / `GMT-4` | `GMT+1` / `GMT+2` |
 | ar-SA | `ص` | `م` | `١٢` | الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد | `غرينتش+٨` | `غرينتش-٥` / `غرينتش-٤` | `غرينتش+١` / `غرينتش+٢` |
 
-`ar-SA` 的年、月、日、时、分都是阿拉伯-印度数字（`٢٠٢٦-٠٣-١٢ ١١:٢٥ م غرينتش+٣`），hour 以 `٠` 开头时不会去零（只比较 ASCII `0`）。上表之外的 locale 需要 CLDR 数据才能逐字节一致，见第 10 节。
+`ar-SA` 的年、月、日、时、分都是阿拉伯-印度数字（`٢٠٢٦-٠٣-١٢ ١١:٢٥ م غرينتش+٣`），hour 以 `٠` 开头时不会去零（只比较 ASCII `0`）。上表之外的 locale 需要 CLDR 数据才能逐字节一致，见第 11 节。
 
 ## 7. 各 widget 渲染
 
@@ -653,7 +653,7 @@ return fmt(formatUsageDuration(window.remainingMs, compact));
 
 - `slider`、`slider-only` 对计时器无特殊含义，按 time 处理。
 - progress 模式优先于 absolute。
-- 窗口来自 block 回退时没有 `sessionResetAt`，absolute 模式会退回剩余时长（用例 absolute-07）。
+- 窗口来自 block 回退时没有 `sessionResetAt`，absolute 模式会退回剩余时长。
 
 ### 7.5 `weekly-reset-timer`
 
@@ -689,35 +689,7 @@ return fmt(formatUsageDuration(window.remainingMs, compact));
 - 缓存与锁的写入格式要与原版一致，原版和 Rust 版可能在同一台机器上交替运行。
 - f64 运算顺序保持原样（例如 remaining 先各自除 100），否则货币和百分比的边界值会不同。
 
-## 10. 对照用例
-
-用例位于 `tests/ccstatusline/cases/06-usage-*.json`，全部用原版跑过两遍，输出一致。凡涉及请求的用例都把 `HTTPS_PROXY` 设为 `http://127.0.0.1:9`（本机关闭端口）或非法 URL，不访问外网；凭据为假 token `fake-test-token`（哈希 `f107256e2eaaa3db`）。
-
-| 前缀 | 覆盖 |
-| --- | --- |
-| `percent-01`–`08` | 四个百分比 widget 的 time/progress/progress-short/slider/slider-only、invert、cursor（窗口未开始/已结束）、rawValue、夹值、字符串数字、sonnet/opus 为 null、默认颜色与自定义样式、minimalistMode |
-| `errors-01`–`13` | 无凭据、错误抑制、部分字段缺失、三种锁、旧格式锁、非法锁 error、过期锁后请求失败、非法代理 URL、空 token、resets_at 越界崩溃、`CLAUDE_CONFIG_DIR` |
-| `cache-01`–`09` | 新鲜缓存、陈旧缓存、缺字段、带 error 的缓存、tokenHash 匹配/不匹配、锁+陈旧缓存、rate_limits 覆盖缓存、cursor 需求补取 |
-| `extra-01`–`08` | 三个 extra widget、各类货币、half-expand 取整、remaining 下限、disabled 与 hideIfDisabled、缺字段 |
-| `timer-01`–`06` | 剩余时长（整窗、0、天/时/分、compact、hours）、计时器进度条、slider 按 time、block-cache 回退 |
-| `absolute-01`–`08` | UTC 八种格式、午夜/正午、指定时区、各 locale、`local`+`TZ`、非法时区/locale 回退、ar-SA、block 回退时退回时长、progress 优先 |
-
-`timer-04`、`timer-05`、`timer-06`、`absolute-07` 在 setup 中按当前时间写缓存，留有至少 14 秒余量，输出稳定，因此未标记 volatile。
-
-部分实测输出（`colorLevel: 0`，空格已被替换为 U+00A0，此处写作空格）：
-
-| 用例 | 输出 |
-| --- | --- |
-| percent-01 | `会话: 23.4% \| 周用量: 0.3%` |
-| percent-03 第 1 行 | `会话: [│███████████████░░░░░░░░░░░░░░░░] 50.0%` |
-| errors-02 | `重置: [加载中] \| 周重置: [加载中] \| [Loading] \| [Loading]` |
-| extra-01 第 1 行 | `超额已用: €1.01 \| 超额剩余: €9,999.00 \| 超额: 0.3%` |
-| extra-06 | `超额剩余: F CFA 1,500.00` |
-| timer-04 | `重置: 2时 30分 \| 重置: 2时30分 \| 周重置: 3天 4时 5分 \| 周重置: 3天4时5分 \| 周重置: 76时 5分` |
-| absolute-03 第 1 行 | `重置: 2026-03-13 04:25 GMT+8 \| 重置: 2026-03-12 4:25 PM EDT \| 重置: 03-13 4:25 AM` |
-| absolute-04 第 2 行 | `重置: 2026-03-12 5:05 A M CET \| …` |
-
-## 11. 覆盖的 src 模块
+## 10. 覆盖的 src 模块
 
 - `src/utils/usage-types.ts`
 - `src/utils/usage-fetch.ts`
@@ -735,7 +707,7 @@ return fmt(formatUsageDuration(window.remainingMs, compact));
 - `src/widgets/BlockResetTimer.ts`、`WeeklyResetTimer.ts`
 - 引用但不在本文展开：`src/utils/jsonl-cache.ts`（`getCachedBlockMetrics`）、`src/utils/claude-settings.ts`（`getClaudeConfigDir`）、`src/types/StatusJSON.ts`（`rate_limits` schema）、`https-proxy-agent`
 
-## 12. 仍不确定的点
+## 11. 仍不确定的点
 
 1. 非 en-US locale、以及 en-US 下第 6.3 节表外的时区缩写：逐字节一致需要与 Node 24 相同版本的 CLDR（48）数据。可选方案是只内置 en-US 时区缩写表 + 第 6.3 节 20 个常用 locale 的 dayPeriod/weekday/时区名规则，或引入 ICU4X 编译数据（增加可执行文件体积，但运行时内存影响较小）。需要实现阶段按内存目标取舍；未内置的 locale 无法保证一致。
 2. Node 24 支持 `NODE_USE_ENV_PROXY=1` 让默认 agent 读取 `HTTPS_PROXY`/`NO_PROXY`；未设置 `HTTPS_PROXY` 时原版直连，设置了该变量且只有小写 `https_proxy` 时原版行为未验证。

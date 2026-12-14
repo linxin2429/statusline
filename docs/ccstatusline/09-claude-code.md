@@ -1,6 +1,6 @@
-# 09 Claude Code 接入与对照工具
+# 09 Claude Code 接入
 
-本文覆盖三部分：Claude Code（2.1.346）调用 statusLine 命令的协议、ccstatusline-zh 2.2.25 的进程入口与输出封装（含终端宽度探测、`--hook` 模式），以及差异对照脚本 `scripts/compare_ccstatusline.py`。各 widget 的渲染细节、颜色、flex 截断和配置迁移由其他编号的规格负责，这里只引用。
+本文覆盖两部分：Claude Code（2.1.346）调用 statusLine 命令的协议，以及 ccstatusline-zh 2.2.25 的进程入口与输出封装（含终端宽度探测、`--hook` 模式）。各 widget 的渲染细节、颜色、flex 截断和配置迁移由其他编号的规格负责，这里只引用。
 
 协议部分的证据来源：Claude Code 是 Bun 编译的原生二进制（`bin/claude.exe`），JS 以字节码形式存放，无法直接阅读源码。因此本节结论来自隔离环境中的实测：使用独立 HOME、假 API key，`ANTHROPIC_BASE_URL` 指向本地 mock 服务，其余流量指向不可达代理，在 tmux 中运行 `claude`，statusLine 命令换成记录 stdin、环境、fd 和进程信息的探针脚本。设置项说明文字取自二进制中的字符串表。
 
@@ -139,7 +139,7 @@ await renderMultipleLines(result2.data);
 console.error("Error parsing JSON:", error51); process.exit(1);
 ```
 
-渲染途中抛出的异常同样走 `Error parsing JSON` 分支，退出码为 1，但此前已经 `console.log` 的行仍留在 stdout。stderr 的内容不参与对照。
+渲染途中抛出的异常同样走 `Error parsing JSON` 分支，退出码为 1，但此前已经 `console.log` 的行仍留在 stdout。
 
 ### 2.2 StatusJSONSchema 解析规则
 
@@ -198,13 +198,13 @@ if (configError && !configBadgePrepended) {
 - 只替换 U+0020，其他空白（如 Tab）保留。
 - 每行输出 `\x1b[0m` + 内容 + `\n`。空数组的行和可见文本为空的行都不输出，也不推进全局分隔符和 powerline 索引。
 - `getVisibleText` 去掉 ANSI 转义（定义见 ansi.ts 的规格）。`trim()` 是 JS 语义：去掉 `\t\n\v\f\r`、空格、U+00A0、U+FEFF、U+1680、U+2000–U+200A、U+2028、U+2029、U+202F、U+205F、U+3000。Rust 的 `str::trim` 用的是 Unicode `White_Space` 属性，多了 U+0085，少了 U+FEFF，需要自己实现。
-- 单独输出徽标的分支实际上走不到：配置出错时使用默认 lines，默认行中的 git-branch/git-changes 在非 git 目录也输出“无 Git”（见用例 17），但实现中仍应保留该分支。
+- 单独输出徽标的分支实际上走不到：配置出错时使用默认 lines，默认行中的 git-branch/git-changes 在非 git 目录也输出“无 Git”，但实现中仍应保留该分支。
 - **updatemessage**：所有行输出后，若 `settings.updatemessage?.message` 存在、trim 后非空，且 `remaining > 0`，就**原样**输出 `message + "\n"`（不加 `\x1b[0m`，不替换空格）。随后：
   - `remaining - 1 <= 0`：删除 `updatemessage` 后调用 `saveSettings`。
   - 否则保存 `remaining - 1`。
 
-  `saveSettings` 做两件事：一是以 `JSON.stringify(settings, null, 2)` 原子写回配置，写入 `version: 3`，不带结尾换行，先写临时文件 `<name>.<pid>.<ms>.tmp` 再 rename，遇到符号链接时写到链接目标；二是调用 `syncWidgetHooks`，重写 Claude 的 `settings.json`（见 2.6）。原 Claude settings 不存在时会创建内容为 `{}` 的文件；存在时先备份到 `settings.json.bak`。默认配置本身没有 updatemessage；v1 迁移会生成 `ccstatusline updated to v2.0.2, 5hr block timer widget added`（用例 13）。
-- 退出码 0。例外：updatemessage 递减时写回配置失败，异常落入 `main` 的 catch，已输出的行和 message 保留，退出码 1（见 01 §5.4、用例 `10-gaps-06`）。
+  `saveSettings` 做两件事：一是以 `JSON.stringify(settings, null, 2)` 原子写回配置，写入 `version: 3`，不带结尾换行，先写临时文件 `<name>.<pid>.<ms>.tmp` 再 rename，遇到符号链接时写到链接目标；二是调用 `syncWidgetHooks`，重写 Claude 的 `settings.json`（见 2.6）。原 Claude settings 不存在时会创建内容为 `{}` 的文件；存在时先备份到 `settings.json.bak`。默认配置本身没有 updatemessage；v1 迁移会生成 `ccstatusline updated to v2.0.2, 5hr block timer widget added`。
+- 退出码 0。例外：updatemessage 递减时写回配置失败，异常落入 `main` 的 catch，已输出的行和 message 保留，退出码 1（见 01 §5.4）。
 
 ### 2.5 原版运行开销（实测）
 
@@ -333,56 +333,7 @@ Rust 等价实现建议：保持相同的优先级和遍历深度，但不启动
 
 这样可以省掉每次运行约 5 个 shell 子进程。
 
-## 4. 对照工具 `scripts/compare_ccstatusline.py`
-
-用法：
-
-```bash
-python3 scripts/compare_ccstatusline.py '<候选命令>' [--original '<原版命令>'] [--cases DIR] [--only 子串]... [--show] [--timeout 秒]
-# 原版对原版自检
-python3 scripts/compare_ccstatusline.py "node $HOME/.bun/install/global/node_modules/ccstatusline-zh/dist/ccstatusline.js"
-```
-
-- 候选命令和原版命令都按 shell 规则拆分，并在末尾追加 `--config <root>/settings.json`。`--original` 默认是 `node ~/.bun/install/global/node_modules/ccstatusline-zh/dist/ccstatusline.js`。
-- 每个用例使用一个临时根目录 `<root>`。两个程序**依次**在同一路径下运行，每次运行前清空并重建 `home/`、`work/` 和 `settings.json`，保证输出中的路径完全一致。
-- 用例字段：
-  - `settings`：对象时以 2 空格 JSON 写入；字符串时原样写入，用于测试损坏的配置；`null` 时不创建配置文件。
-  - `stdin`：对象时按 Claude Code 的格式发送（紧凑 JSON 加 `\n`）；字符串时原样发送，用于测试非法输入。
-  - `env`：在 `PATH`（运行者的 PATH）和 `HOME=<root>/home` 之上叠加。
-  - 所有字符串中的 `$WORK`、`$HOME` 都替换为实际路径。
-- `setup`：用 `bash -c` 在 `work/` 下执行，环境与程序相同，另外固定 git 作者、提交者和日期（`2026-01-01T00:00:00+00:00`），使两次运行生成相同的提交哈希。退出码非 0 时，该用例记为 ERROR。
-- 宽度约定：用例 `env` 中有 `COLUMNS` 而没有 `CCSTATUSLINE_WIDTH` 时，工具注入 `CCSTATUSLINE_WIDTH=$COLUMNS`，模拟 Claude Code 中“终端宽度等于 COLUMNS”的关系。
-- tty 隔离：程序通过 `systemd-run --user --pipe --wait --collect --expand-environment=no -p RuntimeMaxSec=<timeout>` 启动，再用 `/usr/bin/env -i <env>` 执行。这样程序的祖先进程只有 systemd，没有 tty，宽度探测不会读到运行者终端的宽度（直接从终端或 Claude Code 的 Bash 工具运行时，原版会通过祖先进程读到运行者的终端宽度）。
-  - 需要 systemd 用户实例，没有时直接报错退出。
-  - 程序退出后，同一 unit 中残留的后台子进程（如 git review 缓存刷新）会被 systemd 结束。
-- 判定：逐字节比较 stdout 和退出码，stderr 和磁盘文件不比较。
-  - `volatile: true` 的用例只打印两边的输出，不计入结果。
-  - `--only` 按文件名或 `name` 的子串过滤，可重复。
-  - `--show` 对失败的用例打印转义后的 unified diff 和两边的 stderr。转义规则：`\e`、` `、`\\`、其他控制字符写成 `\xNN`。
-  - 退出码：有 FAIL 或 ERROR 时为 1，否则为 0。
-- 自检结果：原版对原版运行当时全部 485 个用例，PASS 476，VOLATILE 9，FAIL 0，ERROR 0，耗时约 3 分 45 秒。
-
-## 5. 本规格的对照用例
-
-`tests/ccstatusline/cases/09-claude-*-NN.json`，共 26 个：
-
-| 编号 | 覆盖点 |
-| --- | --- |
-| 01 | 一轮对话后的真实 stdin（含全部新增字段）：model、thinking-effort、output-style、version、session-cost、context-length、context-percentage、tokens-total |
-| 02 | 启动时的真实 stdin：`current_usage` 和百分比为 null |
-| 03 | `model` 为字符串 |
-| 04 | 数字字符串转换（cost、context_window、rate_limits，含前后空白） |
-| 05–09 | 非法 JSON、空 stdin、只有空白、schema 不符（model 为数字）、无法转换的数字字符串：退出码 1，stdout 为空 |
-| 10 | 配置文件缺失：写入默认配置并渲染默认行 |
-| 11、12、16、17 | 配置 JSON 不合法、schema 不合法、`lines: []`、配置不合法加最小 stdin：徽标前缀 |
-| 13 | v1 配置迁移后输出 updatemessage |
-| 14 | `\x1b[0m` 前缀、NBSP 替换、空行跳过 |
-| 15 | 所有行都为空：stdout 为空，退出码 0 |
-| 18、19 | updatemessage 输出与 `remaining: 0` |
-| 20–25 | 宽度：由 COLUMNS 注入、显式覆盖、无效覆盖（null）、tput 分支、null 宽度不截断、80 列下的 full-minus-40 截断 |
-| 26 | vim、worktree、agent、session_name 字段 |
-
-## 6. 覆盖的 src 模块
+## 4. 覆盖的 src 模块
 
 - `src/ccstatusline.ts`：main、readStdin、renderMultipleLines 的数据准备与输出封装、parseConfigArg、handleHook、handleGitReviewRefresh 的参数部分。
 - `src/types/StatusJSON.ts`。
@@ -393,7 +344,7 @@ python3 scripts/compare_ccstatusline.py "node $HOME/.bun/install/global/node_mod
 - `src/utils/config.ts`：只涉及与入口相关的部分，即 initConfigPath、configError、saveSettings 的副作用。加载与迁移细节见 01 号规格。
 - `src/utils/renderer.ts`：只涉及 buildConfigWarningBadge。
 
-## 7. 仍不确定的点
+## 5. 仍不确定的点
 
 - `rate_limits` 的真实形状（订阅账户才有）未实测，只能依据 schema 和原版 `extractUsageDataFromRateLimits`。
 - 小于 1 或非整数的 `refreshInterval` 被忽略的具体规则（是 schema 拒绝还是取整）未确认，只实测了 `0.5` 不产生周期刷新。
