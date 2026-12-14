@@ -34,6 +34,34 @@ pub fn fingerprint(file: &File, offset: u64) -> io::Result<u64> {
     Ok(fnv1a(&buf[..2 * len]))
 }
 
+/// 增量扫描的进度：文件身份（路径、设备号、inode）、已处理到的偏移与 [0, offset) 的指纹
+#[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Progress {
+    pub path: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub offset: u64,
+    pub fp: u64,
+}
+
+impl Progress {
+    /// file 处理到 offset 的进度，path 为缓存键用的路径
+    pub fn new(path: String, file: &File, meta: &fs::Metadata, offset: u64) -> io::Result<Progress> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Progress { path, dev: meta.dev(), ino: meta.ino(), offset, fp: fingerprint(file, offset)? })
+    }
+
+    /// 能否从该进度继续扫描：同一路径、同一文件，没有截短到 offset 之前，且前缀未被改写
+    pub fn matches(&self, path: &str, file: &File, meta: &fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.path == path
+            && self.dev == meta.dev()
+            && self.ino == meta.ino()
+            && self.offset <= meta.len()
+            && fingerprint(file, self.offset).ok() == Some(self.fp)
+    }
+}
+
 /// 读取 JSON 缓存（流式解析，不整体读入内存）。文件不存在或内容无法解析（旧版本格式、被截断）视为未命中；
 /// 其他 I/O 错误写日志后同样视为未命中
 pub fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
