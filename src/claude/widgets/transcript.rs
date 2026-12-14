@@ -6,7 +6,7 @@
 
 mod blocks;
 mod entry;
-pub(crate) mod jsonl;
+mod jsonl;
 mod scan;
 
 use crate::claude::context::{
@@ -111,7 +111,8 @@ fn subagent_paths(transcript: &Path, ids: &BTreeSet<String>) -> Vec<PathBuf> {
         candidates.push(paths::absolute(&dir.join(stem).join("subagents")));
     }
     let mut out = Vec::new();
-    for sub in candidates {
+    // 当前目录不可用时相对目录无法定位，与目录不可读一样跳过
+    for sub in candidates.into_iter().flatten() {
         let Ok(entries) = fs::read_dir(&sub) else { continue };
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -122,7 +123,7 @@ fn subagent_paths(transcript: &Path, ids: &BTreeSet<String>) -> Vec<PathBuf> {
                 continue;
             };
             // 正则 `.+` 不匹配换行
-            if !id.is_empty() && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}']) && ids.contains(id) {
+            if !id.is_empty() && !id.contains(fmt::is_js_line_terminator) && ids.contains(id) {
                 let path = entry.path();
                 if !out.contains(&path) {
                     out.push(path);

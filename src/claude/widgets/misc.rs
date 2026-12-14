@@ -8,23 +8,25 @@ mod session_name;
 mod url;
 
 use crate::claude::context::{RenderContext, RenderError, WidgetResult, lazy};
-use crate::claude::fmt;
+use crate::claude::fmt::{self, first_unit, js_trim};
 use crate::claude::hyperlink;
 use crate::claude::paths;
 use crate::claude::settings::Item;
 use crate::claude::skills::{self, SkillsMetrics};
-use crate::claude::widgets::common::{self, js_trim};
-use serde_json::Value;
+use crate::claude::widgets::common;
 use std::cell::OnceCell;
 use std::path::Path;
+
+/// 分层 settings 中一次读出的开关：sandbox、voice
+const SETTINGS_KEYS: [&str; 2] = ["sandbox", "voice"];
 
 /// 本组在一次渲染内的缓存：同类 widget 出现多次时只读一次文件
 #[derive(Default)]
 pub struct State {
     session_title: OnceCell<Option<String>>,
     account_email: OnceCell<Option<String>>,
-    sandbox: OnceCell<Option<bool>>,
-    voice: OnceCell<Option<bool>>,
+    /// 按 SETTINGS_KEYS 的顺序
+    settings_flags: OnceCell<[Option<bool>; 2]>,
     remote_control: OnceCell<Option<bool>>,
 }
 
@@ -33,19 +35,13 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
         "session-name" => session_name(item, ctx)?,
         "claude-session-id" => ctx.data.session_id().map_or_else(String::new, |id| common::raw_or_labeled(item, "会话 ID: ", id)),
         "claude-account-email" => {
-            let email = ctx.misc.account_email.get_or_init(files::account_email);
+            let email = ctx.misc.account_email.get_or_init(|| files::account_email(&paths::claude_json_path(), &paths::cache_dir()));
             email.as_deref().map_or_else(String::new, |e| common::raw_or_labeled(item, "账户: ", e))
         }
         "skills" => skills_text(item, skills_metrics(ctx)),
         "vim-mode" => vim_mode(item, ctx),
-        "sandbox-status" => {
-            let enabled = *lazy(&ctx.misc.sandbox, || Ok(files::layered_enabled(settings_cwd(ctx), "sandbox")))?;
-            enabled.map_or_else(String::new, |e| sandbox_text(e, item))
-        }
-        "voice-status" => {
-            let enabled = *lazy(&ctx.misc.voice, || Ok(files::layered_enabled(settings_cwd(ctx), "voice")))?;
-            enabled.map_or_else(String::new, |e| voice_text(e, item))
-        }
+        "sandbox-status" => settings_flag(ctx, 0).map_or_else(String::new, |e| sandbox_text(e, item)),
+        "voice-status" => settings_flag(ctx, 1).map_or_else(String::new, |e| voice_text(e, item)),
         "remote-control-status" => {
             let enabled = *lazy(&ctx.misc.remote_control, || Ok(ctx.data.session_id().and_then(files::remote_control_enabled)))?;
             enabled.map_or_else(String::new, |e| remote_text(e, item))
@@ -66,69 +62,14 @@ pub fn skills_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SkillsMetrics> {
     ctx.shared.skills.get_or_init(|| ctx.data.session_id().map(skills::get_skills_metrics)).as_ref()
 }
 
-// ---------- JS 语义的小工具 ----------
-
-/// JS 真值判断
-fn js_truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
-/// JS `String(value)`
-fn js_to_string(v: &Value) -> String {
-    match v {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => fmt::num(n.as_f64().unwrap_or(f64::NAN)),
-        Value::String(s) => s.clone(),
-        // Array.prototype.join：null 元素转为空串
-        Value::Array(items) => {
-            items.iter().map(|i| if i.is_null() { String::new() } else { js_to_string(i) }).collect::<Vec<_>>().join(",")
-        }
-        Value::Object(_) => "[object Object]".to_string(),
-    }
-}
-
-/// JS `s.substring(0, n)`：按 UTF-16 code unit 截取（n 向零取整，负数按 0）；切开的代理对输出为 U+FFFD
-fn utf16_truncate(s: &str, n: f64) -> String {
-    let limit = if n > 0.0 { n.trunc() } else { 0.0 };
-    let mut units = 0.0;
-    let mut out = String::new();
-    for c in s.chars() {
-        let len = c.len_utf16() as f64;
-        if units + len > limit {
-            if units < limit {
-                out.push('\u{FFFD}');
-            }
-            break;
-        }
-        units += len;
-        out.push(c);
-    }
-    out
-}
-
-/// JS `s[0]`（第一个 UTF-16 code unit；非 BMP 字符的高代理项输出为 U+FFFD）
-fn first_unit(s: &str) -> String {
-    match s.chars().next() {
-        Some(c) if c.len_utf16() == 1 => c.to_string(),
-        Some(_) => "\u{FFFD}".to_string(),
-        None => String::new(),
-    }
-}
-
 // ---------- session-name ----------
 
 fn session_name(item: &Item, ctx: &RenderContext) -> WidgetResult {
     let Some(path) = ctx.data.transcript_path() else {
         return Ok(String::new());
     };
-    let title = lazy(&ctx.misc.session_title, || session_name::latest_title(path).map_err(RenderError::from))?;
+    let title =
+        lazy(&ctx.misc.session_title, || session_name::latest_title(Path::new(path), &paths::cache_dir()).map_err(RenderError::from))?;
     Ok(title.as_deref().map_or_else(String::new, |t| common::raw_or_labeled(item, "会话: ", t)))
 }
 
@@ -200,6 +141,11 @@ fn settings_cwd<'c>(ctx: &'c RenderContext) -> &'c Path {
         .flatten()
         .find(|s| !js_trim(s).is_empty())
         .map_or(Path::new("."), Path::new)
+}
+
+/// 分层 settings 中 `SETTINGS_KEYS[i].enabled`；第一次用到时一并读出所有开关
+fn settings_flag(ctx: &RenderContext, i: usize) -> Option<bool> {
+    ctx.misc.settings_flags.get_or_init(|| files::layered_enabled(settings_cwd(ctx), &SETTINGS_KEYS))[i]
 }
 
 fn pick_format<'a>(item: &'a Item, formats: &[&'static str]) -> &'a str {
@@ -421,17 +367,6 @@ mod tests {
 
     fn render_with(f: &Fixture, json: &str) -> String {
         crate::claude::widgets::render(&item(json), &f.ctx()).unwrap()
-    }
-
-    #[test]
-    fn js_helpers() {
-        assert_eq!(js_to_string(&serde_json::json!([1, null, [2, 3], {"a": 1}])), "1,,2,3,[object Object]");
-        assert_eq!(js_to_string(&serde_json::json!(42.0)), "42");
-        assert!(!js_truthy(&serde_json::json!(0)) && js_truthy(&serde_json::json!([])) && !js_truthy(&serde_json::json!("")));
-        assert_eq!(utf16_truncate("中文字符测试", 2.0), "中文");
-        assert_eq!(utf16_truncate("a😀b", 2.0), "a\u{FFFD}");
-        assert_eq!(utf16_truncate("abc", -1.0), "");
-        assert_eq!(utf16_truncate("abcdef", 2.9), "ab");
     }
 
     #[test]

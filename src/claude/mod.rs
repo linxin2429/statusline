@@ -7,6 +7,8 @@ pub mod context;
 pub mod fmt;
 pub mod gradient;
 pub mod hyperlink;
+pub mod json;
+pub mod jsonl;
 pub mod paths;
 pub mod render;
 pub mod settings;
@@ -69,7 +71,13 @@ pub fn run(mut args: Vec<String>) -> i32 {
                 return 1;
             };
             args.drain(i..i + 2);
-            paths::absolute(&PathBuf::from(path))
+            match paths::absolute(&PathBuf::from(path)) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("statusline: 无法解析配置路径: {e}");
+                    return 1;
+                }
+            }
         }
         None => paths::default_settings_path(),
     };

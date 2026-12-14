@@ -7,9 +7,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::claude::context::{RenderContext, WidgetResult};
-use crate::claude::fmt;
+use crate::claude::fmt::{self, is_js_space, js_trim};
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{self, NODE_MAX_BUFFER, is_js_space, js_trim, resolve_cwd, root_dir_name};
+use crate::claude::widgets::common::{self, NODE_MAX_BUFFER, resolve_cwd, root_dir_name};
 use crate::sys;
 
 const TIMEOUT: Duration = Duration::from_secs(5);

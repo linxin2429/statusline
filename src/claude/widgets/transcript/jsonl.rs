@@ -1,14 +1,13 @@
-// 逐行解析 JSONL。行在 64 KiB 块内时直接按切片解析；超长行（如带图片的工具结果）用流式 Reader 解析，
+// 逐行解析 transcript 记录。行在 64 KiB 块内时直接按切片解析；超长行（如带图片的工具结果）用流式 Reader 解析，
 // 只解析需要的字段、其余跳过，所以内存与行长无关。正向读取用于统计，反向读取用于 cache-timer。
 
 use super::entry::{AgentScan, Entry};
+use crate::claude::json;
+use crate::claude::jsonl::{BOM, CHUNK, range_reader, read_full_at};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
+use std::marker::PhantomData;
 use std::ops::ControlFlow;
-use std::os::unix::fs::FileExt;
-
-const CHUNK: usize = 64 * 1024;
-const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// 正向读取到的一行
 pub struct Line {
@@ -20,20 +19,6 @@ pub struct Line {
     pub next: u64,
     /// 以换行结尾；false 表示文件末尾没有换行的最后一行（可能正在写入）
     pub complete: bool,
-}
-
-/// 从 offset 读满 buf 或读到文件末尾，返回读到的字节数
-fn read_full_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match file.read_at(&mut buf[n..], offset + n as u64) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
 }
 
 fn strip_bom(bytes: &[u8], start: u64) -> &[u8] {
@@ -52,54 +37,9 @@ fn parse_slice(bytes: &[u8], start: u64, agents: bool) -> (Option<Entry>, Vec<St
     (entry, found)
 }
 
-/// 文件区间 [pos, end) 上的 Reader，借用外部缓冲区
-struct RangeReader<'a> {
-    file: &'a File,
-    pos: u64,
-    end: u64,
-    buf: &'a mut [u8],
-    at: usize,
-    len: usize,
-}
-
-impl Read for RangeReader<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.at == self.len {
-            let want = (self.end - self.pos).min(self.buf.len() as u64) as usize;
-            if want == 0 {
-                return Ok(0);
-            }
-            let n = read_full_at(self.file, &mut self.buf[..want], self.pos)?;
-            if n == 0 {
-                return Ok(0);
-            }
-            self.pos += n as u64;
-            self.at = 0;
-            self.len = n;
-        }
-        let k = out.len().min(self.len - self.at);
-        out[..k].copy_from_slice(&self.buf[self.at..self.at + k]);
-        self.at += k;
-        Ok(k)
-    }
-}
-
-/// 文件区间 [start, end) 上的 Reader，从文件开头读时跳过 BOM。buf 用作读缓冲
-pub fn range_reader<'a>(file: &'a File, start: u64, end: u64, buf: &'a mut [u8]) -> io::Result<impl Read + 'a> {
-    let mut head = [0u8; 3];
-    let body = if start == 0 && end >= 3 && read_full_at(file, &mut head, 0)? == 3 && head == BOM { 3 } else { start };
-    Ok(RangeReader { file, pos: body, end, buf, at: 0, len: 0 })
-}
-
 /// 流式解析文件区间 [start, end) 的一行。I/O 错误向上报告，JSON 无效时为 None
 fn parse_range(file: &File, start: u64, end: u64, buf: &mut [u8]) -> io::Result<Option<Entry>> {
-    let mut de = serde_json::Deserializer::from_reader(range_reader(file, start, end, buf)?);
-    let parsed = serde::Deserialize::deserialize(&mut de).and_then(|e: Entry| de.end().map(|()| e));
-    match parsed {
-        Ok(e) => Ok(Some(e)),
-        Err(e) if e.is_io() => Err(io::Error::from(e)),
-        Err(_) => Ok(None),
-    }
+    json::parse(serde_json::Deserializer::from_reader(range_reader(file, start, end, buf)?), PhantomData::<Entry>)
 }
 
 /// 从 start 起正向逐行读取到文件末尾。agents 为 true 时同时收集 agentId

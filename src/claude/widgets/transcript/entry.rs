@@ -17,7 +17,7 @@ enum Scalar {
 }
 
 impl Scalar {
-    /// JS 真值
+    /// JS 真值：与 `fmt::js_truthy` 同一规则，作用于概要值
     fn truthy(&self) -> bool {
         match self {
             Scalar::Null => false,

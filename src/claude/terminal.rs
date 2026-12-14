@@ -1,14 +1,9 @@
 // 终端宽度：CCSTATUSLINE_WIDTH，其次沿进程链向上（最多 8 层）找到第一个有控制终端的祖先并用 TIOCGWINSZ 读列数，
 // 最后是 COLUMNS。只读 /proc 与 ioctl，不启动子进程。
 
-use super::fmt;
+use super::fmt::positive_int_env;
 use crate::sys;
 use std::fs;
-
-fn positive_env(name: &str) -> Option<i64> {
-    let raw = std::env::var_os(name)?;
-    fmt::parse_int(&raw.to_string_lossy()).filter(|w| *w > 0)
-}
 
 struct ProcStat {
     ppid: i64,
@@ -52,7 +47,7 @@ fn tty_device(tty_nr: u64) -> Option<String> {
 
 /// 每次渲染探测一次；探测不到时为 None（不截断、flex 按无宽度处理）
 pub fn detect_width() -> Option<i64> {
-    if let Some(w) = positive_env("CCSTATUSLINE_WIDTH") {
+    if let Some(w) = positive_int_env("CCSTATUSLINE_WIDTH") {
         return Some(w);
     }
     if let Some(mut stat) = read_stat(std::process::id() as i64) {
@@ -69,5 +64,5 @@ pub fn detect_width() -> Option<i64> {
             stat = parent;
         }
     }
-    positive_env("COLUMNS")
+    positive_int_env("COLUMNS")
 }

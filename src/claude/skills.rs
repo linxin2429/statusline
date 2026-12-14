@@ -1,12 +1,12 @@
 // 技能调用记录：`--hook` 模式写入，skills widget 读取。
-// 文件位置与格式沿用 ccstatusline（$HOME/.cache/ccstatusline/skills/skills-<session>.jsonl），两者的 hook 可以混用。
+// 文件位置与格式沿用 ccstatusline（其缓存目录下的 skills/skills-<session>.jsonl），两者的 hook 可以混用。
 
-use super::{fmt, paths, time};
+use super::{cache, fmt, paths, time};
 use crate::sys;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// 一个会话的技能使用统计
@@ -23,7 +23,8 @@ pub fn skills_file_path(session_id: &str) -> Option<PathBuf> {
     if session_id.contains(['/', '\0']) {
         return None;
     }
-    Some(paths::absolute(&paths::home_dir().join(".cache/ccstatusline/skills").join(format!("skills-{session_id}.jsonl"))))
+    // 主目录是绝对路径，字面规范化不依赖当前目录
+    paths::absolute(&paths::ccstatusline_cache_dir().join("skills").join(format!("skills-{session_id}.jsonl"))).ok()
 }
 
 /// 逐行读取技能记录，无法解析的行跳过。文件不存在或读取失败时与原版一样为空统计（失败写日志）
@@ -112,23 +113,13 @@ fn slash_command(prompt: &str) -> Option<&str> {
     }
 }
 
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
 /// `--hook` 模式：从 hook 输入中识别技能调用（PreToolUse 的 Skill 工具、UserPromptSubmit 的斜杠命令）并追加一条记录。
 /// 输入不是可识别的 hook 事件时什么都不做；写文件失败时返回错误。
 pub fn handle_hook_input(input: &str) -> io::Result<()> {
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(input) else {
         return Ok(());
     };
-    let Some(session_id) = obj.get("session_id").filter(|v| truthy(v)) else {
+    let Some(session_id) = obj.get("session_id").filter(|v| fmt::js_truthy(v)) else {
         return Ok(());
     };
     let event = obj.get("hook_event_name");
@@ -140,7 +131,7 @@ pub fn handle_hook_input(input: &str) -> io::Result<()> {
     } else {
         Value::Null
     };
-    if !truthy(&skill) {
+    if !fmt::js_truthy(&skill) {
         return Ok(());
     }
     let session_key = match session_id {
@@ -152,7 +143,7 @@ pub fn handle_hook_input(input: &str) -> io::Result<()> {
         return Ok(());
     };
     if let Some(dir) = path.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        cache::ensure_private_dir(dir)?;
         let directory = fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
         if directory.metadata()?.permissions().mode() & 0o077 != 0 {
             directory.set_permissions(fs::Permissions::from_mode(0o700))?;

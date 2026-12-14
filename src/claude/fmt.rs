@@ -1,4 +1,7 @@
-// 与原版 JS 一致的基础语义：空白字符集与 trim，数字格式 toFixed、Number→String、Math.round、parseInt 与 formatTokens。
+// 与原版 JS 一致的基础语义：空白与行终止符、trim、真值、String()、UTF-16 截取、Math.min/round、
+// 数字格式 toFixed、Number→String、parseInt、formatTokens，以及正整数环境变量。
+
+use serde_json::Value;
 
 /// JS `\s` 与 `String.prototype.trim` 的空白字符集（与 `char::is_whitespace` 不同：含 U+FEFF，不含 U+0085）
 pub fn is_js_space(c: char) -> bool {
@@ -9,12 +12,76 @@ pub fn is_js_space(c: char) -> bool {
     )
 }
 
+/// JS 正则 `.` 不匹配的行终止符
+pub fn is_js_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// JS `String.prototype.trim()`
 pub fn js_trim(s: &str) -> &str {
     s.trim_matches(is_js_space)
 }
 
-/// JS `Number.prototype.toString()`：整数不带小数点，其他取最短往返表示（不使用科学计数法）
+/// JS 真值判断。transcript 的 `entry::Scalar::truthy` 对概要值实现同样的规则
+pub fn js_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// JS `String(value)`
+pub fn js_to_string(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => num(n.as_f64().unwrap_or(f64::NAN)),
+        Value::String(s) => s.clone(),
+        // Array.prototype.join：null 元素转为空串
+        Value::Array(items) => {
+            items.iter().map(|i| if i.is_null() { String::new() } else { js_to_string(i) }).collect::<Vec<_>>().join(",")
+        }
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// JS `s.substring(0, n)`：按 UTF-16 code unit 截取（n 向零取整，负数按 0）；切开的代理对输出为 U+FFFD
+pub fn utf16_truncate(s: &str, n: f64) -> String {
+    let limit = if n > 0.0 { n.trunc() } else { 0.0 };
+    let mut units = 0.0;
+    let mut out = String::new();
+    for c in s.chars() {
+        let len = c.len_utf16() as f64;
+        if units + len > limit {
+            if units < limit {
+                out.push('\u{FFFD}');
+            }
+            break;
+        }
+        units += len;
+        out.push(c);
+    }
+    out
+}
+
+/// JS `s[0]`（第一个 UTF-16 code unit；非 BMP 字符的高代理项输出为 U+FFFD）
+pub fn first_unit(s: &str) -> String {
+    match s.chars().next() {
+        Some(c) if c.len_utf16() == 1 => c.to_string(),
+        Some(_) => "\u{FFFD}".to_string(),
+        None => String::new(),
+    }
+}
+
+/// JS `Math.min(a, b)`：任一为 NaN 时结果为 NaN
+pub fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
+}
+
+/// JS `Number.prototype.toString()`：最短往返表示，十进制指数小于 -6 或不小于 21 时用科学计数法（`1e+21`、`1e-7`）
 pub fn num(x: f64) -> String {
     if x.is_nan() {
         return "NaN".into();
@@ -25,7 +92,25 @@ pub fn num(x: f64) -> String {
     if x == 0.0 {
         return "0".into();
     }
-    format!("{x}")
+    // 最短往返的有效数字 digits 与十进制指数 n：x = 0.digits × 10^n
+    let sci = format!("{:e}", x.abs());
+    let (mantissa, exp) = sci.split_once('e').expect("LowerExp 含 e");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let n = exp.parse::<i32>().expect("指数") + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(-n as usize))
+    } else {
+        let e = n - 1;
+        let sign = if e < 0 { '-' } else { '+' };
+        let frac = if k == 1 { String::new() } else { format!(".{}", &digits[1..]) };
+        format!("{}{frac}e{sign}{}", &digits[..1], e.abs())
+    };
+    if x < 0.0 { format!("-{body}") } else { body }
 }
 
 /// JS `x.toFixed(digits)`：恰好落在两个候选正中间时取绝对值较大者（Rust 的格式化取偶数）
@@ -85,6 +170,12 @@ pub fn parse_int(s: &str) -> Option<i64> {
     Some(if negative { -n } else { n })
 }
 
+/// 环境变量按 parseInt 解析为正整数；未设置、无数字前缀或不为正时为 None
+pub fn positive_int_env(name: &str) -> Option<i64> {
+    let raw = std::env::var_os(name)?;
+    parse_int(&raw.to_string_lossy()).filter(|n| *n > 0)
+}
+
 /// format-tokens.ts `formatTokens(count, decimals)`：1.2k、3.4M
 pub fn format_tokens(count: f64, decimals: usize) -> String {
     if count >= 1e6 - 500.0 / 10f64.powi(decimals as i32) {
@@ -106,6 +197,21 @@ mod tests {
         assert_eq!(js_trim("\u{85}a"), "\u{85}a");
         assert_eq!(parse_int("\u{FEFF}12"), Some(12));
         assert_eq!(parse_int("\u{85}12"), None);
+        assert!(is_js_line_terminator('\u{2028}') && !is_js_line_terminator('\u{85}'));
+    }
+
+    #[test]
+    fn js_values() {
+        assert_eq!(js_to_string(&serde_json::json!([1, null, [2, 3], {"a": 1}])), "1,,2,3,[object Object]");
+        assert_eq!(js_to_string(&serde_json::json!(42.0)), "42");
+        assert!(!js_truthy(&serde_json::json!(0)) && js_truthy(&serde_json::json!([])) && !js_truthy(&serde_json::json!("")));
+        assert_eq!(utf16_truncate("中文字符测试", 2.0), "中文");
+        assert_eq!(utf16_truncate("a😀b", 2.0), "a\u{FFFD}");
+        assert_eq!(utf16_truncate("abc", -1.0), "");
+        assert_eq!(utf16_truncate("abcdef", 2.9), "ab");
+        assert_eq!((first_unit("😀"), first_unit("ab"), first_unit("")), ("\u{FFFD}".into(), "a".into(), String::new()));
+        assert!(js_min(1.0, f64::NAN).is_nan());
+        assert_eq!(js_min(100.0, 42.0), 42.0);
     }
 
     #[test]
@@ -114,6 +220,19 @@ mod tests {
         assert_eq!(num(-0.0), "0");
         assert_eq!(num(1.5), "1.5");
         assert_eq!(num(0.1 + 0.2), "0.30000000000000004");
+        for (x, s) in [
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (1e20, "100000000000000000000"),
+            (5e-324, "5e-324"),
+            (-1.25e-5, "-0.0000125"),
+            (1.5e300, "1.5e+300"),
+            (123.456, "123.456"),
+            (f64::NAN, "NaN"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ] {
+            assert_eq!(num(x), s);
+        }
         assert_eq!(to_fixed(0.125, 2), "0.13");
         assert_eq!(to_fixed(2.5, 0), "3");
         assert_eq!(to_fixed(12.5, 0), "13");

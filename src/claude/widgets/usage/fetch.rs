@@ -1,5 +1,5 @@
 // 用量 API 取数：凭据、磁盘缓存（usage.json）、并发锁（usage.lock）与 HTTPS 请求。
-// 缓存与锁沿用原版位置 $HOME/.cache/ccstatusline/ 和格式，原版与本程序交替运行时共享同一份缓存和退避状态。
+// 缓存与锁沿用原版位置（`paths::ccstatusline_cache_dir`）和格式，原版与本程序交替运行时共享同一份缓存和退避状态。
 // 请求调用系统 curl：token 与请求头经 stdin 的 `-K -` 配置传入，不出现在命令行参数中。
 // 缓存、锁的读写失败按原版降级处理（视为未命中，写日志后忽略），请求失败映射为对应的用量错误并写日志。
 // 本程序的进程之间用缓存目录的 flock 串行化“检查锁并占用”，原版进程不参与这一互斥。
@@ -11,13 +11,11 @@ use crate::claude::paths;
 use crate::claude::status::number_value;
 use crate::sys;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 /// 缓存新鲜期（秒）
 const CACHE_MAX_AGE: i64 = 180;
@@ -40,9 +38,9 @@ impl Store {
         Store { cache_file: dir.join("usage.json"), lock_file: dir.join("usage.lock") }
     }
 
-    /// 与原版共用的 `$HOME/.cache/ccstatusline/`
+    /// 与原版共用的缓存目录
     pub fn shared() -> Self {
-        Self::new(&paths::home_dir().join(".cache/ccstatusline"))
+        Self::new(&paths::ccstatusline_cache_dir())
     }
 }
 
@@ -110,7 +108,7 @@ pub fn read_token(path: &Path) -> Option<String> {
 
 /// 缓存中记录的 token 指纹：sha256 十六进制前 16 位
 pub fn token_hash(token: &str) -> String {
-    Sha256::digest(token.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+    cache::sha256_hex16(&[token.as_bytes()])
 }
 
 // ---------- 缓存文件 ----------
@@ -177,12 +175,7 @@ fn serialize_cache(r: &Record, token_hash: &str) -> String {
 
 /// 文件修改时间（Unix 秒，向下取整）
 fn mtime_seconds(path: &Path) -> Option<i64> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let ms = match modified.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_millis() as i64,
-        Err(e) => -(e.duration().as_millis() as i64),
-    };
-    Some(ms.div_euclid(1000))
+    fs::metadata(path).ok().map(|m| cache::mtime_ms(&m).div_euclid(1000))
 }
 
 // ---------- 锁文件 ----------
@@ -198,13 +191,7 @@ fn lock_error_name(e: UsageError) -> &'static str {
 /// 写锁失败时与原版一样不影响结果，只写日志：锁只用于减少并发请求
 fn write_lock(store: &Store, blocked_until: i64, error: UsageError) {
     let body = format!("{{\"blockedUntil\":{blocked_until},\"error\":\"{}\"}}", lock_error_name(error));
-    write_logged(&store.lock_file, body.as_bytes());
-}
-
-fn write_logged(path: &Path, bytes: &[u8]) {
-    if let Err(e) = cache::write_atomic(path, bytes) {
-        eprintln!("statusline: 写入 {} 失败: {e}", path.display());
-    }
+    cache::store_bytes(&store.lock_file, body.as_bytes());
 }
 
 /// 检查并占用请求锁：已有有效锁时返回它的错误，否则写入 `now+30 / timeout` 锁。
@@ -222,7 +209,7 @@ fn acquire_lock(store: &Store, now: i64) -> Option<UsageError> {
 /// 对锁文件所在目录加排他 flock（不存在时按 0700 创建），返回的文件关闭时释放
 fn lock_dir(store: &Store) -> io::Result<fs::File> {
     let dir = store.lock_file.parent().ok_or_else(|| io::Error::other("锁文件路径没有上级目录"))?;
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    cache::ensure_private_dir(dir)?;
     let guard = fs::File::open(dir)?;
     guard.lock()?;
     Ok(guard)
@@ -302,7 +289,7 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
         }
     };
     // 与原版一样，缓存写入失败不影响本次结果
-    write_logged(&store.cache_file, serialize_cache(&data, current_hash).as_bytes());
+    cache::store_bytes(&store.cache_file, serialize_cache(&data, current_hash).as_bytes());
     if data.satisfies_all(required)
         && let Err(e) = fs::remove_file(&store.lock_file)
         && e.kind() != std::io::ErrorKind::NotFound
