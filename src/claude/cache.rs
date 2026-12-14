@@ -12,28 +12,43 @@ pub fn path(name: &str) -> PathBuf {
     paths::cache_dir().join(name)
 }
 
-/// 读取 JSON 缓存。文件不存在或内容无法解析（旧版本格式、被截断）视为未命中；其他 I/O 错误向上报告。
+/// 读取 JSON 缓存（流式解析，不整体读入内存）。文件不存在或内容无法解析（旧版本格式、被截断）视为未命中；
+/// 其他 I/O 错误向上报告。
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_reader(io::BufReader::new(file)) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(None),
     }
 }
 
-/// 原子写入 JSON 缓存：创建上级目录，写临时文件后 rename
+/// 原子写入 JSON 缓存（流式序列化）：创建上级目录，写临时文件后 rename
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    write_atomic(path, &bytes)
+    write_with(path, |w| serde_json::to_writer(w, value).map_err(io::Error::from))
 }
 
 /// 原子写入任意内容
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_with(path, |w| w.write_all(bytes))
+}
+
+fn write_with(path: &Path, write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other(format!("缓存路径没有上级目录: {}", path.display())))?;
     fs::create_dir_all(dir)?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
-    let result = fs::File::create(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| fs::rename(&tmp, path));
+    let result = fs::File::create(&tmp)
+        .and_then(|f| {
+            let mut w = io::BufWriter::new(f);
+            write(&mut w)?;
+            w.flush()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         // 清理失败不影响原始错误
         let _ = fs::remove_file(&tmp);

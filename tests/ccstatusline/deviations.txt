@@ -21,3 +21,6 @@
 10-gaps-10	stdin 含孤立代理项转义，serde_json 拒绝，整份输入无效
 10-gaps-11	stdin 含 1e400 与超过 128 层的嵌套，serde_json 拒绝，整份输入无效
 10-gaps-13	配置未知键含 1e400 与超过 128 层的嵌套，serde_json 拒绝，按无效配置处理
+05-transcript-sessionclock-13	transcript 时间戳无法解析：原版用 Invalid Date 相减显示 NaNhr NaNm，本程序视为没有时长，显示 0分
+# transcript 组的缓存
+05-transcript-blocktimer-04	5 小时块缓存放在 $HOME/.cache/statusline/block/，不读取原版的 block-cache；没有 projects 数据时不沿用原版缓存的块起点（volatile 用例）
