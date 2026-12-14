@@ -21,3 +21,6 @@
 10-gaps-10	stdin 含孤立代理项转义，serde_json 拒绝，整份输入无效
 10-gaps-11	stdin 含 1e400 与超过 128 层的嵌套，serde_json 拒绝，整份输入无效
 10-gaps-13	配置未知键含 1e400 与超过 128 层的嵌套，serde_json 拒绝，按无效配置处理
+# git 命令缓存是本程序自己的（$HOME/.cache/statusline/git，只存解析结果），不读原版 ccstatusline 的 git-cache 文件
+03-git-cache-01	预写的原版 git-cache 不生效，按真实 git 状态显示（空 .git 目录不是仓库）
+03-git-cache-05	预写的原版 git-cache 不生效，按真实 git 状态显示（gitdir 指向空目录不是仓库）
