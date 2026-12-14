@@ -24,3 +24,6 @@
 # git 命令缓存是本程序自己的（$HOME/.cache/statusline/git，只存解析结果），不读原版 ccstatusline 的 git-cache 文件
 03-git-cache-01	预写的原版 git-cache 不生效，按真实 git 状态显示（空 .git 目录不是仓库）
 03-git-cache-05	预写的原版 git-cache 不生效，按真实 git 状态显示（gitdir 指向空目录不是仓库）
+# transcript 组
+05-transcript-sessionclock-13	transcript 时间戳无法解析：原版用 Invalid Date 相减显示 NaNhr NaNm，本程序视为没有时长，显示 0分
+05-transcript-blocktimer-04	5 小时块缓存放在 $HOME/.cache/statusline/block/，不读取原版的 block-cache；没有 projects 数据时不沿用原版缓存的块起点（volatile 用例）

@@ -375,6 +375,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "libc",
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",
