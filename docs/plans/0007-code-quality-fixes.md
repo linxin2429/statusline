@@ -36,7 +36,8 @@
 - [x] 5 个子任务完成并各自验证
 - [x] 合入集成分支。唯一冲突在 `widgets/common.rs`（两边各追加函数），两者都保留；新增的 8 个 JS 空白对照用例已录制 golden，与原版一致
 - [x] 集成分支完整验证：fmt、clippy 0 警告、单元测试 256 通过 1 忽略、离线对照 PASS=484 DEVIATION=26 VOLATILE=9、`integration_test.py` 通过
-- [ ] 并入 `main` 并重新构建 release
+- [x] 内存实测（`scripts/measure_memory.py`）与修改前持平：Codex 每个状态栏进程 RSS 约 5.1 MB、私有 0.3 MB；Claude Code 单次渲染峰值 RSS 约 4.7 MB
+- [x] 并入 `main` 并重新构建 release
 
 ## 风险
 
