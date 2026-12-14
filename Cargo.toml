@@ -8,6 +8,7 @@ libc = "0.2.191"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2 = { version = "0.11.3", default-features = false }
 tungstenite = "0.30.0"
 unicode-general-category = "1.1.0"
 unicode-width = { version = "0.2.3", default-features = false }
