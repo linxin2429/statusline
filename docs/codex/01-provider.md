@@ -6,8 +6,9 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 
 - 不再有共享服务。每个状态栏进程自己维护观察端并分词。`rate_service.py`、`codex_paths.py` 中的服务、锁、socket、日志全部删除。
 - o200k_base 词表在编译时由 `build.rs` 转换为紧凑表，嵌入可执行文件的只读段。多个进程共享同一份页缓存，不占私有内存，不需要释放逻辑。
-- 每个会话一个条目，包含平均值状态（`TurnRate`）和观察端（`Observer`），合并为一个最多 12 项的 LRU。被淘汰的观察端线程在租约到期后自行退出。
-- 观察端每个连接一个线程，栈大小 256 KiB。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
+- 每个会话一个条目（`Session`），包含平均值状态（`TurnRate`）和观察端（`Observer`），合并为一个最多 12 项的 LRU。被淘汰的观察端线程在租约到期后自行退出。
+- 观察端每个连接一个线程，gh 查询也在后台线程运行，栈大小都是 256 KiB（`THREAD_STACK`，经 `spawn` 创建）。
+- 源码结构：`mod.rs` 是 stdio 循环、进程状态（`State`）、去重日志（`Log`）、小容量 LRU 与 `AgentState`；`mcp.rs` 是 JSON-RPC 分发和 -32602 的字段校验；`status.rs` 只组装状态树，每项一个函数，速率、PR 等文字格式都在这里决定；数据来源只返回数据：`git.rs`（`RepoCache` 缓存仓库信息与 PR 查询，PR 为 `PrInfo`）、`average.rs`（`Average`，记录格式在 `average/rollout.rs`）、`live/`（`Live`）；`py.rs` 是 Python 值语义（真值、int/float 运算、`str()` 与 `repr(float)`）。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
 
 ## MCP 协议（provider.py 的 `handle`、`dispatch`、`serve`）
 
@@ -22,7 +23,7 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
 - `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
 - `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
-- Git 仓库信息按分钟缓存，PR 按 5 分钟缓存，均包含失败结果。后台调用 gh 时显式传入发起查询时读取的分支名，与缓存键一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存。
+- Git 仓库信息按分钟缓存，PR 按 5 分钟缓存，均包含失败结果。仓库信息每个工作目录只占一项，分钟变化时原地重新查询。后台调用 gh 时显式传入发起查询时读取的分支名，与缓存键一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存。
 - `statusline_items` 不含 `project-name`、`git-branch`、`pull-request-number` 时不运行 git；不含后两项时不读取 HEAD。
 - 渲染不等待 gh（与 Python 版不同）：每个工作目录与分支在每个 5 分钟周期发起一次后台查询（线程栈 256 KiB），渲染显示最近一次完成的结果，首次查询完成前不显示 PR。查询失败时显示 `PR 不可用`，保留到下个周期；查询成功后清除 `PR 查询失败` 的去重状态，之后再失败会重新记录。git `rev-parse`（1 秒超时，每分钟最多一次）、HEAD 读取、SQLite 查询与 rollout 增量读取都是本地操作，仍在请求中同步执行。
 
@@ -48,12 +49,12 @@ Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` �
 - 消息先按原文（`RawValue`）取出 `id`、`method`、`params`、`result`、`error`，再只解析用到的字段，不为整条消息建立 `Value`。字段类型不符按格式错误断开连接。
 - 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；initialize 失败写出错误码。
 - 去重日志只有一种实现（`Log`）：状态栏的各类问题与每个观察端各用一份。观察端的那份放在与线程共享的状态中，跨连接沿用。
-- 源码结构：`live/window.rs` 是速率窗口，`live/session.rs` 是观察端线程在一条连接上的协议状态机（订阅、重试、超时都是 `Session` 的字段），`live/protocol.rs` 是消息与错误类型，`live/mod.rs` 管理观察端线程的启动和状态栏读取。
+- 源码结构：`live/window.rs` 是速率窗口，`live/session.rs` 是观察端线程在一条连接上的协议状态机（订阅、重试、超时都是 `Session` 的字段，请求类型是 `Rpc`），`live/protocol.rs` 是消息与错误类型，`live/mod.rs` 管理观察端线程的启动，并把窗口分词后作为 `Live` 交给状态栏。
 
 ## 测试
 
-- 单元测试在各模块的 `tests` 子模块中，覆盖 Python 单元测试的场景。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon 回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
-- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
+- 单元测试在各模块的 `tests` 子模块中，覆盖 Python 单元测试的场景。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon（`live/session/fake_daemon.rs`）回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
+- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。状态栏客户端 `scripts/codex_client.py` 与 `scripts/measure_memory.py` 共用，每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
 
 ## 分词器
 

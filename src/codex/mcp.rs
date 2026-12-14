@@ -4,12 +4,33 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::status::{self, Invalid};
+use super::status;
 use super::{State, now};
 
 pub(super) const URI: &str = "ui://token-rate/status";
 const TOOL_NAME: &str = "token_rate";
 const STATE_KEY: &str = "com.openai/codex-statusline-state";
+
+// -32602 的消息正文：缺失或类型错误的字段路径。
+pub(super) struct Invalid(pub String);
+
+pub(super) fn missing(path: &str) -> Invalid {
+    Invalid(format!("缺少 {path}"))
+}
+
+pub(super) fn wrong(path: &str) -> Invalid {
+    Invalid(format!("{path} 类型错误"))
+}
+
+pub(super) type Object = Map<String, Value>;
+
+pub(super) fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Object, Invalid> {
+    value.as_object().ok_or_else(|| wrong(path))
+}
+
+pub(super) fn key<'a>(object: &'a Object, name: &str, path: &str) -> Result<&'a Value, Invalid> {
+    object.get(name).ok_or_else(|| missing(path))
+}
 
 enum Failure {
     NotFound,
@@ -51,14 +72,10 @@ pub(super) fn handle(state: &mut State, line: &[u8]) -> Option<Value> {
     }
 }
 
-fn required<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a Value, Invalid> {
-    params.get(key).ok_or_else(|| Invalid(format!("缺少 {key}")))
-}
-
-fn dispatch(state: &mut State, method: &str, params: &Map<String, Value>) -> Result<Value, Failure> {
+fn dispatch(state: &mut State, method: &str, params: &Object) -> Result<Value, Failure> {
     Ok(match method {
         "initialize" => json!({
-            "protocolVersion": required(params, "protocolVersion")?,
+            "protocolVersion": key(params, "protocolVersion", "protocolVersion")?,
             "capabilities": {"tools": {}, "resources": {}},
             "serverInfo": {"name": "token-rate", "version": "1.0.0"},
         }),
@@ -71,7 +88,7 @@ fn dispatch(state: &mut State, method: &str, params: &Map<String, Value>) -> Res
             "_meta": {"openai/ui": {"entrypoints": [{"type": "statusline", "resourceUri": URI}]}},
         }]}),
         "tools/call" => {
-            if required(params, "name")?.as_str() != Some(TOOL_NAME) {
+            if key(params, "name", "name")?.as_str() != Some(TOOL_NAME) {
                 return Err(Invalid("未知工具".into()).into());
             }
             json!({"content": [{"type": "text", "text": format!("状态栏资源为 {URI}")}]})
@@ -81,11 +98,11 @@ fn dispatch(state: &mut State, method: &str, params: &Map<String, Value>) -> Res
         }
         "resources/templates/list" => json!({"resourceTemplates": []}),
         "resources/read" => {
-            if required(params, "uri")?.as_str() != Some(URI) {
+            if key(params, "uri", "uri")?.as_str() != Some(URI) {
                 return Err(Invalid("未知资源".into()).into());
             }
-            let meta = required(params, "_meta")?.as_object().ok_or_else(|| Invalid("_meta 类型错误".into()))?;
-            let snapshot = meta.get(STATE_KEY).ok_or_else(|| Invalid(format!("缺少 _meta.{STATE_KEY}")))?;
+            let meta = object(key(params, "_meta", "_meta")?, "_meta")?;
+            let snapshot = meta.get(STATE_KEY).ok_or_else(|| missing(&format!("_meta.{STATE_KEY}")))?;
             let tree = status::statusline(state, snapshot, now())?;
             json!({"contents": [{"uri": URI, "mimeType": "application/json", "text": tree.to_string()}]})
         }
@@ -169,7 +186,7 @@ mod tests {
     fn unexpected_error_keeps_serving() {
         let mut state = state();
         // 容量为 0 的 LRU 插入时越界 panic，模拟渲染中的意外错误。
-        state.rates = super::super::Lru::new(0);
+        state.sessions = super::super::Lru::new(0);
         let snapshot = json!({"app": {"cli_version": "1"}, "config": {"statusline_items": []},
             "thread": {"id": "a", "agent": {"state": "ready"}, "workspace": {"cwd": "/"},
                        "model": {"display_name": "GPT"}, "usage": {"context": {}}}});

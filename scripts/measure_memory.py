@@ -27,6 +27,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from codex_client import StatuslineClient
+
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = ROOT / "target/x86_64-unknown-linux-gnu/release/statusline"
 ORIGINAL = Path.home() / ".bun/install/global/node_modules/ccstatusline-zh/dist/ccstatusline.js"
@@ -60,56 +62,26 @@ def smaps(pid):
     return fields["Rss"], fields["Pss"], fields["Private_Clean"] + fields["Private_Dirty"]
 
 
-class Statusline:
-    # 以 Codex 的方式启动状态栏进程：stdio MCP，只带少量环境变量。后台线程像 TUI 一样每 0.5 秒读取一次。
+class Statusline(StatuslineClient):
+    # 后台线程像 TUI 一样每 0.5 秒读取一次，记录每次读取时的会话状态与速率文字。
     def __init__(self, command, cwd, home, thread, version):
-        self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, text=True,
-                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-                                             "CODEX_HOME": str(home)})
-        self.cwd, self.thread, self.version = cwd, thread, version
-        self.sequence = 0
+        super().__init__(command, cwd, home)
+        self.thread, self.version = thread, version
         self.state = "ready"
         self.labels = []
         self.stopped = threading.Event()
-        self.request("initialize", protocolVersion="2025-06-18")
         self.worker = threading.Thread(target=self.loop, daemon=True)
         self.worker.start()
 
-    def request(self, method, **params):
-        self.sequence += 1
-        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method,
-                                            "params": params}) + "\n")
-        self.process.stdin.flush()
-        response = json.loads(self.process.stdout.readline())
-        if "result" not in response:
-            raise RuntimeError(f"状态栏返回错误 {response}")
-        return response["result"]
-
-    def read(self):
-        snapshot = {"app": {"cli_version": self.version}, "config": {"statusline_items": ["used-tokens"]},
-                    "thread": {"id": self.thread, "agent": {"state": self.state},
-                               "workspace": {"cwd": str(self.cwd)}, "model": {"display_name": "gpt-5.4"},
-                               "usage": {"context": {}}}}
-        result = self.request("resources/read", uri="ui://token-rate/status",
-                              _meta={"com.openai/codex-statusline-state": snapshot})
-        tree = json.loads(result["contents"][0]["text"])
-        return "".join(c["children"][0] for c in tree["children"] if isinstance(c, dict))
-
     def loop(self):
         while not self.stopped.is_set():
-            self.labels.append((self.state, self.read()))
+            self.labels.append((self.state, "".join(self.read(self.thread, self.state, self.version))))
             self.stopped.wait(.5)
 
     def stop(self):
         self.stopped.set()
         self.worker.join(5)
-        self.process.stdin.close()
-        self.process.wait(10)
-        stderr = self.process.stderr.read()
-        self.process.stdout.close()
-        self.process.stderr.close()
-        return stderr
+        return super().stop()
 
 
 def export_python_version():

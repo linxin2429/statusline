@@ -1,19 +1,129 @@
-// git 与 gh 查询：项目名与 HEAD 文件位置、当前分支打开的 PR 链接。缓存与日志由调用方处理。
+// git 与 gh 查询及其缓存：项目名与 HEAD 文件位置按分钟缓存，当前分支打开的 PR 在后台查询、按周期缓存。
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::status::display;
+use super::py::display;
+use super::{Log, Lru, THREAD_STACK, spawn};
 use crate::sys;
 
-#[derive(Clone)]
-pub(crate) struct Repository {
-    pub(crate) project: String,
+const GIT: &str = "/usr/bin/git";
+const GH: &str = "/usr/bin/gh";
+const REPOSITORIES: usize = 16;
+const REPO_KIND: &str = "状态栏仓库信息查询失败";
+const PR_KIND: &str = "PR 查询失败";
+
+pub(super) struct Repository {
+    pub(super) project: String,
     // 普通目录没有 HEAD。
-    pub(crate) head: Option<PathBuf>,
+    pub(super) head: Option<PathBuf>,
+}
+
+// 打开的 PR。number 已按 Python str() 转为文字。
+#[derive(Debug, PartialEq)]
+pub(super) struct PrInfo {
+    pub(super) number: String,
+    pub(super) url: String,
+}
+
+// 最近一次完成的 PR 查询结果。没有打开的 PR 时不保存状态。
+pub(super) enum PrState {
+    Open(PrInfo),
+    Unavailable,
+}
+
+// 某个周期内的缓存值，周期变化时重新查询。
+struct Periodic<V> {
+    period: u64,
+    value: V,
+}
+
+// 一个工作目录与分支的 PR 查询状态。
+#[derive(Default)]
+struct PullRequest {
+    value: Option<PrState>,
+    // 最近一次发起查询的周期。
+    period: Option<u64>,
+    query: Option<JoinHandle<Result<Option<PrInfo>, String>>>,
+}
+
+pub(super) struct RepoCache {
+    git: PathBuf,
+    gh: PathBuf,
+    repositories: Lru<String, Periodic<Option<Repository>>>,
+    pull_requests: Lru<(String, String), PullRequest>,
+}
+
+impl RepoCache {
+    pub(super) fn new() -> Self {
+        RepoCache {
+            git: PathBuf::from(GIT),
+            gh: PathBuf::from(GH),
+            repositories: Lru::new(REPOSITORIES),
+            pull_requests: Lru::new(REPOSITORIES),
+        }
+    }
+
+    // 按分钟缓存，包括失败结果，避免每秒运行 git。
+    pub(super) fn repository(&mut self, log: &mut Log, cwd: &str, minute: u64) -> Option<&Repository> {
+        let git = &self.git;
+        let mut query = || log.track(REPO_KIND, repository(git, Path::new(cwd)));
+        let entry =
+            self.repositories.get_or_insert_with(|key| key == cwd, || (cwd.to_owned(), Periodic { period: minute, value: query() }));
+        if entry.period != minute {
+            *entry = Periodic { period: minute, value: query() };
+        }
+        entry.value.as_ref()
+    }
+
+    // gh 在后台线程运行，渲染不等待：返回最近一次查询的结果，首次查询完成前不显示。每个周期只查询一次，
+    // 失败也作为结果保留到下个周期，避免离线时每秒访问 GitHub。
+    pub(super) fn pull_request(&mut self, log: &mut Log, cwd: &str, branch: &str, period: u64) -> Option<&PrState> {
+        let entry = self
+            .pull_requests
+            .get_or_insert_with(|(c, b)| c == cwd && b == branch, || ((cwd.to_owned(), branch.to_owned()), PullRequest::default()));
+        if let Some(query) = entry.query.take_if(|query| query.is_finished()) {
+            let result = query.join().unwrap_or_else(|_| Err("查询线程 panic".into()));
+            entry.value = match log.track(PR_KIND, result) {
+                Some(found) => found.map(PrState::Open),
+                None => Some(PrState::Unavailable),
+            };
+        }
+        if entry.query.is_none() && entry.period != Some(period) {
+            entry.period = Some(period);
+            let (gh, cwd, branch) = (self.gh.clone(), PathBuf::from(cwd), branch.to_owned());
+            match spawn("gh", THREAD_STACK, move || pull_request(&gh, &cwd, &branch)) {
+                Ok(query) => entry.query = Some(query),
+                Err(error) => {
+                    log.report(PR_KIND, Some(format!("无法创建查询线程 {error}")));
+                    entry.value = Some(PrState::Unavailable);
+                }
+            }
+        }
+        entry.value.as_ref()
+    }
+
+    // 测试用：放入某个周期的仓库信息，不运行 git。
+    #[cfg(test)]
+    pub(super) fn hold_repository(&mut self, cwd: &str, minute: u64, value: Option<Repository>) {
+        self.repositories.insert(cwd.to_owned(), Periodic { period: minute, value });
+    }
+
+    // 测试用：放入某个周期已完成的 PR 查询结果。
+    #[cfg(test)]
+    pub(super) fn hold_pull_request(&mut self, cwd: &str, branch: &str, period: u64, value: PrState) {
+        let entry = PullRequest { value: Some(value), period: Some(period), query: None };
+        self.pull_requests.insert((cwd.to_owned(), branch.to_owned()), entry);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_git(&mut self, git: PathBuf) {
+        self.git = git;
+    }
 }
 
 struct Output {
@@ -42,7 +152,7 @@ fn name(path: &str) -> String {
 }
 
 // Err 为写入日志的失败原因。
-pub(super) fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
+fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
     let output = run(
         Command::new(git).args(["rev-parse", "--show-toplevel", "--absolute-git-dir"]).current_dir(cwd).env("LC_ALL", "C"),
         Duration::from_secs(1),
@@ -62,7 +172,7 @@ pub(super) fn repository(git: &Path, cwd: &Path) -> Result<Repository, String> {
 }
 
 // Ok(None) 表示没有打开的 PR，Err 为写入日志的失败原因。
-pub(super) fn pull_request(gh: &Path, cwd: &Path, branch: &str) -> Result<Option<Value>, String> {
+fn pull_request(gh: &Path, cwd: &Path, branch: &str) -> Result<Option<PrInfo>, String> {
     let output = run(
         Command::new(gh).args(["pr", "view", "--json", "number,url,state", "--", branch]).current_dir(cwd).env("GH_PROMPT_DISABLED", "1"),
         Duration::from_secs(2),
@@ -80,7 +190,8 @@ pub(super) fn pull_request(gh: &Path, cwd: &Path, branch: &str) -> Result<Option
         return Ok(None);
     }
     let number = display(field("number")?);
-    Ok(Some(json!({"type": "link", "props": {"href": field("url")?}, "children": [format!("PR #{number}")]})))
+    let url = field("url")?.as_str().ok_or("输出的 url 不是字符串")?.to_owned();
+    Ok(Some(PrInfo { number, url }))
 }
 
 #[cfg(test)]
@@ -97,7 +208,7 @@ mod tests {
         let temp = TempDir::new("git");
         let work = temp.join("work");
         fs::create_dir(&work).unwrap();
-        let git = Path::new(super::super::GIT);
+        let git = Path::new(GIT);
         let plain = repository(git, &work).unwrap();
         assert_eq!((plain.project.as_str(), plain.head), ("work", None));
         let status = Command::new(git).args(["init", "-q", "-b", "main"]).arg(&work).status().unwrap();
@@ -122,12 +233,33 @@ mod tests {
     }
 
     #[test]
+    fn repository_cached_per_minute() {
+        let _serial = serial();
+        let temp = TempDir::new("git-cache");
+        let cwd = temp.to_str().unwrap();
+        let mut cache = RepoCache::new();
+        let mut log = Log::default();
+        cache.git = script(&temp, "count", &format!("echo x >> {cwd}/calls; echo 'fatal: not a git repository' >&2; exit 128"));
+        let calls = || fs::read_to_string(temp.join("calls")).unwrap().lines().count();
+        for _ in 0..2 {
+            assert!(cache.repository(&mut log, cwd, 0).unwrap().head.is_none());
+        }
+        assert_eq!(calls(), 1);
+        // 超过 16 个分钟边界后同一工作目录仍只占一项。
+        for minute in 1..=20 {
+            cache.repository(&mut log, cwd, minute);
+        }
+        assert_eq!(calls(), 21);
+        assert_eq!(cache.repositories.entries.len(), 1);
+    }
+
+    #[test]
     fn pull_requests() {
         let _serial = serial();
         let temp = TempDir::new("gh");
-        let link = json!({"type": "link", "props": {"href": "u"}, "children": ["PR #7"]});
+        let open = PrInfo { number: "7".into(), url: "u".into() };
         let cases = [
-            ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'", Ok(Some(link))),
+            ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'", Ok(Some(open))),
             ("echo '{\"number\":7,\"url\":\"u\",\"state\":\"MERGED\"}'", Ok(None)),
             ("echo 'no pull requests found for branch' >&2; exit 1", Ok(None)),
             ("echo 'no git remotes found' >&2; exit 1", Ok(None)),
@@ -157,5 +289,57 @@ mod tests {
         let started = Instant::now();
         assert!(pull_request(&held, &temp, "main").unwrap_err().contains("超过 2 秒"));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    // 反复读取直到后台查询给出与 before 不同的结果。
+    fn settled(cache: &mut RepoCache, log: &mut Log, cwd: &str, period: u64, before: Option<String>) -> Option<String> {
+        let limit = Instant::now() + Duration::from_secs(5);
+        loop {
+            let value = shown(cache.pull_request(log, cwd, "b", period));
+            if value != before || Instant::now() > limit {
+                return value;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn shown(state: Option<&PrState>) -> Option<String> {
+        state.map(|state| match state {
+            PrState::Open(info) => format!("PR #{}", info.number),
+            PrState::Unavailable => "PR 不可用".into(),
+        })
+    }
+
+    #[test]
+    fn pull_request_queried_in_background() {
+        let _serial = serial();
+        let temp = TempDir::new("pr-background");
+        let cwd = temp.to_str().unwrap();
+        let mut cache = RepoCache::new();
+        let mut log = Log::default();
+        let fail = script(&temp, "fail", "sleep 0.3; echo 'HTTP 502' >&2; exit 1");
+        let open = script(&temp, "open", "echo '{\"number\":7,\"url\":\"u\",\"state\":\"OPEN\"}'");
+        let link = Some("PR #7".to_owned());
+        let unavailable = Some("PR 不可用".to_owned());
+        let failures = |log: &Log| log.lines.iter().filter(|line| *line == "PR 查询失败 HTTP 502").count();
+
+        // 渲染不等待 gh，首次结果出来前不显示。
+        cache.gh = fail;
+        let started = Instant::now();
+        assert!(cache.pull_request(&mut log, cwd, "b", 0).is_none());
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert_eq!(settled(&mut cache, &mut log, cwd, 0, None), unavailable);
+        assert_eq!(failures(&log), 1);
+        // 同一周期内不再查询，失败结果保留。
+        cache.gh = open.clone();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(shown(cache.pull_request(&mut log, cwd, "b", 0)), unavailable);
+
+        // 下个周期查询期间显示上次的结果，成功后清除失败记录。
+        assert_eq!(settled(&mut cache, &mut log, cwd, 1, unavailable.clone()), link);
+        // 恢复后再次失败时重新记录。
+        cache.gh = script(&temp, "fail-again", "echo 'HTTP 502' >&2; exit 1");
+        assert_eq!(settled(&mut cache, &mut log, cwd, 2, link), unavailable);
+        assert_eq!(failures(&log), 2);
     }
 }

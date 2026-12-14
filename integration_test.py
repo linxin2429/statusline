@@ -5,7 +5,6 @@
 import ctypes
 import json
 import os
-import queue
 import re
 import shutil
 import socket
@@ -22,6 +21,8 @@ from pathlib import Path
 
 from websockets.sync.client import unix_connect
 
+from scripts.codex_client import StatuslineClient
+
 ROOT = Path(__file__).resolve().parent
 BINARY = Path(os.environ.get("STATUSLINE", ROOT / "target/x86_64-unknown-linux-gnu/release/statusline"))
 APPROVAL = "item/commandExecution/requestApproval"
@@ -35,8 +36,6 @@ RPC_TIMEOUT = 3.0
 LIBC = ctypes.CDLL(None, use_errno=True)
 PIDFD_GETFD = 438
 LIVE = re.compile(r"~\d+\.\d tok/s")
-# 状态栏单次请求的响应期限。
-REPLY_TIMEOUT = 10
 VERSION = HOME = WORK = SOCKET = None
 
 
@@ -244,78 +243,20 @@ def tearDownModule():
                 time.sleep(.2)
 
 
-class Provider:
-    # 以 Codex 的方式启动状态栏进程：stdio MCP，只带少量环境变量。
+class Provider(StatuslineClient):
+    # 测试用的状态栏进程：读取时使用隔离环境中 codex 的版本号，并能检查观察端的线程与连接。
     def __init__(self, cwd, home=None):
-        self.process = subprocess.Popen([str(BINARY), "codex"], cwd=cwd,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-                                             "CODEX_HOME": str(home or HOME)}, text=True)
-        self.cwd = cwd
-        self.sequence = 0
-        self.stderr = None
-        self.lock = threading.Lock()
         self.keepers = []
-        # 后台线程逐行读取 stdout，请求按期限等待，进程卡住时测试失败而不是挂起。
-        self.lines = queue.Queue()
-        self.reader = threading.Thread(target=self.pump, daemon=True)
-        self.reader.start()
-        try:
-            self.request("initialize", protocolVersion="2025-06-18")
-        except BaseException:
-            # 构造失败时调用方拿不到对象，这里结束进程。
-            self.process.kill()
-            self.process.wait()
-            raise
-
-    def pump(self):
-        for line in self.process.stdout:
-            self.lines.put(line)
-        self.lines.put(None)
+        super().__init__([str(BINARY), "codex"], cwd, home or HOME)
 
     def stop(self):
-        if self.process.stdin.closed:
-            return self.stderr
-        for close in self.keepers:
-            close()
-        self.process.stdin.close()
-        try:
-            self.process.wait(10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-            raise AssertionError("状态栏进程在 stdin 关闭后 10 秒未退出")
-        finally:
-            self.reader.join(5)
-            self.stderr = self.process.stderr.read()
-            self.process.stderr.close()
-            self.process.stdout.close()
-        return self.stderr
-
-    def request(self, method, **params):
-        with self.lock:
-            self.sequence += 1
-            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method,
-                                                "params": params}) + "\n")
-            self.process.stdin.flush()
-            try:
-                line = self.lines.get(timeout=REPLY_TIMEOUT)
-            except queue.Empty:
-                raise AssertionError(f"状态栏 {REPLY_TIMEOUT} 秒未响应 {method}") from None
-            if line is None:
-                raise AssertionError(f"状态栏进程在响应 {method} 前退出，退出码 {self.process.wait(5)}")
-            response = json.loads(line)
-            assert response["id"] == self.sequence, response
-            return response
+        if not self.process.stdin.closed:
+            for close in self.keepers:
+                close()
+        return super().stop()
 
     def read(self, thread, state):
-        snapshot = {"app": {"cli_version": VERSION}, "config": {"statusline_items": ["used-tokens"]},
-                    "thread": {"id": thread, "agent": {"state": state}, "workspace": {"cwd": str(self.cwd)},
-                               "model": {"display_name": "gpt-5.4"}, "usage": {"context": {}}}}
-        result = self.request("resources/read", uri="ui://token-rate/status",
-                              _meta={"com.openai/codex-statusline-state": snapshot})["result"]
-        return [c["children"][0] for c in json.loads(result["contents"][0]["text"])["children"]
-                if isinstance(c, dict)]
+        return super().read(thread, state, VERSION)
 
     def threads(self):
         # 主线程之外每个观察端连接一个线程，连接结束后线程退出。
