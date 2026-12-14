@@ -7,3 +7,4 @@ __pycache__/
 # 仅保留离线分词所需的 o200k_base 词表。
 /encodings/*
 !/encodings/fb374d419588a4632f3f557e76b4b70aebbca790
+/.worktree/
