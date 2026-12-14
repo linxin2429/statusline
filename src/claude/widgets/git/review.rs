@@ -4,14 +4,14 @@
 use super::REVIEW_REFRESH_FLAG;
 use super::remote::parse_remote_url;
 use super::repo::hash16;
-use crate::claude::paths;
 use crate::claude::status::number_value;
 use crate::claude::widgets::common::is_js_space;
+use crate::claude::{cache, paths};
 use crate::sys;
 use serde::Serialize;
 use serde_json::Value;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -170,7 +170,7 @@ pub fn get_cached(cwd: &str, reference: &str, include_checks: bool, now_ms: i64)
 
 /// 建刷新锁（O_EXCL）；他人持有未过期的锁或无法创建时为 None
 fn create_lock(cache_path: &Path, now_ms: i64) -> Option<PathBuf> {
-    fs::create_dir_all(cache_dir()).ok()?;
+    DirBuilder::new().recursive(true).mode(0o700).create(cache_dir()).ok()?;
     let lock = lock_path(cache_path);
     for _ in 0..2 {
         if fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
@@ -262,9 +262,10 @@ fn named_provider(host: &str) -> Option<&'static str> {
     }
 }
 
-/// `ssh -G <host>` 中的 hostname（SSH 别名解析），失败时用原主机名
+/// `ssh -G -- <host>` 中的 hostname（SSH 别名解析），失败时用原主机名。
+/// `--` 使以 `-` 开头的主机名（来自 remote URL）不会被当作 ssh 选项
 fn resolve_ssh_alias(host: &str) -> String {
-    if let Ok(c) = sys::run_capture(Command::new("ssh").args(["-G", host]), None, CLI_TIMEOUT)
+    if let Ok(c) = sys::run_capture(Command::new("ssh").args(["-G", "--", host]), None, CLI_TIMEOUT)
         && c.status.success()
     {
         let out = String::from_utf8_lossy(&c.stdout);
@@ -539,10 +540,10 @@ fn encode(data: Option<&ReviewData>, checks_queried: bool) -> String {
     serde_json::to_string(&Stored { version: 1, data, checks_queried }).expect("缓存数据可以序列化")
 }
 
-/// 刷新进程写缓存；失败时忽略（下次渲染会再次尝试）
+/// 刷新进程写缓存（原子替换，文件 0600、目录 0700）；失败时写日志，下次渲染会再次尝试
 fn write_cache(path: &Path, data: Option<&ReviewData>, checks_queried: bool) {
-    if fs::create_dir_all(cache_dir()).is_ok() {
-        let _ = fs::write(path, encode(data, checks_queried));
+    if let Err(e) = cache::write_atomic(path, encode(data, checks_queried).as_bytes()) {
+        eprintln!("statusline: 写入缓存 {} 失败: {e}", path.display());
     }
 }
 
@@ -647,6 +648,19 @@ mod tests {
         assert_eq!(encode(None, false), r#"{"version":1,"data":null,"checksQueried":true}"#);
         assert_eq!(map_glab_state("opened"), "OPEN");
         assert_eq!(map_glab_state("draft"), "DRAFT");
+    }
+
+    #[test]
+    fn cache_written_atomically_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("statusline-review-{}", std::process::id()));
+        let path = dir.join("sub/git-review-x.json");
+        write_cache(&path, None, false);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir.join("sub")), mode(&path)), (0o700, 0o600));
+        assert_eq!(read_cache(&path, sys::now_ms()).map(|c| (c.data, c.checks_queried, c.stale)), Some((None, true, false)));
+        assert_eq!(fs::read_dir(dir.join("sub")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
