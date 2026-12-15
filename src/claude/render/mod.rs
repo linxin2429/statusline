@@ -12,6 +12,9 @@ use super::widgets;
 use std::borrow::{Borrow, Cow};
 use std::ops::AddAssign;
 
+/// Codex 模式下 flex-separator 位置输出的占位字符，`codex::tree` 把它换成 spacer
+pub const FLEX_PLACEHOLDER: &str = "\u{1F}";
+
 /// 跨行延续的序号（只有 powerline 使用）：分隔符、主题色（continueThemeAcrossLines 时）、端帽
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct LineIndices {
@@ -322,6 +325,44 @@ mod tests {
         assert_eq!(
             render(None, settings)[1],
             "\x1b[31m[\x1b[39m\x1b[37m\x1b[41mD\x1b[49m\x1b[39m\x1b[31m]\x1b[39m \x1b[34m{\x1b[39m\x1b[37m\x1b[44mE\x1b[49m\x1b[39m\x1b[34m}\x1b[39m"
+        );
+    }
+
+    /// Codex 模式：flex 位置输出占位字符，与宽度无关
+    #[test]
+    fn codex_flex_placeholder() {
+        use crate::claude::context::{Codex, Source};
+        let codex = Codex {
+            run_state: "ready".into(),
+            rate: Ok(None),
+            thread_name: None,
+            service_tier: None,
+            permissions: None,
+            tokens: None,
+            limits: Vec::new(),
+        };
+        let render_codex = |width: Option<i64>, settings: Value| {
+            let mut f = fixture(settings);
+            f.terminal_width = width;
+            let mut ctx = f.ctx();
+            ctx.source = Source::Codex(&codex);
+            render_lines(&ctx).unwrap()
+        };
+        let p = FLEX_PLACEHOLDER;
+        let plain = json!({"colorLevel": 1, "lines": [[flex(), t("A", json!({"color": "red"})), flex(), flex(), t("B", json!({}))]]});
+        for width in [None, Some(40)] {
+            assert_eq!(render_codex(width, plain.clone()), vec![format!("{p}\x1b[31mA\x1b[39m{p}{p}\x1b[37mB\x1b[39m")]);
+        }
+        let powerline = json!({
+            "colorLevel": 1,
+            "powerline": {"enabled": true, "separators": [">"], "startCaps": ["["], "endCaps": ["]"]},
+            "lines": [[t("D", json!({"backgroundColor": "bgRed"})), flex(), t("E", json!({"backgroundColor": "bgBlue"}))]],
+        });
+        assert_eq!(
+            render_codex(None, powerline),
+            vec![format!(
+                "\x1b[31m[\x1b[39m\x1b[37m\x1b[41mD\x1b[49m\x1b[39m\x1b[31m]\x1b[39m{p}\x1b[34m[\x1b[39m\x1b[37m\x1b[44mE\x1b[49m\x1b[39m\x1b[34m]\x1b[39m"
+            )]
         );
     }
 

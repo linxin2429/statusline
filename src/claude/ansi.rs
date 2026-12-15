@@ -125,6 +125,20 @@ impl<'a> Iterator for Runs<'a> {
     }
 }
 
+/// SGR 序列（`CSI 参数 m`）的参数部分；其他序列为 None
+pub fn sgr_params(seq: &str) -> Option<&str> {
+    let body = seq.strip_prefix("\x1b[").or_else(|| seq.strip_prefix(C1_CSI))?;
+    body.strip_suffix('m').filter(|params| params.bytes().all(|b| b.is_ascii_digit() || b == b';' || b == b':'))
+}
+
+/// OSC 8 打开序列中的 URL；`seq` 是 [`Run::Escape`] 给出的完整序列，关闭序列与其他序列为 None
+pub fn osc8_url(seq: &str) -> Option<&str> {
+    let body = seq.strip_prefix("\x1b]").or_else(|| seq.strip_prefix(C1_OSC))?;
+    let body = body.strip_suffix(BEL).or_else(|| body.strip_suffix(ST)).or_else(|| body.strip_suffix(C1_ST))?;
+    let (_, url) = body.strip_prefix("8;")?.split_once(';')?;
+    Some(url).filter(|u| !u.is_empty())
+}
+
 /// 文本切分出的一段：转义序列或显示簇
 pub enum Piece<'a> {
     Escape(&'a str, Escape),
@@ -330,6 +344,22 @@ mod tests {
                 Some((Osc8Action::Open, OscTerminator::St))
             ]
         );
+    }
+
+    #[test]
+    fn sgr_and_osc8_fields() {
+        assert_eq!(sgr_params("\x1b[1;38;5;196m"), Some("1;38;5;196"));
+        assert_eq!(sgr_params("\x1b[m"), Some(""));
+        assert_eq!(sgr_params("\u{9b}4:3m"), Some("4:3"));
+        assert_eq!(sgr_params("\x1b[?25h"), None);
+        assert_eq!(sgr_params("\x1b[2K"), None);
+        assert_eq!(sgr_params("\x1b]8;;u\x07"), None);
+        assert_eq!(osc8_url("\x1b]8;;https://a/b?c=1;d\x07"), Some("https://a/b?c=1;d"));
+        assert_eq!(osc8_url("\x1b]8;id=1;http://x\x1b\\"), Some("http://x"));
+        assert_eq!(osc8_url("\u{9d}8;;file:///t\u{9c}"), Some("file:///t"));
+        assert_eq!(osc8_url("\x1b]8;;\x07"), None);
+        assert_eq!(osc8_url("\x1b]0;title\x07"), None);
+        assert_eq!(osc8_url("\x1b[31m"), None);
     }
 
     #[test]

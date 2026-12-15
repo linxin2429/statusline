@@ -1,6 +1,6 @@
 // 普通模式（powerline 关闭）：元素列表、自动分隔符与 padding 拼接、flex、截断与整行前景渐变。
 
-use super::{Line, RenderedLine, effective_terminal_width, fit_to_width, padding_sides, spread_flex};
+use super::{FLEX_PLACEHOLDER, Line, RenderedLine, effective_terminal_width, fit_to_width, padding_sides, spread_flex};
 use crate::claude::ansi;
 use crate::claude::colors::{ColorLevel, Colors, FgOverride, Overrides, Style};
 use crate::claude::context::RenderContext;
@@ -64,10 +64,14 @@ pub(super) fn render<'a>(ctx: &RenderContext, overrides: &'a Overrides<'a>, line
                 parts.last_mut().expect("至少一段").push_str(&e);
             }
         }
-        // 宽度未知或为 0 时 flex 显示为灰色 ` | `；负宽度也走均分（不留空白）
-        match terminal_width.filter(|w| *w != 0) {
-            Some(w) => spread_flex(&parts, w),
-            None => parts.join(&ctx.colors.chalk_gray(" | ")),
+        if ctx.codex().is_some() {
+            parts.join(FLEX_PLACEHOLDER)
+        } else {
+            // 宽度未知或为 0 时 flex 显示为灰色 ` | `；负宽度也走均分（不留空白）
+            match terminal_width.filter(|w| *w != 0) {
+                Some(w) => spread_flex(&parts, w),
+                None => parts.join(&ctx.colors.chalk_gray(" | ")),
+            }
         }
     } else {
         finals.concat()
