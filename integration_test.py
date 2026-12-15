@@ -578,10 +578,10 @@ class TuiTest(Case):
         # 没有配置文件：内置的 Codex 默认行。会话还没有用量，工作目录不是 git 仓库，只有模型、推理级别和运行状态。
         default = "gpt-5.4 default · ready"
         until(lambda: self.footer("gpt-5.4") == default, timeout=20)
-        # 默认颜色级别 2：cyan 为 ansi256 30，brightCyan 为 ansi256 80，Codex 以 RGB 显示。
+        # 命名颜色：标准色用 Codex 的颜色名，跟随终端调色板（cyan 为第 6 色）；亮色 Codex 没有颜色名，按 xterm 调色板以 RGB 显示。
         row = self.row(default)
-        self.assertEqual(self.style(row, "gpt-5.4"), ((0, 135, 135), None))
-        self.assertEqual(self.style(row, "ready"), ((95, 215, 215), None))
+        self.assertEqual(self.style(row, "gpt-5.4"), (("ansi256", 6), None))
+        self.assertEqual(self.style(row, "ready"), ((0, 255, 255), None))
 
         # codex.lines：标记文字与 output-speed，配置变化后下一次刷新即生效。
         mark = {"id": "mark", "type": "custom-text", "customText": MARK}
@@ -634,10 +634,10 @@ class TuiTest(Case):
         self.assertEqual((line.index("LEFT"), len(line), line.rstrip().endswith("RIGHT")), (2, self.WIDTH, True))
         self.assertEqual(self.pane()[row + 1].strip(), "SECOND")
 
-        # 配置无效：默认行之前有红色徽标（red 为 ansi256 160）。
+        # 配置无效：默认行之前有红色徽标（终端调色板第 1 色）。
         write_settings(path, "{broken")
         until(lambda: self.footer("⚠ invalid config | gpt-5.4 default · "), timeout=10)
-        self.assertEqual(self.style(self.row("⚠ invalid config"), "⚠ invalid config"), ((215, 0, 0), None))
+        self.assertEqual(self.style(self.row("⚠ invalid config"), "⚠ invalid config"), (("ansi256", 1), None))
 
 
 if __name__ == "__main__":

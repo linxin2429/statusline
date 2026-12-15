@@ -273,11 +273,18 @@ pub struct Colors {
     /// chalk 的 level 不为 0：命名颜色与 chalk 样式生效
     chalk_enabled: bool,
     pub level: ColorLevel,
+    /// 命名颜色在任何颜色级别都输出 16 色序列（Codex 把 30–37/40–47 映射为跟随终端主题的颜色名）
+    named_as_ansi16: bool,
 }
 
 impl Colors {
     pub fn new(color_level: u8) -> Self {
-        Colors { chalk_enabled: color_level != 0, level: ColorLevel::from_setting(color_level) }
+        Colors { chalk_enabled: color_level != 0, level: ColorLevel::from_setting(color_level), named_as_ansi16: false }
+    }
+
+    /// Codex 模式：命名颜色保持 16 色以跟随 Codex 的终端主题，hex、ansi256 与渐变仍按颜色级别输出
+    pub fn for_codex(color_level: u8) -> Self {
+        Colors { named_as_ansi16: true, ..Colors::new(color_level) }
     }
 
     /// colors.ts `getColorAnsiCode(colorName, colorLevel, isBackground)` 的颜色解析；无色时为 None
@@ -302,6 +309,7 @@ impl Colors {
                 // 命名颜色的前景/背景由名字决定，与 isBackground 无关
                 let background = name.starts_with("bg");
                 Some(match self.level {
+                    _ if self.named_as_ansi16 => Sgr::Basic(entry.ansi16),
                     ColorLevel::Ansi16 => Sgr::Basic(entry.ansi16),
                     ColorLevel::Ansi256 => Sgr::Ansi256 { background, index: entry.ansi256 },
                     ColorLevel::Truecolor => Sgr::Truecolor { background, rgb: entry.rgb },
@@ -626,6 +634,20 @@ mod tests {
         let mut out = String::from("x");
         c2.push_code(&mut out, None, false);
         assert_eq!(out, "x");
+    }
+
+    /// Codex 模式：命名颜色在任何级别都是 16 色，其他颜色语法仍按级别输出，colorLevel 0 仍无色
+    #[test]
+    fn codex_named_colors_stay_ansi16() {
+        for level in [1, 2, 3] {
+            let c = Colors::for_codex(level);
+            assert_eq!(code(c, "cyan", false), "\x1b[36m");
+            assert_eq!(code(c, "bgBlue", false), "\x1b[44m");
+            assert_eq!(code(c, "brightCyan", false), "\x1b[96m");
+        }
+        assert_eq!(code(Colors::for_codex(3), "hex:FF0080", false), "\x1b[38;2;255;0;128m");
+        assert_eq!(code(Colors::for_codex(2), "ansi256:30", false), "\x1b[38;5;30m");
+        assert_eq!(code(Colors::for_codex(0), "cyan", false), "");
     }
 
     /// 改写前的 `ansi_code`，作为 `Sgr` 序列化的对照

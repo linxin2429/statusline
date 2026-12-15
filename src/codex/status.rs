@@ -7,6 +7,7 @@ use super::live::Live;
 use super::mcp::Invalid;
 use super::snapshot::Snapshot;
 use super::{AgentState, Session, State, config, tree};
+use crate::claude::colors::Colors;
 use crate::claude::context::{CodexRate, RenderContext, Source};
 use crate::claude::{paths, render, with_config_badge};
 use crate::sys;
@@ -25,6 +26,7 @@ pub(super) fn statusline(state: &mut State, raw: &Value, now: f64) -> Result<Val
     let loaded = config.get(config::load);
     let mut ctx = RenderContext::new(&data, &loaded.settings, None, sys::now_ms(), paths::cache_dir());
     ctx.source = Source::Codex(&codex);
+    ctx.colors = Colors::for_codex(loaded.settings.color_level);
     let tree = render::render_lines(&ctx)
         .map_err(|error| error.to_string())
         .and_then(|lines| tree::ui_tree(&with_config_badge(lines, loaded.invalid, &ctx.colors)));

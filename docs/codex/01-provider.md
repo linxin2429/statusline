@@ -98,7 +98,8 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 - 配置用 `claude::settings::load_settings` 读取，再由 `Settings::into_codex` 把 `lines` 换成 `codex.lines`（没有时为内置的 Codex 默认行）。其他设置（颜色级别、powerline、分隔符、覆盖色等）两边共用。
 - 配置按文件元数据缓存：设备号、inode、大小和修改时间（纳秒）都不变时沿用上次的解析结果，不重新读取文件；读取元数据失败（包括文件不存在）时按失败原因缓存。先取元数据再读取，两者之间文件发生变化时下次读取会重新加载。配置无效时 stderr 的报错只在文件变化后出现一次。
-- 每次读取：`RenderContext::new(&data, &settings, None, sys::now_ms(), paths::cache_dir())`，`source` 设为 `Source::Codex`，经 `render::render_lines` 得到 ANSI 行。Codex 不提供 footer 宽度，所以不探测终端宽度。
+- 每次读取：`RenderContext::new(&data, &settings, None, sys::now_ms(), paths::cache_dir())`，`source` 设为 `Source::Codex`，颜色用 `Colors::for_codex`，经 `render::render_lines` 得到 ANSI 行。Codex 不提供 footer 宽度，所以不探测终端宽度。
+- `Colors::for_codex`：命名颜色（cyan、bgBlue 等）在任何颜色级别都输出 16 色序列，UI 树中 8 个标准色成为 Codex 的颜色名，跟随终端主题；亮色 Codex 没有颜色名，按 xterm 调色板换算为 `#RRGGBB`。`hex:`、`ansi256:` 与渐变仍按颜色级别输出。
 - 配置无效时与 Claude Code 一样在第一行前加 `⚠ invalid config | `（`claude::with_config_badge`），然后由 `tree::ui_tree` 转换为 UI 树。
 - 渲染返回 `RenderError`（如 git 意外失败）或 UI 树超出 Codex 的限制时不返回错误响应，状态栏显示 `tree::error_tree` 的红色说明，同时写去重日志 `状态栏渲染失败 <说明>`；恢复正常后再出现时重新记录。
 
