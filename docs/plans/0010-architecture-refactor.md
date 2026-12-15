@@ -79,15 +79,17 @@ graph TD
 
 ## 验证标准
 
-- 每个工作包：`cargo fmt --check`、`cargo clippy --release --all-targets` 0 警告、`cargo test --release` 通过且测试数不减少；`python3 scripts/compare_ccstatusline.py --offline` 无 FAIL；动到 Codex 时 `integration_test.py` 通过。
-- 每批合入后在集成分支重跑以上检查。
+- 每个工作包：`cargo fmt --check`、`cargo clippy --profile fast --all-targets` 0 警告、`cargo test --profile fast` 通过且测试数不减少；`regression_test.py` 通过；动到 Codex 时 `integration_test.py` 通过。
+- 渲染输出不变：main 已删除对照脚本与 golden 文件，重构期间把它们从 `6ad622b` 导出到仓库外的 `.worktree/golden/`，用 `python3 .worktree/golden/scripts/compare_ccstatusline.py --offline <release 产物>` 对照，要求无 FAIL。导出文件不放回仓库。
+- 合入脚本在集成分支上重跑以上检查。
 - 全部完成后：上述全部检查、`scripts/measure_memory.py` 内存不高于基线（Codex 每进程 RSS 约 5.1 MB，Claude 单次渲染峰值约 4.7 MB）。
 
 ## 进度
 
 - [x] 批次 1：sys-test-foundation、ansi-color-primitives（单测 263 通过，离线对照 PASS=484，集成测试通过）
 - [x] 合入 main 的修复提交 4a29363（冲突在 git、session_name、blocks、fetch，保留修复行为并改用新接口；单测 268、离线对照 PASS=480 DEVIATION=30、回归 9 项、集成 9 项通过）
-- [ ] 批次 2：claude-shared-helpers、codex-modules
+- [x] 批次 2：claude-shared-helpers、codex-modules（单测 278；Codex 每进程 RSS 4.6–5.5 MB，与基线持平）
+- [x] 合入 main 的 fast 编译配置与对照测试删除（无冲突）
 - [ ] 批次 3：widget-registry
 - [ ] 批次 4：render-engine、data-source-widgets
 - [ ] 批次 5：entry-and-input-schema
