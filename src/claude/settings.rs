@@ -240,6 +240,11 @@ impl Settings {
     pub fn has(&self, widget: Widget) -> bool {
         self.items().any(|i| i.widget() == Some(widget))
     }
+
+    /// Codex 模式使用的配置：`lines` 换成 `codex.lines`，没有时换成内置的 Codex 默认行；其他设置不变
+    pub fn into_codex(self) -> Settings {
+        todo!("工作包 u-widgets 实现")
+    }
 }
 
 // ---------- 校验 ----------

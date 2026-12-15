@@ -139,7 +139,7 @@ fn render(settings_path: &Path) -> Result<String, String> {
     let loaded = settings::load_settings(settings_path);
     let ctx = RenderContext::new(&data, &loaded.settings, terminal::detect_width(), sys::now_ms(), paths::cache_dir());
     let lines = render::render_lines(&ctx).map_err(|e| e.to_string())?;
-    Ok(compose_output(&lines, loaded.error.is_some(), &ctx.colors))
+    Ok(compose_output(lines, loaded.error.is_some(), &ctx.colors))
 }
 
 /// 写入 stdout；读端已关闭（Claude Code 不再等待输出）不算失败
@@ -156,19 +156,21 @@ fn output_line(line: &str) -> String {
     format!("\x1b[0m{}\n", line.replace(' ', "\u{a0}"))
 }
 
-/// 最终 stdout：配置加载失败时在第一行前加红色 `⚠ invalid config | `（没有任何行时单独输出徽标）
-fn compose_output(lines: &[String], config_error: bool, colors: &colors::Colors) -> String {
-    let badge = || colors.apply("⚠ invalid config", colors::Style { fg: Some("red"), ..Default::default() });
-    let mut out = String::new();
-    match (config_error, lines.split_first()) {
-        (true, Some((first, rest))) => {
-            out.push_str(&output_line(&format!("{} | {first}", badge())));
-            rest.iter().for_each(|l| out.push_str(&output_line(l)));
+/// 配置加载失败时在第一行前加红色 `⚠ invalid config | `（没有任何行时徽标单独成行）
+pub fn with_config_badge(mut lines: Vec<String>, config_error: bool, colors: &colors::Colors) -> Vec<String> {
+    if config_error {
+        let badge = colors.apply("⚠ invalid config", colors::Style { fg: Some("red"), ..Default::default() });
+        match lines.first_mut() {
+            Some(first) => *first = format!("{badge} | {first}"),
+            None => lines.push(badge),
         }
-        (true, None) => out.push_str(&output_line(&badge())),
-        (false, _) => lines.iter().for_each(|l| out.push_str(&output_line(l))),
     }
-    out
+    lines
+}
+
+/// 最终 stdout
+fn compose_output(lines: Vec<String>, config_error: bool, colors: &colors::Colors) -> String {
+    with_config_badge(lines, config_error, colors).iter().map(|l| output_line(l)).collect()
 }
 
 #[cfg(test)]
@@ -207,12 +209,12 @@ mod tests {
     fn output_framing_and_badge() {
         let c = super::colors::Colors::new(2);
         let lines = vec!["a b".to_string(), "c".to_string()];
-        assert_eq!(super::compose_output(&lines, false, &c), "\x1b[0ma\u{a0}b\n\x1b[0mc\n");
+        assert_eq!(super::compose_output(lines.clone(), false, &c), "\x1b[0ma\u{a0}b\n\x1b[0mc\n");
         assert_eq!(
-            super::compose_output(&lines, true, &c),
+            super::compose_output(lines, true, &c),
             "\x1b[0m\x1b[38;5;160m⚠\u{a0}invalid\u{a0}config\x1b[39m\u{a0}|\u{a0}a\u{a0}b\n\x1b[0mc\n"
         );
-        assert_eq!(super::compose_output(&[], true, &c), "\x1b[0m\x1b[38;5;160m⚠\u{a0}invalid\u{a0}config\x1b[39m\n");
+        assert_eq!(super::compose_output(Vec::new(), true, &c), "\x1b[0m\x1b[38;5;160m⚠\u{a0}invalid\u{a0}config\x1b[39m\n");
     }
 
     #[test]

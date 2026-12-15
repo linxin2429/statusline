@@ -2,9 +2,7 @@
 
 两个状态栏共用同一套配置、widget 和渲染引擎。Claude Code 侧的实现作为底层；Codex 侧只保留 MCP 协议、快照到统一数据的转换、实时速率和本轮平均速率，输出时把渲染结果转换成 Codex 的 UI 树。
 
-开工条件：架构重构（计划 0008，分支 `refactor/architecture`）并入 `main` 之后，在新的 `main` 上开始。重构会改动 `RenderContext`、widget 注册表、`render.rs` 和 `src/codex/`，下文的文件与类型名以当前 `main`（3adb1ed）为准，开工前按重构后的代码重新核对“设计”和“工作包”两节。
-
-集成分支 `feat/unify`（`.worktree/unify`）。工作包各用分支 `feat/u-<id>` 和 worktree `.worktree/u-<id>`，验证后合入集成分支，完整验证后并入 `main`。Codex UI 树规格摘自 codex-cli 0.177.4 内置的 create-statusline 技能，副本在 `.worktree/0009-codex-ref/`（不入库）。
+基于架构重构（计划 0010）完成后的 `main`（aa84e7c）。集成分支 `feat/unify`（`.worktree/unify`）。工作包各用分支 `feat/u-<id>` 和 worktree `.worktree/u-<id>`，验证后合入集成分支，完整验证后并入 `main`。Codex UI 树规格摘自 codex-cli 0.177.4 内置的 create-statusline 技能，副本在 `.worktree/0009-codex-ref/`（不入库）。
 
 ## 用户决定
 
@@ -20,11 +18,9 @@
 flowchart LR
     CS[Claude stdin JSON] --> SJ[StatusJson]
     XS[Codex MCP 快照] --> AD[Codex 适配] --> SJ
-    AD --> PF[预填共享数据：token 统计、用量限额]
-    AD --> CD[Codex 专用数据：运行状态、速率、线程名、权限]
+    AD --> CD[Source::Codex：运行状态、速率、token、限额等]
     CFG[settings.json] --> RC[RenderContext]
     SJ --> RC
-    PF --> RC
     CD --> RC
     RC --> W[widget 与渲染引擎]
     W --> A1[ANSI 行]
@@ -48,19 +44,17 @@ Claude stdin 的 `StatusJson` 作为统一的会话数据。Codex 适配把快�
 | `transcript_path` | 无。Codex rollout 不是 Claude transcript 格式 |
 | 顶层 `codex` | 原始快照，原样保留在规范化 JSON 中，供 custom-command 使用 |
 
-预填共享数据（渲染前写入 `Shared` 的 OnceCell，widget 照常读取）：
+`StatusJson` 没有对应字段的数据放在 `context::Codex` 中，`RenderContext.source` 为 `Source::Codex(&Codex)`，widget 用 `ctx.codex()` 读取。各组的数据函数在 Codex 模式下从这里取数，不读 Claude 的数据源：
 
-- `token_metrics`：由 `thread.usage.total` 计算；没有 `total` 时为 None。
-- `usage`：由 `account.rate_limits` 按 `window_minutes` 归类，300 分钟为 5 小时窗口，10080 分钟为每周窗口，`used_percent`、`resets_at` 换算到 `UsageData`。Codex 模式总是预填，保证不会去请求 Claude 的用量 API。
-
-Codex 专用数据（`RenderContext` 新增 `source: Source`，`Source::Codex` 携带）：
-
-| 字段 | 来源 | 使用者 |
+| `Codex` 字段 | 快照来源 | 使用者 |
 | --- | --- | --- |
-| 运行状态 | `thread.agent.state` | 新 widget `run-state` |
-| 输出速率 | 生成中取观察端 5 秒窗口的实时速率，否则取本轮已完成消息的平均速率；不可用时带原因文字 | `output-speed` |
-| 线程名 | `thread.name` | `session-name` |
-| 权限 | `thread.permissions.display_name` | `sandbox-status` |
+| `run_state` | `thread.agent.state` | 新 widget `run-state` |
+| `rate` | 生成中取观察端 5 秒窗口的实时速率，否则取本轮已完成消息的平均速率；不可用时为说明文字 | `output-speed` |
+| `thread_name` | `thread.name` | `session-name` |
+| `service_tier` | `thread.model.service_tier_display_name` | `model`（附在模型名后，与原 Codex 状态栏一致） |
+| `permissions` | `thread.permissions.display_name` | `sandbox-status` |
+| `tokens` | `thread.usage.total` | transcript 组的 token 统计（tokens-*、cache-*） |
+| `limits` | `account.rate_limits` 的各窗口 | usage 组的用量数据：300 分钟为 5 小时窗口，10080 分钟为每周窗口。Codex 模式从不请求 Claude 的用量 API |
 
 依赖 Claude 专用数据源的 widget 在 Codex 模式下不读取这些数据源、显示为空：transcript 统计（session-clock、compaction-counter、cache-timer、input/total-speed）、block-timer（扫描 Claude 项目目录）、skills（Claude hook 记录）、claude-account-email、vim-mode、voice-status、remote-control-status、terminal-width。工作包 widgets 逐个核对全部 widget，结果记入下方“widget 在 Codex 中的支持情况”。
 
@@ -99,18 +93,18 @@ Codex 专用数据（`RenderContext` 新增 `source: Source`，`Source::Codex` �
 
 ## 工作包
 
-| 工作包 | 范围 | 提供给其他工作包 |
-| --- | --- | --- |
-| `u-tree` | ANSI 到 UI 树的转换器（新文件）；渲染引擎在 Codex 模式下为 flex-separator 输出占位字符；从 `compose_output` 拆出加徽标的函数，Claude 输出逐字节不变 | `ui_tree(lines) -> Result<Value, 超限说明>`、`error_tree(message)`、加徽标函数 |
-| `u-codex` | `src/codex/` 改写：快照校验与转换、预填共享数据、Codex 专用数据、配置缓存、调用渲染与转换；删除上节列出的内容；`docs/codex/01-provider.md`、`integration_test.py`、README 的 Codex 部分 | — |
-| `u-widgets` | `settings.json` 的 `codex.lines` 与 Codex 默认行；`Source` 下各 widget 的数据来源；`output-speed`、`session-name`、`sandbox-status` 读取 Codex 数据；新 widget `run-state`；全部 widget 的 Codex 支持情况核对与单元测试 | 加载 Codex 配置的函数 |
+集成分支已提交三者共用的接口：`context::{Source, Codex, CodexRate, CodexTokens, CodexLimit}`、`RenderContext.source` 与 `codex()`、`claude::with_config_badge`（从 `compose_output` 拆出，已实现），以及待实现的 `codex::tree::{ui_tree, error_tree}`、`Settings::into_codex`。三个工作包的文件互不重叠，并行实现。
 
-开工前由集成分支先提交三者共用的接口：`Source` 与 Codex 专用数据的类型、`RenderContext` 的新字段，以及上表“提供给其他工作包”中的函数签名（先写空实现）。三个工作包的文件互不重叠，可以并行。
+| 工作包 | 文件 | 范围 |
+| --- | --- | --- |
+| `u-tree` | `src/codex/tree.rs`、`src/claude/render/`、`src/claude/ansi.rs`、`src/claude/colors.rs` | 实现 `ui_tree`、`error_tree`；渲染引擎在 Codex 模式下为 flex-separator 输出占位字符；Claude 输出逐字节不变 |
+| `u-codex` | `src/codex/` 中除 `tree.rs` 外的文件、`src/main.rs`、`tests/codex_mcp.rs`、`integration_test.py`、`docs/codex/`、README 的 Codex 部分 | 快照校验与转换为 `StatusJson` 和 `Codex`；配置按文件元数据缓存；`--config`；调用渲染、加徽标、转换为 UI 树；删除上节列出的内容 |
+| `u-widgets` | `src/claude/widgets/`、`src/claude/settings.rs`、`tests/claude_*.rs` | 实现 `into_codex` 与 Codex 默认行；各组数据函数在 Codex 模式下的取数；新 widget `run-state`；核对全部 widget 并填写下方支持情况 |
 
 ## 验证标准
 
-- `cargo fmt --check`、`cargo clippy --release --all-targets` 0 警告、`cargo test --release` 通过且测试数不减少。
-- Claude Code 输出不变：`python3 scripts/compare_ccstatusline.py --offline` 无 FAIL。
+- `cargo fmt --check`、`cargo clippy --profile fast --all-targets` 0 警告、`cargo test --profile fast` 通过且测试数不减少（基线 588 项）。工作包分支上，只由其他工作包使用的接口可以有 dead_code 警告，合入后必须为 0。
+- Claude Code 输出不变：`tests/claude_*.rs` 端到端测试通过；`python3 ../golden/scripts/compare_ccstatusline.py --offline <release 产物>` 与重构时一致（PASS=480 DEVIATION=30 VOLATILE=9，无 FAIL）。
 - 转换器：颜色、样式、背景、链接、flex、多行、超限的单元测试；用 powerline 和渐变配置生成的树不超出 Codex 限制。
 - Codex：`integration_test.py` 全部通过，包括真实 TUI。真实 TUI 中检查 Codex 默认行、带 `codex.lines` 的配置、powerline 配置和配置错误徽标的显示。
 - 内存：`scripts/measure_memory.py` 测得的 Codex 每个进程私有内存和 RSS 与融合前相比，增加不超过 1 MB；Claude Code 单次渲染不变。
@@ -122,8 +116,8 @@ Codex 专用数据（`RenderContext` 新增 `source: Source`，`Source::Codex` �
 ## 进度
 
 - [x] 现状调研与设计，用户确认三项决定
-- [ ] 等待架构重构（0008）并入 `main`，按重构后的代码核对本计划
-- [ ] 集成分支提交共用接口
+- [x] 架构重构（0010）并入 `main`，按重构后的代码核对本计划
+- [x] 集成分支提交共用接口
 - [ ] `u-tree`、`u-codex`、`u-widgets` 并行实现并各自验证
 - [ ] 合入集成分支，完整验证与内存实测
 - [ ] 并入 `main` 并重新构建 release

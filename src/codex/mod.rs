@@ -6,6 +6,7 @@ mod live;
 mod mcp;
 mod py;
 mod status;
+mod tree;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
