@@ -7,22 +7,72 @@ mod data;
 mod fetch;
 mod reset_at;
 
-use crate::claude::context::{RenderContext, RenderError, UsageData, UsageError, WidgetResult, lazy};
+use crate::claude::context::{RenderContext, RenderError, lazy};
 use crate::claude::fmt;
 use crate::claude::paths;
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{raw_or_labeled, slider_bar, timer_progress_bar};
+use crate::claude::widgets::common::{Display, SLIDER_WIDTH, display_mode, floored_bar, raw_or_labeled, rounded_bar, slider_bar};
 use crate::claude::widgets::transcript;
+use std::cell::OnceCell;
 
 pub use currency::format_usage_currency;
 
+kinds! {
+    pub enum Kind {
+        SessionUsage = "session-usage", "brightBlue";
+        WeeklyUsage = "weekly-usage", "brightBlue";
+        ExtraUsageUtilization = "extra-usage-utilization", "green";
+        ExtraUsageRemaining = "extra-usage-remaining", "green";
+        ExtraUsageUsed = "extra-usage-used", "green";
+        WeeklySonnetUsage = "weekly-sonnet-usage", "brightBlue";
+        WeeklyOpusUsage = "weekly-opus-usage", "brightBlue";
+        ResetTimer = "reset-timer", "brightBlue";
+        WeeklyResetTimer = "weekly-reset-timer", "brightBlue";
+    }
+}
+
+/// 用量 API 失败的原因
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageError {
+    NoCredentials,
+    Timeout,
+    RateLimited,
+    ApiError,
+    ParseError,
+}
+
+/// 订阅用量：stdin 的 rate_limits 与用量 API（及其缓存）合并后的结果。时间点为 Unix 毫秒
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageData {
+    pub session_usage: Option<f64>,
+    pub session_reset_at: Option<i64>,
+    pub weekly_usage: Option<f64>,
+    pub weekly_reset_at: Option<i64>,
+    pub weekly_sonnet_usage: Option<f64>,
+    pub weekly_sonnet_reset_at: Option<i64>,
+    pub weekly_opus_usage: Option<f64>,
+    pub weekly_opus_reset_at: Option<i64>,
+    pub extra_usage_enabled: Option<bool>,
+    pub extra_usage_limit: Option<f64>,
+    pub extra_usage_used: Option<f64>,
+    pub extra_usage_utilization: Option<f64>,
+    pub extra_usage_currency: Option<String>,
+    pub error: Option<UsageError>,
+}
+
+/// 本组在一次渲染内的数据（transcript 组的 block-timer 也通过 [`usage_data`] 读取）
+#[derive(Default)]
+pub struct State {
+    /// [`usage_data`]
+    pub(super) data: OnceCell<Option<UsageData>>,
+}
+
 const FIVE_HOUR_BLOCK_MS: i64 = 5 * 60 * 60 * 1000;
 const SEVEN_DAY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const SLIDER_WIDTH: usize = 10;
 
 /// 用量数据；没有任何来源时为 None（widget 按空数据处理）
 pub fn usage_data<'c>(ctx: &'c RenderContext) -> Result<Option<&'c UsageData>, RenderError> {
-    lazy(&ctx.shared.usage, || {
+    lazy(&ctx.widgets.usage.data, || {
         let rate_limits = ctx.data.rate_limits.as_ref().and_then(Option::as_ref);
         let record = data::resolve(rate_limits, ctx.settings, |required| {
             let token = fetch::read_token(&paths::claude_config_dir().join(".credentials.json"));
@@ -89,27 +139,8 @@ fn error_message(e: UsageError) -> &'static str {
 }
 
 /// 数据缺失时：有错误显示错误文本（不加标签），否则不显示
-fn missing(data: &UsageData) -> String {
-    data.error.map(error_message).unwrap_or_default().to_string()
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Display {
-    Time,
-    Progress,
-    ProgressShort,
-    Slider,
-    SliderOnly,
-}
-
-fn display_mode(item: &Item) -> Display {
-    match item.metadata("display") {
-        Some("progress") => Display::Progress,
-        Some("progress-short") => Display::ProgressShort,
-        Some("slider") => Display::Slider,
-        Some("slider-only") => Display::SliderOnly,
-        _ => Display::Time,
-    }
+fn missing(data: &UsageData) -> Option<String> {
+    data.error.map(|e| error_message(e).to_string())
 }
 
 fn pct(x: f64) -> String {
@@ -117,7 +148,12 @@ fn pct(x: f64) -> String {
 }
 
 /// 百分比类 widget 的显示：夹到 0..100、invert 显示剩余；cursor 标出时间窗口已过去的比例
-fn render_percent(item: &Item, label: &str, value: f64, cursor: impl FnOnce() -> Result<Option<f64>, RenderError>) -> WidgetResult {
+fn render_percent(
+    item: &Item,
+    label: &str,
+    value: f64,
+    cursor: impl FnOnce() -> Result<Option<f64>, RenderError>,
+) -> Result<String, RenderError> {
     let percent = value.clamp(0.0, 100.0);
     let rendered = if item.metadata_flag("invert") { 100.0 - percent } else { percent };
     let mode = display_mode(item);
@@ -125,7 +161,7 @@ fn render_percent(item: &Item, label: &str, value: f64, cursor: impl FnOnce() ->
     let text = match mode {
         Display::Progress | Display::ProgressShort => {
             let width = if mode == Display::Progress { 32 } else { 16 };
-            format!("[{}] {}", timer_progress_bar(rendered, width, cursor), pct(rendered))
+            format!("[{}] {}", rounded_bar(rendered, width, cursor), pct(rendered))
         }
         Display::Slider => format!("{} {}", slider_bar(rendered, SLIDER_WIDTH, cursor), pct(rendered)),
         Display::SliderOnly => slider_bar(rendered, SLIDER_WIDTH, cursor),
@@ -134,59 +170,54 @@ fn render_percent(item: &Item, label: &str, value: f64, cursor: impl FnOnce() ->
     Ok(raw_or_labeled(item, label, &text))
 }
 
-fn usage_percent(item: &Item, ctx: &RenderContext, data: &UsageData) -> WidgetResult {
-    let (label, value, reset_at) = match item.widget_type.as_str() {
-        "session-usage" => ("会话: ", data.session_usage, None),
-        "weekly-usage" => ("周用量: ", data.weekly_usage, data.weekly_reset_at),
-        "weekly-sonnet-usage" => ("周 Sonnet: ", data.weekly_sonnet_usage, data.weekly_sonnet_reset_at.or(data.weekly_reset_at)),
+/// session-usage、weekly-usage、weekly-sonnet-usage、weekly-opus-usage
+fn usage_percent(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<Option<String>, RenderError> {
+    let (label, value, reset_at) = match kind {
+        Kind::SessionUsage => ("会话: ", data.session_usage, None),
+        Kind::WeeklyUsage => ("周用量: ", data.weekly_usage, data.weekly_reset_at),
+        Kind::WeeklySonnetUsage => ("周 Sonnet: ", data.weekly_sonnet_usage, data.weekly_sonnet_reset_at.or(data.weekly_reset_at)),
         _ => ("周 Opus: ", data.weekly_opus_usage, data.weekly_opus_reset_at.or(data.weekly_reset_at)),
     };
     let Some(value) = value else {
         return Ok(missing(data));
     };
-    let session = item.widget_type == "session-usage";
-    render_percent(item, label, value, || {
-        let window = if session { session_window(ctx, data)? } else { weekly_window(reset_at, ctx.now_ms) };
+    let text = render_percent(item, label, value, || {
+        let window = if kind == Kind::SessionUsage { session_window(ctx, data)? } else { weekly_window(reset_at, ctx.now_ms) };
         Ok(window.map(|w| w.elapsed_percent))
-    })
+    })?;
+    Ok(Some(text))
 }
 
 /// 三个超额 widget：extraUsageEnabled 为 false 时显示 n/a（hideIfDisabled 时隐藏）
-fn extra_usage(item: &Item, data: &UsageData) -> WidgetResult {
-    let label = match item.widget_type.as_str() {
-        "extra-usage-utilization" => "超额: ",
-        "extra-usage-remaining" => "超额剩余: ",
+fn extra_usage(kind: Kind, item: &Item, data: &UsageData) -> Result<Option<String>, RenderError> {
+    let label = match kind {
+        Kind::ExtraUsageUtilization => "超额: ",
+        Kind::ExtraUsageRemaining => "超额剩余: ",
         _ => "超额已用: ",
     };
     match data.extra_usage_enabled {
-        Some(false) if item.metadata_flag("hideIfDisabled") => return Ok(String::new()),
-        Some(false) => return Ok(raw_or_labeled(item, label, "n/a")),
+        Some(false) if item.metadata_flag("hideIfDisabled") => return Ok(None),
+        Some(false) => return Ok(Some(raw_or_labeled(item, label, "n/a"))),
         Some(true) => {}
         None => return Ok(missing(data)),
     }
     let currency = data.extra_usage_currency.as_deref();
-    match (item.widget_type.as_str(), data.extra_usage_utilization, data.extra_usage_limit, data.extra_usage_used) {
-        ("extra-usage-utilization", Some(u), _, _) => render_percent(item, label, u, || Ok(None)),
-        ("extra-usage-remaining", _, Some(limit), Some(used)) => {
+    Ok(match (kind, data.extra_usage_utilization, data.extra_usage_limit, data.extra_usage_used) {
+        (Kind::ExtraUsageUtilization, Some(u), _, _) => Some(render_percent(item, label, u, || Ok(None))?),
+        (Kind::ExtraUsageRemaining, _, Some(limit), Some(used)) => {
             // 先各自换算成元再相减，与原版的浮点结果一致
             let remaining = limit / 100.0 - used / 100.0;
             let remaining = if remaining > 0.0 { remaining } else { 0.0 };
-            Ok(raw_or_labeled(item, label, &format_usage_currency(remaining, currency)))
+            Some(raw_or_labeled(item, label, &format_usage_currency(remaining, currency)))
         }
-        ("extra-usage-used", _, _, Some(used)) => Ok(raw_or_labeled(item, label, &format_usage_currency(used / 100.0, currency))),
-        _ => Ok(missing(data)),
-    }
-}
-
-/// 计时器进度条：向下取整填充，没有光标
-fn timer_bar(percent: f64, width: usize) -> String {
-    let filled = ((percent.clamp(0.0, 100.0) / 100.0 * width as f64).floor() as usize).min(width);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+        (Kind::ExtraUsageUsed, _, _, Some(used)) => Some(raw_or_labeled(item, label, &format_usage_currency(used / 100.0, currency))),
+        _ => missing(data),
+    })
 }
 
 /// reset-timer 与 weekly-reset-timer
-fn reset_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> WidgetResult {
-    let weekly = item.widget_type == "weekly-reset-timer";
+fn reset_timer(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<String, RenderError> {
+    let weekly = kind == Kind::WeeklyResetTimer;
     let (label, bar_label) = if weekly { ("周重置: ", "周重置 ") } else { ("重置: ", "重置 ") };
     let (window, reset_at) = if weekly {
         (weekly_window(data.weekly_reset_at, ctx.now_ms), data.weekly_reset_at)
@@ -203,7 +234,7 @@ fn reset_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> WidgetResu
     if matches!(mode, Display::Progress | Display::ProgressShort) {
         let percent = if item.metadata_flag("invert") { window.remaining_percent } else { window.elapsed_percent };
         let width = if mode == Display::Progress { 32 } else { 16 };
-        return Ok(raw_or_labeled(item, bar_label, &format!("[{}] {}", timer_bar(percent, width), pct(percent))));
+        return Ok(raw_or_labeled(item, bar_label, &format!("[{}] {}", floored_bar(percent, width), pct(percent))));
     }
     let compact = item.metadata_flag("compact");
     // 窗口来自 5 小时块回退时没有重置时刻，退回剩余时长
@@ -224,30 +255,30 @@ fn reset_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> WidgetResu
     Ok(raw_or_labeled(item, label, &format_usage_duration(window.remaining_ms, compact, use_days)))
 }
 
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    use Kind::*;
     let empty = UsageData::default();
     let data = usage_data(ctx)?.unwrap_or(&empty);
-    match item.widget_type.as_str() {
-        "session-usage" | "weekly-usage" | "weekly-sonnet-usage" | "weekly-opus-usage" => usage_percent(item, ctx, data),
-        "extra-usage-utilization" | "extra-usage-remaining" | "extra-usage-used" => extra_usage(item, data),
-        "reset-timer" | "weekly-reset-timer" => reset_timer(item, ctx, data),
-        other => Err(RenderError::new(format!("usage 组不处理 widget 类型 {other}"))),
+    match kind {
+        SessionUsage | WeeklyUsage | WeeklySonnetUsage | WeeklyOpusUsage => usage_percent(kind, item, ctx, data),
+        ExtraUsageUtilization | ExtraUsageRemaining | ExtraUsageUsed => extra_usage(kind, item, data),
+        ResetTimer | WeeklyResetTimer => reset_timer(kind, item, ctx, data).map(Some),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude::context::BlockMetrics;
     use crate::claude::widgets::testing::{Fixture, NOW_MS, item};
+    use crate::claude::widgets::transcript::BlockMetrics;
 
     const HOUR: i64 = 3_600_000;
 
     fn render_with(data: UsageData, json: &str) -> String {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.shared.usage.set(Some(data)).unwrap();
-        ctx.shared.block.set(None).unwrap();
+        ctx.widgets.usage.data.set(Some(data)).unwrap();
+        ctx.widgets.transcript.block.set(None).unwrap();
         crate::claude::widgets::render(&item(json), &ctx).unwrap()
     }
 
@@ -385,8 +416,8 @@ mod tests {
     fn reset_timer_block_fallback_and_loading() {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.shared.usage.set(None).unwrap();
-        ctx.shared.block.set(Some(BlockMetrics { start_ms: NOW_MS - HOUR - 30_000, last_activity_ms: NOW_MS })).unwrap();
+        ctx.widgets.usage.data.set(None).unwrap();
+        ctx.widgets.transcript.block.set(Some(BlockMetrics { start_ms: NOW_MS - HOUR - 30_000, last_activity_ms: NOW_MS })).unwrap();
         let r = |json: &str| crate::claude::widgets::render(&item(json), &ctx).unwrap();
         assert_eq!(r(r#"{"type":"reset-timer"}"#), "重置: 3时 59分");
         // 没有 sessionResetAt：absolute 退回剩余时长
@@ -396,8 +427,8 @@ mod tests {
 
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.shared.usage.set(None).unwrap();
-        ctx.shared.block.set(None).unwrap();
+        ctx.widgets.usage.data.set(None).unwrap();
+        ctx.widgets.transcript.block.set(None).unwrap();
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"reset-timer"}"#), &ctx).unwrap(), "重置: [加载中]");
     }
 
@@ -410,7 +441,7 @@ mod tests {
         let d = usage_data(&ctx).unwrap().unwrap();
         assert_eq!(d.session_usage, Some(12.5));
         assert_eq!(d.session_reset_at, Some(4_102_444_800_000));
-        assert_eq!(render(&item(r#"{"type":"weekly-reset-timer"}"#), &ctx).unwrap(), "周重置: 7天");
+        assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"weekly-reset-timer"}"#), &ctx).unwrap(), "周重置: 7天");
     }
 
     #[test]

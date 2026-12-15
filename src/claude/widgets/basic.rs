@@ -1,13 +1,19 @@
 // 渲染核心自带的 widget：custom-text、custom-symbol。separator 与 flex-separator 由渲染器直接处理。
 
-use crate::claude::context::{RenderContext, WidgetResult};
+use crate::claude::context::{RenderContext, RenderError};
 use crate::claude::settings::Item;
 
-pub fn render(item: &Item, _ctx: &RenderContext) -> WidgetResult {
-    Ok(match item.widget_type.as_str() {
-        "custom-text" => item.custom_text.clone().unwrap_or_default(),
-        "custom-symbol" => item.custom_symbol.clone().unwrap_or_default(),
-        other => unreachable!("basic 组不含类型 {other}"),
+kinds! {
+    pub enum Kind {
+        CustomText = "custom-text", "white";
+        CustomSymbol = "custom-symbol", "white";
+    }
+}
+
+pub fn render(kind: Kind, item: &Item, _ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    Ok(match kind {
+        Kind::CustomText => item.custom_text.clone(),
+        Kind::CustomSymbol => item.custom_symbol.clone(),
     })
 }
 

@@ -2,10 +2,10 @@
 // 由最近的连续工作推算当前块的起点。有活动块时结果缓存到块结束为止，有效期内不再扫描；
 // 没有活动块时缓存 JSONL 集合的状态，集合不变时只遍历目录、不解析文件。
 
+use super::BlockMetrics;
 use super::entry::Ts;
 use super::jsonl;
 use crate::claude::cache;
-use crate::claude::context::BlockMetrics;
 use crate::claude::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

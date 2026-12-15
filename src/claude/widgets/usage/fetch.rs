@@ -4,9 +4,9 @@
 // 缓存、锁的读写失败按原版降级处理（视为未命中，写日志后忽略），请求失败映射为对应的用量错误并写日志。
 // 本程序的进程之间用缓存目录的 flock 串行化“检查锁并占用”，原版进程不参与这一互斥。
 
+use super::UsageError;
 use super::data::{Field, Record};
 use crate::claude::cache;
-use crate::claude::context::UsageError;
 use crate::claude::paths;
 use crate::claude::status::number_value;
 use crate::sys;

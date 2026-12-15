@@ -42,18 +42,17 @@ fn padding_sides(padding: &str, side: PaddingSide) -> (&str, &str) {
     }
 }
 
-/// `preRenderAllWidgets`：先行后 item，每个 item 渲染一次；minimalistMode 时强制 `rawValue: true`
+/// `preRenderAllWidgets`：先行后 item，每个 item 渲染一次（minimalistMode 的 `rawValue: true` 已在加载配置时设置）
 pub fn pre_render_all(ctx: &RenderContext) -> Result<Vec<Vec<PreRendered>>, RenderError> {
     let mut lines = Vec::with_capacity(ctx.settings.lines.len());
     for line in &ctx.settings.lines {
         let mut out = Vec::with_capacity(line.len());
         for item in line {
-            if item.is_layout() || widgets::lookup(&item.widget_type).is_none() {
+            if item.widget().is_none() {
                 out.push(PreRendered { content: String::new(), plain_length: 0 });
                 continue;
             }
-            let effective = if ctx.minimalist() { Cow::Owned(Item { raw_value: Some(true), ..item.clone() }) } else { Cow::Borrowed(item) };
-            let content = widgets::render(&effective, ctx)?;
+            let content = widgets::render(item, ctx)?;
             let plain_length = ansi::visible_width(&content);
             out.push(PreRendered { content, plain_length });
         }
@@ -74,7 +73,7 @@ pub fn render_lines(ctx: &RenderContext) -> Result<Vec<String>, RenderError> {
         if items.is_empty() {
             continue;
         }
-        let line = render_status_line(items, ctx, &indices, pre, &max_widths)?;
+        let line = render_status_line(items, ctx, &indices, pre, &max_widths);
         if fmt::js_trim(&ansi::visible_text(&line)).is_empty() {
             continue;
         }
@@ -144,18 +143,16 @@ pub fn calculate_max_widths(lines: &[Vec<PreRendered>], settings: &Settings) -> 
 }
 
 /// `resolveEffectiveTerminalWidth`（isPreview 恒为 false）
-fn effective_terminal_width(ctx: &RenderContext) -> Result<Option<i64>, RenderError> {
-    let Some(detected) = ctx.terminal_width.filter(|w| *w != 0) else {
-        return Ok(None);
-    };
-    Ok(Some(match ctx.settings.flex_mode {
+fn effective_terminal_width(ctx: &RenderContext) -> Option<i64> {
+    let detected = ctx.terminal_width.filter(|w| *w != 0)?;
+    Some(match ctx.settings.flex_mode {
         FlexMode::Full => detected - 6,
         FlexMode::FullMinus40 => detected - 40,
         FlexMode::FullUntilCompact => {
-            let pct = widgets::context::context_percentage(ctx)?;
+            let pct = widgets::context::context_percentage(ctx);
             if pct >= ctx.settings.compact_threshold { detected - 40 } else { detected - 6 }
         }
-    }))
+    })
 }
 
 /// `formatSeparator`
@@ -187,13 +184,7 @@ fn distribute_flex(parts: &[String], terminal_width: i64) -> String {
 }
 
 /// `renderStatusLine`
-pub fn render_status_line(
-    items: &[Item],
-    ctx: &RenderContext,
-    indices: &LineIndices,
-    pre: &[PreRendered],
-    max_widths: &[usize],
-) -> Result<String, RenderError> {
+pub fn render_status_line(items: &[Item], ctx: &RenderContext, indices: &LineIndices, pre: &[PreRendered], max_widths: &[usize]) -> String {
     if ctx.settings.powerline.enabled { render_powerline(items, ctx, indices, pre, max_widths) } else { render_normal(items, ctx, pre) }
 }
 
@@ -211,7 +202,7 @@ enum ElementKind {
     Widget,
 }
 
-fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Result<String, RenderError> {
+fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> String {
     let settings = ctx.settings;
     let colors = &ctx.colors;
     let fg_override = active_override(&settings.override_foreground_color);
@@ -229,7 +220,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         let bg = bg_override.or(bg);
         colors.apply(text, fg, bg, settings.global_bold || bold, dim)
     };
-    let terminal_width = effective_terminal_width(ctx)?;
+    let terminal_width = effective_terminal_width(ctx);
 
     let mut elements: Vec<Element> = Vec::new();
     let mut has_flex = false;
@@ -249,7 +240,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
             if settings.inherit_separator_colors && i > 0 && truthy(&item.color).is_none() && truthy(&item.background_color).is_none() {
                 let prev = &items[i - 1];
                 if !prev.is_layout() {
-                    color = Some(truthy(&prev.color).unwrap_or_else(|| widgets::default_color(&prev.widget_type)));
+                    color = Some(truthy(&prev.color).unwrap_or_else(|| prev.default_color()));
                     bg = prev.background_color.as_deref();
                     bold = prev.bold();
                     dim = prev.dim;
@@ -267,7 +258,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         if text.is_empty() {
             continue;
         }
-        let default_color = widgets::default_color(&item.widget_type);
+        let default_color = item.default_color();
         let content = if item.keeps_command_colors() {
             match item.max_width {
                 Some(mw) if mw > 0.0 => ansi::truncate_styled(text, mw, false).into_owned(),
@@ -279,7 +270,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
         elements.push(Element { content, kind: ElementKind::Widget, item });
     }
     if elements.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
     while elements.last().is_some_and(|e| e.kind == ElementKind::Separator) {
         elements.pop();
@@ -300,7 +291,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
             if settings.inherit_separator_colors {
                 let mut color = truthy(&prev.item.color);
                 if color.is_none() && !prev.item.is_layout() {
-                    color = Some(widgets::default_color(&prev.item.widget_type));
+                    color = Some(prev.item.default_color());
                 }
                 finals.push(paint(sep, color, prev.item.background_color.as_deref(), prev.item.bold(), prev.item.dim));
             } else if has_color_override {
@@ -355,7 +346,7 @@ fn render_normal(items: &[Item], ctx: &RenderContext, pre: &[PreRendered]) -> Re
     if let Some(stops) = gradient::parse_gradient_spec(settings.override_foreground_color.as_deref()) {
         line = gradient::apply_line_gradient(&line, &stops, colors.level);
     }
-    Ok(line)
+    line
 }
 
 /// powerline 模式的 widget 元素（padding、merge、主题与前景覆盖都已应用）
@@ -370,27 +361,21 @@ struct PlElement<'a> {
 
 const FLEX_SENTINEL: &str = "\x01FLEX_SEP\x01";
 
-fn render_powerline(
-    items: &[Item],
-    ctx: &RenderContext,
-    indices: &LineIndices,
-    pre: &[PreRendered],
-    max_widths: &[usize],
-) -> Result<String, RenderError> {
+fn render_powerline(items: &[Item], ctx: &RenderContext, indices: &LineIndices, pre: &[PreRendered], max_widths: &[usize]) -> String {
     if items.iter().all(Item::is_layout) {
-        return Ok(String::new());
+        return String::new();
     }
-    let terminal_width = effective_terminal_width(ctx)?;
+    let terminal_width = effective_terminal_width(ctx);
     let mut elements = powerline_elements(items, ctx, indices, pre);
     if elements.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
     let segments = Segments::new(items, &elements);
     if ctx.settings.powerline.auto_align {
         auto_align(&mut elements, max_widths);
     }
     let line = write_powerline(ctx, indices, &elements, &segments);
-    Ok(fit_powerline(line, segments.total_flex, terminal_width))
+    fit_powerline(line, segments.total_flex, terminal_width)
 }
 
 /// 构造 powerline 元素：合并时省略相邻的 padding，按主题与前景覆盖确定颜色
@@ -431,7 +416,7 @@ fn powerline_elements<'a>(items: &'a [Item], ctx: &RenderContext, indices: &Line
         let omit_lead = previous_rendered(i).is_some_and(|p| items[p].merge == Some(Merge::NoPadding) && can_merge_with_next(p));
         let omit_trail = item.merge == Some(Merge::NoPadding) && merges;
         let content = format!("{}{}{}", if omit_lead { "" } else { side_lead }, text, if omit_trail { "" } else { side_trail });
-        let mut fg: Option<String> = Some(item.color.clone().unwrap_or_else(|| widgets::default_color(&item.widget_type).to_string()));
+        let mut fg: Option<String> = Some(item.color.clone().unwrap_or_else(|| item.default_color().to_string()));
         let mut bg = item.background_color.clone();
         if let Some(t) = theme {
             if !preserve {

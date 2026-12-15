@@ -1,5 +1,6 @@
 // ccstatusline 配置（settings.json，v3 格式）：校验、默认值与旧版本迁移。迁移只在内存中进行，从不写回文件。
 
+use super::widgets::{Widget, misc};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
@@ -7,10 +8,26 @@ use std::path::Path;
 
 pub const CURRENT_VERSION: f64 = 3.0;
 
-/// 渲染器按类型特殊处理的 widget
-pub const SEPARATOR: &str = "separator";
-pub const FLEX_SEPARATOR: &str = "flex-separator";
-pub const CUSTOM_COMMAND: &str = "custom-command";
+/// item 的 `type`，加载时解析一次
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    Separator,
+    FlexSeparator,
+    Widget(Widget),
+    /// 未注册的类型：渲染为空，默认色为白
+    #[default]
+    Unknown,
+}
+
+impl ItemKind {
+    fn parse(type_name: &str) -> Self {
+        match type_name {
+            "separator" => ItemKind::Separator,
+            "flex-separator" => ItemKind::FlexSeparator,
+            other => Widget::parse(other).map_or(ItemKind::Unknown, ItemKind::Widget),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dim {
@@ -34,9 +51,7 @@ impl Merge {
 /// 一个 widget 配置项（未知键已丢弃）
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
-    pub id: String,
-    /// `type` 字段（已做 `git-pr` → `git-review` 替换）
-    pub widget_type: String,
+    pub kind: ItemKind,
     pub color: Option<String>,
     pub background_color: Option<String>,
     pub bold: Option<bool>,
@@ -65,7 +80,7 @@ impl Item {
         self.metadata(key) == Some("true")
     }
 
-    /// 只输出值、不带标签（minimalistMode 时渲染器已强制为 true）
+    /// 只输出值、不带标签（minimalistMode 时加载配置已把每个 item 的 rawValue 置为 true）
     pub fn raw_value(&self) -> bool {
         self.raw_value == Some(true)
     }
@@ -88,21 +103,34 @@ impl Item {
     }
 
     pub fn is_separator(&self) -> bool {
-        self.widget_type == SEPARATOR
+        self.kind == ItemKind::Separator
     }
 
     pub fn is_flex_separator(&self) -> bool {
-        self.widget_type == FLEX_SEPARATOR
+        self.kind == ItemKind::FlexSeparator
     }
 
     /// 分隔符或 flex 分隔符：只影响布局，不渲染内容
     pub fn is_layout(&self) -> bool {
-        self.is_separator() || self.is_flex_separator()
+        matches!(self.kind, ItemKind::Separator | ItemKind::FlexSeparator)
+    }
+
+    /// 已注册的 widget；布局项与未注册的类型为 None
+    pub fn widget(&self) -> Option<Widget> {
+        match self.kind {
+            ItemKind::Widget(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// 未配置 color 时的颜色：已注册的 widget 用其默认色，否则为 `"white"`
+    pub fn default_color(&self) -> &'static str {
+        self.widget().map_or("white", Widget::default_color)
     }
 
     /// 开启 preserveColors 的 custom-command：保留命令输出自带的颜色
     pub fn keeps_command_colors(&self) -> bool {
-        self.widget_type == CUSTOM_COMMAND && self.preserve_colors()
+        self.kind == ItemKind::Widget(Widget::Misc(misc::Kind::CustomCommand)) && self.preserve_colors()
     }
 }
 
@@ -165,8 +193,8 @@ pub struct Settings {
     pub powerline: PowerlineConfig,
 }
 
-fn item(id: &str, widget_type: &str, color: Option<&str>) -> Item {
-    Item { id: id.into(), widget_type: widget_type.into(), color: color.map(Into::into), ..Item::default() }
+fn item(type_name: &str, color: Option<&str>) -> Item {
+    Item { kind: ItemKind::parse(type_name), color: color.map(Into::into), ..Item::default() }
 }
 
 impl Default for Settings {
@@ -174,13 +202,13 @@ impl Default for Settings {
         Settings {
             lines: vec![
                 vec![
-                    item("1", "model", Some("cyan")),
-                    item("2", "separator", None),
-                    item("3", "context-length", Some("brightBlack")),
-                    item("4", "separator", None),
-                    item("5", "git-branch", Some("magenta")),
-                    item("6", "separator", None),
-                    item("7", "git-changes", Some("yellow")),
+                    item("model", Some("cyan")),
+                    item("separator", None),
+                    item("context-length", Some("brightBlack")),
+                    item("separator", None),
+                    item("git-branch", Some("magenta")),
+                    item("separator", None),
+                    item("git-changes", Some("yellow")),
                 ],
                 Vec::new(),
                 Vec::new(),
@@ -208,9 +236,9 @@ impl Settings {
         self.lines.iter().flatten()
     }
 
-    /// 是否存在指定类型的 item
-    pub fn has_widget(&self, widget_type: &str) -> bool {
-        self.items().any(|i| i.widget_type == widget_type)
+    /// 是否配置了指定的 widget
+    pub fn has(&self, widget: Widget) -> bool {
+        self.items().any(|i| i.widget() == Some(widget))
     }
 }
 
@@ -222,8 +250,12 @@ fn as_object<'a>(v: &'a Value, path: &str) -> Check<&'a Map<String, Value>> {
     v.as_object().ok_or_else(|| format!("{path}: expected object"))
 }
 
+fn as_str<'a>(v: &'a Value, path: &str) -> Check<&'a str> {
+    v.as_str().ok_or_else(|| format!("{path}: expected string"))
+}
+
 fn as_string(v: &Value, path: &str) -> Check<String> {
-    v.as_str().map(str::to_string).ok_or_else(|| format!("{path}: expected string"))
+    as_str(v, path).map(str::to_string)
 }
 
 fn as_bool(v: &Value, path: &str) -> Check<bool> {
@@ -240,8 +272,9 @@ fn opt<'a, T>(obj: &'a Map<String, Value>, key: &str, f: impl FnOnce(&'a Value, 
 
 fn parse_item(v: &Value) -> Check<Item> {
     let o = as_object(v, "item")?;
-    let id = as_string(o.get("id").ok_or("item.id: required")?, "id")?;
-    let widget_type = as_string(o.get("type").ok_or("item.type: required")?, "type")?;
+    // id 是 schema 的必填字符串，渲染不使用
+    as_str(o.get("id").ok_or("item.id: required")?, "id")?;
+    let kind = ItemKind::parse(as_str(o.get("type").ok_or("item.type: required")?, "type")?);
     let dim = opt(o, "dim", |v, p| match v {
         Value::Bool(b) => Ok(Dim::Bool(*b)),
         Value::String(s) if s == "parens" => Ok(Dim::Parens),
@@ -257,8 +290,7 @@ fn parse_item(v: &Value) -> Check<Item> {
     // hide 只存在于 schema，渲染不使用，但类型错误同样让配置无效
     opt(o, "hide", as_bool)?;
     Ok(Item {
-        id,
-        widget_type,
+        kind,
         color: opt(o, "color", as_string)?,
         background_color: opt(o, "backgroundColor", as_string)?,
         bold: opt(o, "bold", as_bool)?,
@@ -398,10 +430,9 @@ pub fn parse_settings(v: &Value) -> Check<Settings> {
         minimalist_mode: opt(o, "minimalistMode", as_bool)?.unwrap_or(false),
         powerline: opt(o, "powerline", parse_powerline)?.unwrap_or_default(),
     };
-    for item in settings.lines.iter_mut().flatten() {
-        if item.widget_type == "git-pr" {
-            item.widget_type = "git-review".to_string();
-        }
+    // minimalistMode：所有 widget 只输出值
+    if settings.minimalist_mode {
+        settings.lines.iter_mut().flatten().for_each(|item| item.raw_value = Some(true));
     }
     Ok(settings)
 }
@@ -445,7 +476,7 @@ fn migrate_v1_to_v2(data: &Map<String, Value>) -> Map<String, Value> {
                     .iter()
                     .filter_map(Value::as_object)
                     .filter(|item| item.get("type").is_some_and(Value::is_string))
-                    .filter(|item| !(strip_separators && item.get("type").and_then(Value::as_str) == Some(SEPARATOR)))
+                    .filter(|item| !(strip_separators && item.get("type").and_then(Value::as_str) == Some("separator")))
                     .enumerate()
                     .map(|(i, item)| {
                         let mut copy = item.clone();
@@ -549,6 +580,7 @@ fn load_value(raw: Value) -> Check<Loaded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::widgets::{context, git};
 
     fn parse(t: &str) -> Check<Settings> {
         parse_settings(&serde_json::from_str(t).unwrap())
@@ -586,7 +618,7 @@ mod tests {
         )
         .unwrap();
         let it = &s.lines[0][0];
-        assert_eq!(it.widget_type, "git-review");
+        assert_eq!(it.widget(), Some(Widget::Git(git::Kind::Review)));
         assert_eq!(it.dim, Some(Dim::Parens));
         assert_eq!(it.merge, Some(Merge::NoPadding));
         assert!(it.merges() && it.raw_value() && it.bold() && it.exclude_from_auto_align());
@@ -600,6 +632,26 @@ mod tests {
     }
 
     #[test]
+    fn item_kinds_and_minimalist() {
+        let s = parse(
+            r#"{"minimalistMode":true,"lines":[[{"id":"1","type":"separator"},{"id":"2","type":"flex-separator"},
+            {"id":"3","type":"nope","color":"red"},{"id":"4","type":"model"}]]}"#,
+        )
+        .unwrap();
+        let kinds: Vec<_> = s.items().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            [ItemKind::Separator, ItemKind::FlexSeparator, ItemKind::Unknown, ItemKind::Widget(Widget::Context(context::Kind::Model))]
+        );
+        assert_eq!(s.lines[0][2].default_color(), "white");
+        assert_eq!(s.lines[0][3].default_color(), "cyan");
+        assert!(s.items().all(Item::raw_value));
+        assert!(s.has(Widget::Context(context::Kind::Model)) && !s.has(Widget::Git(git::Kind::Branch)));
+        assert!(!parse(r#"{"lines":[[{"id":"1","type":"model"}]]}"#).unwrap().lines[0][0].raw_value());
+        assert!(parse(r#"{"lines":[[{"id":1,"type":"model"}]]}"#).is_err());
+    }
+
+    #[test]
     fn migrations_in_memory() {
         // v1：去掉 separator（有 defaultSeparator 时）、丢弃 v1 之外的字段
         let s =
@@ -607,7 +659,7 @@ mod tests {
                 .unwrap();
         assert_eq!(s.lines.len(), 1);
         assert_eq!(s.lines[0].len(), 1);
-        assert_eq!(s.lines[0][0].widget_type, "model");
+        assert_eq!(s.lines[0][0].widget(), Some(Widget::Context(context::Kind::Model)));
         assert!(!s.minimalist_mode);
         assert_eq!(s.default_separator.as_deref(), Some("|"));
         // v1→v2 只保留数组行里带字符串 type 的对象

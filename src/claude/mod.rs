@@ -128,7 +128,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     };
     drop(raw);
     let loaded = settings::load_settings(&settings_path);
-    let ctx = RenderContext::new(&data, &loaded.settings, terminal::detect_width(), crate::sys::now_ms());
+    let ctx = RenderContext::new(&data, &loaded.settings, terminal::detect_width(), crate::sys::now_ms(), paths::cache_dir());
     let lines = match render::render_lines(&ctx) {
         Ok(lines) => lines,
         Err(e) => {

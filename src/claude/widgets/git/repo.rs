@@ -9,6 +9,7 @@ use crate::claude::cache;
 use crate::claude::context::{RenderContext, RenderError};
 use crate::claude::fmt::{is_js_line_terminator, is_js_space};
 use crate::claude::paths;
+use crate::claude::widgets::Widget;
 use crate::claude::widgets::common::resolve_cwd;
 use crate::sys;
 use serde::{Deserialize, Serialize};
@@ -23,18 +24,6 @@ use std::time::Duration;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_VERSION: u8 = 2;
 type Query<T> = Result<T, RenderError>;
-
-/// 需要逐文件状态的 widget：出现任意一个时改用 `git status` 一次取得分支、领先落后与冲突数
-const STATUS_WIDGETS: [&str; 8] = [
-    "git-staged-files",
-    "git-unstaged-files",
-    "git-untracked-files",
-    "git-clean-status",
-    "git-status",
-    "git-staged",
-    "git-unstaged",
-    "git-untracked",
-];
 
 /// `git status --porcelain=v2 --branch -z` 的汇总
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -162,8 +151,8 @@ pub struct Repo {
 }
 
 impl Repo {
-    /// `cache_dir` 为本程序的缓存目录，持久缓存放在其下的 `git/`；None 时不读写持久缓存
-    pub fn new(ctx: &RenderContext, cache_dir: Option<&Path>) -> Repo {
+    /// `persistent` 时持久缓存放在 `ctx.cache_dir` 下的 `git/`，否则不读写持久缓存
+    pub fn new(ctx: &RenderContext, persistent: bool) -> Repo {
         let cwd = resolve_cwd(ctx.data).map(str::to_string);
         // git 在 chdir 后从物理路径向上查找仓库，这里同样先让操作系统解析符号链接与 `..`
         let dir = match &cwd {
@@ -176,10 +165,10 @@ impl Repo {
         let runnable = dir.is_some() && (git_dir.is_some() || std::env::var_os("GIT_DIR").is_some());
         let ttl = ctx.settings.git_cache_ttl_seconds;
         let ttl_ms = if ttl.is_finite() { ttl.clamp(0.0, 60.0) * 1000.0 } else { 5000.0 };
-        let persist = match (&dir, &git_dir, cache_dir) {
-            (Some(d), Some(g), Some(cache_dir)) if runnable => {
+        let persist = match (&dir, &git_dir) {
+            (Some(d), Some(g)) if runnable && persistent => {
                 let key = cwd.clone().unwrap_or_else(|| d.to_string_lossy().into_owned());
-                let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
+                let path = ctx.cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
                 Some(Persist { path, key, head: mtime(&g.join("HEAD")), index: mtime(&g.join("index")) })
             }
             _ => None,
@@ -188,7 +177,7 @@ impl Repo {
         Repo {
             cwd,
             runnable,
-            status_planned: STATUS_WIDGETS.iter().any(|t| ctx.settings.has_widget(t)),
+            status_planned: ctx.settings.items().any(|i| matches!(i.widget(), Some(Widget::Git(k)) if k.needs_status())),
             ttl_ms,
             now_ms: ctx.now_ms,
             persist,
@@ -622,8 +611,8 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         let stdin = serde_json::json!({ "cwd": cwd }).to_string();
         let sha = |ttl: u32, now: i64| {
             let f = Fixture::with_settings(&stdin, &format!(r#"{{"gitCacheTtlSeconds":{ttl}}}"#));
-            let ctx = RenderContext::new(&f.data, &f.settings, None, now);
-            Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap().unwrap()
+            let ctx = RenderContext::new(&f.data, &f.settings, None, now, cache_dir.clone());
+            Repo::new(&ctx, true).short_sha().unwrap().unwrap()
         };
         // 把缓存里的 sha 换成标记值：读到标记说明命中缓存
         let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[cwd.as_bytes()])));
