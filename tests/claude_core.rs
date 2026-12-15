@@ -129,7 +129,7 @@ fn config_flag_without_value() {
 fn internal_refresh_flag_with_bad_arguments_does_nothing() {
     let sb = Sandbox::new();
     let work = sb.work.display().to_string();
-    // 后台刷新入口早于 --config 与 stdin 处理；参数不全或 mode 无效时直接以 0 退出
+    // 后台刷新入口早于 --config 与 stdin 处理；参数不全或 mode 无效时只在 stderr 说明原因，以 0 退出
     let cases: &[&[&str]] = &[
         &["--internal-refresh-git-review-cache"],
         &["--internal-refresh-git-review-cache", &work, "metadata"],
@@ -138,7 +138,8 @@ fn internal_refresh_flag_with_bad_arguments_does_nothing() {
     ];
     for args in cases {
         let out = sb.run_raw(args, b"");
-        assert_eq!((out.code(), out.stdout.as_str(), out.stderr.as_str()), (0, "", ""), "{args:?}");
+        assert_eq!((out.code(), out.stdout.as_str()), (0, ""), "{args:?}");
+        assert!(out.stderr.starts_with("statusline: PR 刷新参数无效: "), "{args:?}: {}", out.stderr);
     }
     assert!(!sb.home.join(".cache").exists());
 }
@@ -311,7 +312,7 @@ fn stdin_is_terminal() {
     assert_fails(
         &out,
         &format!(
-            "statusline 是 Claude Code 的状态栏命令，从 stdin 读取状态 JSON。编辑配置请运行 ccstatusline-zh（配置文件: {}）\n",
+            "statusline: 这是 Claude Code 的状态栏命令，从 stdin 读取状态 JSON。编辑配置请运行 ccstatusline-zh（配置文件: {}）\n",
             path.display()
         ),
     );

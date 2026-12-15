@@ -3,6 +3,7 @@ mod common;
 
 use common::*;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1445,6 +1446,12 @@ fn review_refresh_and_backoff() {
         // 失败记录不保存 CLI 输出
         assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
     }
+    // 后台刷新的 stderr 是私有日志：只有 502 那次算失败（无 PR 不算），且不含 CLI 输出
+    let log = sb.home.join(".cache/statusline/git-review.log");
+    assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+    let text = fs::read_to_string(&log).unwrap();
+    assert_eq!(text.matches("刷新 PR 失败").count(), 1, "{text}");
+    assert!(text.contains("gh: exit status: 1") && !text.contains("secret"), "{text}");
 }
 
 /// 迁移自 regression_test.py 的 test_review_metadata_survives_denied_checks
@@ -1535,7 +1542,8 @@ fn review_refresh_flag_with_invalid_arguments_does_nothing() {
     ];
     for args in cases {
         let out = sb.run_raw(args, b"");
-        assert_eq!((out.code(), out.stdout.as_str(), out.stderr.as_str()), (0, "", ""), "{args:?}");
+        assert_eq!((out.code(), out.stdout.as_str()), (0, ""), "{args:?}");
+        assert!(out.stderr.starts_with("statusline: PR 刷新参数无效: "), "{args:?}: {}", out.stderr);
     }
     assert!(!sb.home.join(".cache").exists());
     assert_eq!(calls(&sb, "gh"), Vec::<String>::new());

@@ -6,14 +6,26 @@ use std::cell::OnceCell;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::claude::context::{RenderContext, WidgetResult};
-use crate::claude::fmt;
+use crate::claude::context::{RenderContext, RenderError};
+use crate::claude::fmt::{self, is_js_space, js_trim};
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{self, is_js_space, js_trim, resolve_cwd, root_dir_name};
+use crate::claude::widgets::common::{
+    NODE_MAX_BUFFER, Sep, count_before_word, raw_or_symbol, resolve_cwd, root_dir_name, symbol, unless_hidden, with_symbol,
+};
 use crate::sys;
 
-/// Node `execFileSync` 默认 maxBuffer：stdout 超过此字节数即失败
-const MAX_BUFFER: usize = 1024 * 1024;
+kinds! {
+    pub enum Kind {
+        Bookmarks = "jj-bookmarks", "magenta";
+        Workspace = "jj-workspace", "blue";
+        RootDir = "jj-root-dir", "cyan";
+        Changes = "jj-changes", "yellow";
+        Insertions = "jj-insertions", "green";
+        Deletions = "jj-deletions", "red";
+        Description = "jj-description", "white";
+        Revision = "jj-revision", "green";
+    }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -77,73 +89,55 @@ impl State {
     }
 }
 
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    let hide = item.metadata_flag("hideNoJj");
-    let or_hidden = |text: &str| if hide { String::new() } else { text.to_string() };
-    let st = &ctx.jj;
-    // 所有 jj widget 都先确认在 jj 仓库内
-    let in_repo = st.non_empty(Cmd::Root, ctx).is_some();
-    let out = match item.widget_type.as_str() {
-        "jj-bookmarks" => {
-            if !in_repo {
-                return Ok(or_hidden("🔖 无 JJ"));
-            }
-            let prefix = common::symbol_prefix(item, "🔖");
-            match st.non_empty(Cmd::Bookmarks, ctx).and_then(join_bookmarks) {
-                Some(b) if item.raw_value() => b,
-                Some(b) => format!("{prefix}{b}"),
-                None => or_hidden(&format!("{prefix}(none)")),
-            }
-        }
-        "jj-workspace" => {
-            if !in_repo {
-                return Ok(or_hidden("◆ 无 JJ"));
-            }
-            match st.non_empty(Cmd::Workspace, ctx).and_then(first_workspace) {
-                Some(w) if item.raw_value() => w.to_string(),
-                Some(w) => format!("{}{w}", common::symbol_prefix(item, "◆")),
-                None => or_hidden("◆ 无 JJ"),
-            }
-        }
-        "jj-root-dir" => match st.non_empty(Cmd::Root, ctx) {
-            Some(root) => root_dir_name(root).to_string(),
-            None => or_hidden("无 JJ"),
-        },
-        "jj-changes" | "jj-insertions" | "jj-deletions" => {
-            if !in_repo {
-                return Ok(or_hidden("(无 JJ)"));
-            }
-            let d = st.diff(ctx);
-            match item.widget_type.as_str() {
-                "jj-changes" => format!("(+{},-{})", d.summary.0, d.summary.1),
-                "jj-insertions" => format!("+{}", d.anywhere.0),
-                _ => format!("-{}", d.anywhere.1),
-            }
-        }
-        "jj-description" => {
-            if !in_repo {
-                return Ok(or_hidden("无 JJ"));
-            }
-            // allowEmpty：空描述显示占位文字，不受 hideNoJj 影响
-            match st.output(Cmd::Description, ctx) {
-                Some("") => "(无描述)".to_string(),
-                Some(d) => d.to_string(),
-                None => or_hidden("无 JJ"),
-            }
-        }
-        "jj-revision" => {
-            if !in_repo {
-                return Ok(or_hidden("\u{F1FA} no jj"));
-            }
-            match st.non_empty(Cmd::Revision, ctx) {
-                Some(id) if item.raw_value() => id.to_string(),
-                Some(id) => format!("\u{F1FA} {id}"),
-                None => or_hidden("\u{F1FA} no jj"),
-            }
-        }
-        _ => String::new(),
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    use Kind::*;
+    let st = &ctx.widgets.jj;
+    let no_jj = || unless_hidden(item, "hideNoJj", no_jj_text(kind));
+    // 所有 jj widget 都先确认在 jj 仓库内（不在仓库时的提示不受 character、rawValue 影响）
+    let Some(root) = st.non_empty(Cmd::Root, ctx) else {
+        return Ok(no_jj());
     };
-    Ok(out)
+    Ok(match kind {
+        Bookmarks => match st.non_empty(Cmd::Bookmarks, ctx).and_then(join_bookmarks) {
+            Some(b) => Some(raw_or_symbol(item, "🔖", &b)),
+            // 无书签时不看 rawValue
+            None => unless_hidden(item, "hideNoJj", &with_symbol(symbol(item, "🔖"), "(none)")),
+        },
+        Workspace => match st.non_empty(Cmd::Workspace, ctx).and_then(first_workspace) {
+            Some(w) => Some(raw_or_symbol(item, "◆", w)),
+            None => no_jj(),
+        },
+        RootDir => Some(root_dir_name(root).to_string()),
+        Changes => {
+            let (ins, del) = &st.diff(ctx).summary;
+            Some(format!("(+{ins},-{del})"))
+        }
+        Insertions => Some(format!("+{}", st.diff(ctx).anywhere.0)),
+        Deletions => Some(format!("-{}", st.diff(ctx).anywhere.1)),
+        // allowEmpty：空描述显示占位文字，不受 hideNoJj 影响
+        Description => match st.output(Cmd::Description, ctx) {
+            Some("") => Some("(无描述)".to_string()),
+            Some(d) => Some(d.to_string()),
+            None => no_jj(),
+        },
+        // 符号固定，不受 character 影响
+        Revision => match st.non_empty(Cmd::Revision, ctx) {
+            Some(id) if item.raw_value() => Some(id.to_string()),
+            Some(id) => Some(format!("\u{F1FA} {id}")),
+            None => no_jj(),
+        },
+    })
+}
+
+/// 各 widget 不在 jj 仓库或取不到数据时的文本
+fn no_jj_text(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bookmarks => "🔖 无 JJ",
+        Kind::Workspace => "◆ 无 JJ",
+        Kind::RootDir | Kind::Description => "无 JJ",
+        Kind::Changes | Kind::Insertions | Kind::Deletions => "(无 JJ)",
+        Kind::Revision => "\u{F1FA} no jj",
+    }
 }
 
 /// 执行 `jj <args>`：stderr 丢弃；启动失败、超时、非 0 退出、被信号终止或 stdout 超过 maxBuffer 时为 None。
@@ -158,14 +152,11 @@ fn run_capped(program: &str, args: &[&str], cwd: Option<&str>, timeout: Duration
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let mut buf = Vec::new();
-    let opts = sys::Options { max_stdout: Some(MAX_BUFFER), timeout: Some(timeout), ..sys::Options::default() };
-    let exit = sys::run(&mut cmd, &opts, &mut |chunk| buf.extend_from_slice(chunk)).ok()?;
-    if exit.overflowed || !exit.status.success() {
+    let c = sys::capture(&mut cmd, &sys::Options { max_stdout: Some(NODE_MAX_BUFFER), ..sys::Options::timeout(timeout) }).ok()?;
+    if c.overflowed || !c.status.success() {
         return None;
     }
-    // 合法 UTF-8 时原地转换，避免大输出（如 diff --stat）再复制一份
-    let mut text = String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let mut text = sys::lossy_text(c.stdout);
     text.truncate(text.trim_end_matches(is_js_space).len());
     Some(text)
 }
@@ -181,40 +172,16 @@ fn first_workspace(output: &str) -> Option<&str> {
     output.split('\n').map(js_trim).find(|s| !s.is_empty())
 }
 
-/// 正则 `(\d+)<sep>word` 第一个匹配的数字（parseInt 后按 JS 数字输出），没有匹配为 "0"。
-/// `\d+` 贪婪且后面必须是分隔符，所以只需检查每段完整数字串之后的内容。
-fn first_count(text: &str, word: &str, any_space: bool) -> String {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let rest = &text[i..];
-        let after_sep = if any_space {
-            let t = rest.trim_start_matches(is_js_space);
-            (t.len() < rest.len()).then_some(t)
-        } else {
-            rest.strip_prefix(' ')
-        };
-        if after_sep.is_some_and(|t| t.starts_with(word)) {
-            let n: f64 = text[start..i].parse().expect("ASCII 数字串");
-            return fmt::num(n);
-        }
-    }
-    "0".to_string()
+/// [`count_before_word`] 匹配到的数字（parseInt 后按 JS 数字输出），没有匹配为 "0"
+fn count(text: &str, word: &str, sep: Sep) -> String {
+    count_before_word(text, word, sep).map_or_else(|| "0".to_string(), |digits| fmt::num(digits.parse().expect("ASCII 数字串")))
 }
 
 fn parse_diff(stat: &str) -> DiffCounts {
     let last = stat.rsplit('\n').next().unwrap_or_default();
     DiffCounts {
-        summary: (first_count(last, "insertion", false), first_count(last, "deletion", false)),
-        anywhere: (first_count(stat, "insertion", true), first_count(stat, "deletion", true)),
+        summary: (count(last, "insertion", Sep::Space), count(last, "deletion", Sep::Space)),
+        anywhere: (count(stat, "insertion", Sep::AnySpace), count(stat, "deletion", Sep::AnySpace)),
     }
 }
 
@@ -226,7 +193,7 @@ mod tests {
     const STDIN: &str = r#"{"cwd":"/w/repo"}"#;
 
     fn set(ctx: &RenderContext, cmd: Cmd, out: Option<&str>) {
-        ctx.jj.outputs[cmd as usize].set(out.map(str::to_string)).unwrap();
+        ctx.widgets.jj.outputs[cmd as usize].set(out.map(str::to_string)).unwrap();
     }
 
     fn r(ctx: &RenderContext, json: &str) -> String {
@@ -328,7 +295,7 @@ mod tests {
         assert_eq!(d.anywhere, ("12".into(), "7".into()));
         assert_eq!(parse_diff(""), DiffCounts { summary: ("0".into(), "0".into()), anywhere: ("0".into(), "0".into()) });
         // 超出 2^53 按 JS 数字输出
-        assert_eq!(first_count("9007199254740993 insertions", "insertion", true), "9007199254740992");
+        assert_eq!(count("9007199254740993 insertions", "insertion", Sep::AnySpace), "9007199254740992");
     }
 
     #[test]
@@ -336,7 +303,7 @@ mod tests {
         let f = Fixture::new(STDIN);
         let ctx = f.ctx();
         set(&ctx, Cmd::Root, Some("/w/repo"));
-        ctx.jj.diff.set(parse_diff("a 2 insertions\n1 file changed, 5 insertions(+), 3 deletions(-)")).unwrap();
+        ctx.widgets.jj.diff.set(parse_diff("a 2 insertions\n1 file changed, 5 insertions(+), 3 deletions(-)")).unwrap();
         assert_eq!(r(&ctx, r#"{"type":"jj-changes"}"#), "(+5,-3)");
         assert_eq!(r(&ctx, r#"{"type":"jj-insertions"}"#), "+2");
         assert_eq!(r(&ctx, r#"{"type":"jj-deletions","metadata":{"hideNoJj":"true"}}"#), "-3");
@@ -381,11 +348,7 @@ mod tests {
         // 超时按失败处理
         assert_eq!(run_capped("sh", &["-c", "echo x; sleep 5"], None, Duration::from_millis(200)), None);
         assert_eq!(sh("printf '\\377ok'", None).as_deref(), Some("\u{FFFD}ok"));
-        // maxBuffer 边界：恰好 1 MiB 正常，多 1 字节失败
-        let exact = sh("head -c 1048576 /dev/zero | tr '\\0' x", None).unwrap();
-        assert_eq!(exact.len(), MAX_BUFFER);
-        assert_eq!(sh("head -c 1048577 /dev/zero | tr '\\0' x", None), None);
-        // 超出后子进程仍在写也不会卡住
+        // stdout 超过 maxBuffer 按失败处理（边界见 sys 的测试）
         assert_eq!(sh("yes", None), None);
     }
 }

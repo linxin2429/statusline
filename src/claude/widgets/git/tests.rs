@@ -1,45 +1,40 @@
 // git 组 widget 测试：在临时目录中建真实仓库（不读写持久缓存，持久缓存的测试见 repo.rs），PR 数据直接注入 State。
 
-use super::review::{Checks, ReviewData, ReviewStatus};
+use super::repo::{Repo, RepoOptions};
+use super::review::{Checks, Provider, ReviewData, ReviewStatus};
 use crate::claude::widgets::testing::{Fixture, item};
-use std::path::{Path, PathBuf};
+use crate::testing::TempDir;
 use std::process::Command;
 
-/// 临时目录，结束时删除；`setup` 是在其中执行的 bash 脚本（固定的提交身份与时间）
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str, setup: &str) -> TempDir {
-        let dir = std::env::temp_dir().join(format!("statusline-git-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let out = Command::new("bash")
-            .args(["-c", setup])
-            .current_dir(&dir)
-            .envs([
-                ("GIT_AUTHOR_NAME", "t"),
-                ("GIT_AUTHOR_EMAIL", "t@e"),
-                ("GIT_COMMITTER_NAME", "t"),
-                ("GIT_COMMITTER_EMAIL", "t@e"),
-                ("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z"),
-                ("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z"),
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "setup 失败: {}", String::from_utf8_lossy(&out.stderr));
-        TempDir(dir)
-    }
-
-    fn path(&self, sub: &str) -> String {
-        let p: &Path = &self.0;
-        if sub.is_empty() { p.display().to_string() } else { p.join(sub).display().to_string() }
-    }
+/// 新建临时目录并在其中执行 bash 脚本 `setup`（固定的提交身份与时间）
+fn setup_dir(tag: &str, setup: &str) -> TempDir {
+    let dir = TempDir::new(&format!("git-{tag}"));
+    let out = Command::new("bash")
+        .args(["-c", setup])
+        .current_dir(&dir)
+        .envs([
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@e"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@e"),
+            ("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z"),
+            ("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "setup 失败: {}", String::from_utf8_lossy(&out.stderr));
+    dir
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+/// 临时目录下子路径的字符串形式，空串为目录本身
+trait SubPath {
+    fn path(&self, sub: &str) -> String;
+}
+
+impl SubPath for TempDir {
+    fn path(&self, sub: &str) -> String {
+        if sub.is_empty() { self.display().to_string() } else { self.join(sub).display().to_string() }
     }
 }
 
@@ -54,7 +49,8 @@ fn settings_with(types: &[&str]) -> String {
 }
 
 fn r(ctx: &crate::claude::context::RenderContext, json: &str) -> String {
-    ctx.git.repo.get_or_init(|| super::repo::Repo::new(ctx, None));
+    let cwd = super::resolve_cwd(ctx.data).map(str::to_string);
+    ctx.widgets.git.repo.get_or_init(|| Repo::open(cwd, RepoOptions { cache_dir: None, ..RepoOptions::from_ctx(ctx) }));
     crate::claude::widgets::render(&item(json), ctx).unwrap()
 }
 
@@ -62,7 +58,7 @@ const INIT: &str = "git init -q -b main . && echo hi > a.txt && git add a.txt &&
 
 #[test]
 fn no_git_texts() {
-    let d = TempDir::new("nogit", "true");
+    let d = setup_dir("nogit", "true");
     for cwd in [d.path(""), d.path("missing")] {
         let f = Fixture::new(&stdin_for(&cwd));
         let ctx = f.ctx();
@@ -101,10 +97,8 @@ fn no_git_texts() {
 
 #[test]
 fn branch_options_and_links() {
-    let d = TempDir::new(
-        "branch",
-        &format!("{INIT} && git checkout -q -b feature/a#b && git remote add origin git@github.com:acme/widgets.git"),
-    );
+    let d =
+        setup_dir("branch", &format!("{INIT} && git checkout -q -b feature/a#b && git remote add origin git@github.com:acme/widgets.git"));
     let f = Fixture::new(&stdin_for(&d.path("")));
     let ctx = f.ctx();
     assert_eq!(r(&ctx, r#"{"type":"git-branch"}"#), "⎇ feature/a#b");
@@ -118,14 +112,14 @@ fn branch_options_and_links() {
     assert_eq!(r(&ctx, r#"{"type":"git-branch","metadata":{"linkToGitHub":"true"}}"#), link);
     assert_eq!(r(&ctx, r#"{"type":"git-branch","metadata":{"linkToRepo":"false","linkToGitHub":"true"}}"#), "⎇ feature/a#b");
 
-    let detached = TempDir::new("detached", &format!("{INIT} && git checkout -q --detach"));
+    let detached = setup_dir("detached", &format!("{INIT} && git checkout -q --detach"));
     let f = Fixture::new(&stdin_for(&detached.path("")));
     let ctx = f.ctx();
     assert_eq!(r(&ctx, r#"{"type":"git-branch"}"#), "⎇ 无 Git");
     assert_eq!(r(&ctx, r#"{"type":"git-branch","metadata":{"hideNoGit":"true"}}"#), "");
     assert_eq!(r(&ctx, r#"{"type":"git-sha"}"#).len(), 7);
 
-    let empty = TempDir::new("empty", "git init -q -b dev . && echo a > a.txt");
+    let empty = setup_dir("empty", "git init -q -b dev . && echo a > a.txt");
     let f = Fixture::new(&stdin_for(&empty.path("")));
     let ctx = f.ctx();
     assert_eq!(r(&ctx, r#"{"type":"git-branch","metadata":{"linkToRepo":"true"}}"#), "⎇ dev");
@@ -140,7 +134,7 @@ const MIXED: &str = "for f in a b c d e; do echo $f > $f.txt; done && git add . 
 
 #[test]
 fn status_counts_and_symbols() {
-    let d = TempDir::new("status", &format!("git init -q -b main . && {MIXED}"));
+    let d = setup_dir("status", &format!("git init -q -b main . && {MIXED}"));
     // 有文件状态类 widget 时用 git status 一次取数；没有时分别执行命令，两种方式结果相同
     for settings in [settings_with(&["git-status"]), settings_with(&[])] {
         let f = Fixture::with_settings(&stdin_for(&d.path("")), &settings);
@@ -164,7 +158,7 @@ fn status_counts_and_symbols() {
         assert_eq!(r(&ctx, r#"{"type":"git-branch"}"#), "⎇ main");
     }
 
-    let clean = TempDir::new("clean", INIT);
+    let clean = setup_dir("clean", INIT);
     let f = Fixture::with_settings(&stdin_for(&clean.path("")), &settings_with(&["git-status"]));
     let ctx = f.ctx();
     assert_eq!(r(&ctx, r#"{"type":"git-status"}"#), "");
@@ -180,7 +174,7 @@ fn conflicts() {
         && git checkout -q -b other && echo O1 > a.txt && echo O2 > b.txt && echo x > both.txt && git add . && git commit -q -m other \
         && git checkout -q main && echo M1 > a.txt && echo M2 > b.txt && echo y > both.txt && git add . && git commit -q -m main \
         && (git merge other >/dev/null 2>&1 || true) && mkdir sub";
-    let d = TempDir::new("conflicts", setup);
+    let d = setup_dir("conflicts", setup);
     for settings in [settings_with(&["git-status"]), settings_with(&[])] {
         let f = Fixture::with_settings(&stdin_for(&d.path("sub")), &settings);
         let ctx = f.ctx();
@@ -197,7 +191,7 @@ fn ahead_behind() {
     let setup = "git init -q --bare -b main remote.git && git init -q -b main repo && cd repo && git remote add origin ../remote.git \
         && git commit -q --allow-empty -m c1 && git commit -q --allow-empty -m c2 && git push -q -u origin main 2>/dev/null \
         && git reset -q --hard HEAD~1 && git commit -q --allow-empty -m l1 && git commit -q --allow-empty -m l2 && mkdir -p sub";
-    let d = TempDir::new("ab", setup);
+    let d = setup_dir("ab", setup);
     for settings in [settings_with(&["git-status"]), settings_with(&[])] {
         let f = Fixture::with_settings(&stdin_for(&d.path("repo/sub")), &settings);
         let ctx = f.ctx();
@@ -205,7 +199,7 @@ fn ahead_behind() {
         assert_eq!(r(&ctx, r#"{"type":"git-ahead-behind","rawValue":true}"#), "2,1");
         assert_eq!(r(&ctx, r#"{"type":"git-ahead-behind","metadata":{"symbolAhead":"A","symbolBehind":""}}"#), "A21");
     }
-    let even = TempDir::new(
+    let even = setup_dir(
         "even",
         "git init -q --bare -b main remote.git && git init -q -b main repo && cd repo \
         && git remote add origin ../remote.git && git commit -q --allow-empty -m c1 && git push -q -u origin main 2>/dev/null",
@@ -219,7 +213,7 @@ fn ahead_behind() {
 #[test]
 fn root_dir_worktree_and_sha() {
     let setup = format!("mkdir -p 'my repo#项目' && cd 'my repo#项目' && {INIT} && mkdir src && git worktree add -q -b feat ../wt-feature");
-    let d = TempDir::new("root", &setup);
+    let d = setup_dir("root", &setup);
     let f = Fixture::new(&stdin_for(&d.path("my repo#项目/src")));
     let ctx = f.ctx();
     let root = d.path("my repo#项目");
@@ -259,7 +253,7 @@ fn worktree_name_rules() {
 
 #[test]
 fn origin_upstream_and_fork() {
-    let d = TempDir::new(
+    let d = setup_dir(
         "fork",
         "git init -q -b main . && git remote add origin git@github.com:me/widgets.git \
         && git remote add upstream https://github.com/acme/widgets.git",
@@ -278,7 +272,7 @@ fn origin_upstream_and_fork() {
     assert_eq!(r(&ctx, r#"{"type":"git-is-fork","rawValue":true}"#), "true");
 
     // 没有名为 upstream 的远程时取跟踪远程，名字长的优先
-    let d = TempDir::new(
+    let d = setup_dir(
         "tracking",
         "git init -q -b main . && git commit -q --allow-empty -m c1 && git remote add a git@github.com:x/one.git \
         && git remote add a/b git@github.com:y/two.git && git update-ref refs/remotes/a/b/main HEAD \
@@ -291,27 +285,28 @@ fn origin_upstream_and_fork() {
     assert_eq!(r(&ctx, r#"{"type":"git-is-fork"}"#), "isFork: false");
 }
 
-fn pr(provider: Option<&str>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> ReviewStatus {
+fn pr(provider: Option<Provider>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> ReviewStatus {
     ReviewStatus::Ready(Some(ReviewData {
         number: 42.0,
         url: url.into(),
         title: title.into(),
         state: state.into(),
         review_decision: decision.into(),
-        provider: provider.map(str::to_string),
+        provider,
         checks,
     }))
 }
 
 #[test]
 fn review_and_ci() {
-    let d = TempDir::new("review", &format!("{INIT} && git remote add origin https://gitlab.com/g/p.git"));
+    let d = setup_dir("review", &format!("{INIT} && git remote add origin https://gitlab.com/g/p.git"));
     let f = Fixture::new(&stdin_for(&d.path("")));
     let link = |text: &str| format!("\x1b]8;;https://h/pull/42\x1b\\{text}\x1b]8;;\x1b\\");
     let checks = Checks { state: "failing".into(), failing: 1.0, pending: 2.0, success: 3.0 };
 
     let ctx = f.ctx();
-    ctx.git.review.set(pr(Some("gh"), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
+    // provider 优先于 origin 主机（gitlab）
+    ctx.widgets.git.review.set(pr(Some(Provider::Gh), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), format!("{} OPEN Fix login", link("PR #42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","rawValue":true}"#), format!("{} OPEN Fix login", link("#42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideStatus":"true","hideTitle":"true"}}"#), link("PR #42"));
@@ -320,7 +315,8 @@ fn review_and_ci() {
 
     let ctx = f.ctx();
     let zero = Checks { state: "pending".into(), failing: 0.0, pending: 0.0, success: 0.0 };
-    ctx.git
+    ctx.widgets
+        .git
         .review
         .set(pr(
             None,
@@ -338,7 +334,7 @@ fn review_and_ci() {
     assert_eq!(r(&ctx, r#"{"type":"git-ci-status"}"#), "●0");
 
     let ctx = f.ctx();
-    ctx.git.review.set(pr(None, "https://code.example.com/g/p/-/merge_requests/9", "", "", "", None)).unwrap();
+    ctx.widgets.git.review.set(pr(None, "https://code.example.com/g/p/-/merge_requests/9", "", "", "", None)).unwrap();
     let out = r(&ctx, r#"{"type":"git-review"}"#);
     assert!(out.ends_with("MR #42\x1b]8;;\x1b\\"), "{out:?}");
     assert_eq!(r(&ctx, r#"{"type":"git-ci-status"}"#), "-");
@@ -346,7 +342,7 @@ fn review_and_ci() {
 
     // 没有 PR 数据时名词由 origin 主机决定
     let ctx = f.ctx();
-    ctx.git.review.set(ReviewStatus::Ready(None)).unwrap();
+    ctx.widgets.git.review.set(ReviewStatus::Ready(None)).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), "(无 MR)");
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideNoGit":"true"}}"#), "");
 }
@@ -375,7 +371,7 @@ fn claude_worktree_fields() {
 
 #[test]
 fn cwd_fallback_order() {
-    let d = TempDir::new("cwd", "mkdir repo && cd repo && git init -q -b cur .");
+    let d = setup_dir("cwd", "mkdir repo && cd repo && git init -q -b cur .");
     let stdin = serde_json::json!({"cwd": "  ", "workspace": {"current_dir": d.path("repo"), "project_dir": d.path("")}}).to_string();
     let f = Fixture::new(&stdin);
     let ctx = f.ctx();
@@ -389,8 +385,7 @@ fn cwd_fallback_order() {
 #[test]
 fn cwd_through_symlink() {
     // git 在 chdir 后按物理路径查找仓库：符号链接本身、以及 `链接/..` 都要由操作系统解析
-    let d =
-        TempDir::new("symlink", &format!("mkdir repo other && cd repo && {INIT} && mkdir sub && cd ../other && ln -s ../repo/sub link"));
+    let d = setup_dir("symlink", &format!("mkdir repo other && cd repo && {INIT} && mkdir sub && cd ../other && ln -s ../repo/sub link"));
     for cwd in [d.path("other/link"), d.path("other/link/..")] {
         let f = Fixture::new(&stdin_for(&cwd));
         let ctx = f.ctx();

@@ -5,15 +5,58 @@ mod remote;
 mod repo;
 mod review;
 
-use super::common::{apply_max_width, raw_or_labeled, root_dir_name, slot_symbol, symbol, symbol_prefix};
-use crate::claude::context::{RenderContext, RenderError, WidgetResult, lazy};
+use super::Widget;
+use super::common::{apply_max_width, raw_or_labeled, raw_or_symbol, resolve_cwd, root_dir_name, slot_symbol, symbol, unless_hidden};
+use crate::claude::context::{RenderContext, RenderError, lazy};
 use crate::claude::fmt;
 use crate::claude::hyperlink::{build_ide_file_url, encode_path_segments, render_osc8_link};
-use crate::claude::paths;
 use crate::claude::settings::Item;
-use repo::Repo;
-use review::{ReviewData, ReviewStatus};
+use repo::{Repo, RepoOptions};
+use review::{Provider, ReviewData, ReviewStatus};
 use std::cell::OnceCell;
+
+kinds! {
+    pub enum Kind {
+        Branch = "git-branch", "magenta";
+        Changes = "git-changes", "yellow";
+        Insertions = "git-insertions", "green";
+        Deletions = "git-deletions", "red";
+        StagedFiles = "git-staged-files", "green";
+        UnstagedFiles = "git-unstaged-files", "yellow";
+        UntrackedFiles = "git-untracked-files", "red";
+        CleanStatus = "git-clean-status", "green";
+        RootDir = "git-root-dir", "cyan";
+        Review = "git-review", "cyan";
+        CiStatus = "git-ci-status", "green";
+        Worktree = "git-worktree", "blue";
+        Status = "git-status", "yellow";
+        Staged = "git-staged", "green";
+        Unstaged = "git-unstaged", "yellow";
+        Untracked = "git-untracked", "red";
+        AheadBehind = "git-ahead-behind", "cyan";
+        Conflicts = "git-conflicts", "red";
+        Sha = "git-sha", "gray";
+        OriginOwner = "git-origin-owner", "cyan";
+        OriginRepo = "git-origin-repo", "cyan";
+        OriginOwnerRepo = "git-origin-owner-repo", "cyan";
+        UpstreamOwner = "git-upstream-owner", "magenta";
+        UpstreamRepo = "git-upstream-repo", "magenta";
+        UpstreamOwnerRepo = "git-upstream-owner-repo", "magenta";
+        IsFork = "git-is-fork", "yellow";
+        WorktreeMode = "worktree-mode", "yellow";
+        WorktreeName = "worktree-name", "yellow";
+        WorktreeBranch = "worktree-branch", "yellow";
+        WorktreeOriginalBranch = "worktree-original-branch", "yellow";
+    }
+}
+
+impl Kind {
+    /// 需要逐文件状态：配置中出现任意一个时改用 `git status` 一次取得分支、领先落后与冲突数
+    pub fn needs_status(self) -> bool {
+        use Kind::*;
+        matches!(self, StagedFiles | UnstagedFiles | UntrackedFiles | CleanStatus | Status | Staged | Unstaged | Untracked)
+    }
+}
 
 /// 本组在一次渲染内的缓存：仓库访问（含 git 结果）与 PR/MR 数据，惰性填充
 #[derive(Default)]
@@ -22,78 +65,48 @@ pub struct State {
     review: OnceCell<ReviewStatus>,
 }
 
-fn repo<'a>(ctx: &'a RenderContext) -> &'a Repo {
-    ctx.git.repo.get_or_init(|| Repo::new(ctx, Some(&paths::cache_dir())))
-}
-
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    let t = item.widget_type.as_str();
-    let text = match t {
-        "worktree-mode" => worktree_mode(item, ctx),
-        "worktree-name" | "worktree-branch" | "worktree-original-branch" => worktree_field(t, ctx),
-        "git-origin-owner"
-        | "git-origin-repo"
-        | "git-origin-owner-repo"
-        | "git-upstream-owner"
-        | "git-upstream-repo"
-        | "git-upstream-owner-repo" => remote_widget(t, item, repo(ctx))?,
-        "git-is-fork" => is_fork_widget(item, repo(ctx))?,
-        "git-review" => review_widget(item, ctx)?,
-        _ => {
-            let repo = repo(ctx);
-            if repo.inside()? { repo_widget(t, item, ctx, repo)? } else { no_git(item, no_git_text(t)) }
+impl<'a> RepoOptions<'a> {
+    /// 渲染用：TTL 取 gitCacheTtlSeconds（夹到 0..=60 秒，非有限值为 5 秒），持久缓存放在 `ctx.cache_dir`
+    pub fn from_ctx(ctx: &'a RenderContext) -> Self {
+        let ttl = ctx.settings.git_cache_ttl_seconds;
+        RepoOptions {
+            ttl_ms: if ttl.is_finite() { ttl.clamp(0.0, 60.0) * 1000.0 } else { 5000.0 },
+            status_planned: ctx.settings.items().any(|i| matches!(i.widget(), Some(Widget::Git(k)) if k.needs_status())),
+            now_ms: ctx.now_ms,
+            cache_dir: Some(&ctx.cache_dir),
         }
-    };
-    Ok(text.unwrap_or_default())
-}
-
-/// git-review 后台刷新子进程的命令行标志：`statusline --internal-refresh-git-review-cache <cwd> <metadata|checks> <reference>`
-pub const REVIEW_REFRESH_FLAG: &str = "--internal-refresh-git-review-cache";
-
-/// 后台刷新子进程入口，`args` 是标志之后的参数。返回退出码（参数不全时什么也不做，返回 0）
-pub fn refresh_review_cache_from_cli(args: &[String]) -> i32 {
-    review::refresh_from_cli(args)
-}
-
-/// 不在仓库或取不到数据时的提示；`hideNoGit` 时不显示
-fn no_git(item: &Item, text: &str) -> Option<String> {
-    (!item.metadata_flag("hideNoGit")).then(|| text.to_string())
-}
-
-/// 各 widget 不在 git 仓库时的文本（原版的半角、全角括号不统一，照原样保留）
-fn no_git_text(widget_type: &str) -> &'static str {
-    match widget_type {
-        "git-branch" => "⎇ 无 Git",
-        "git-changes" | "git-insertions" | "git-deletions" | "git-ci-status" => "(无 Git)",
-        "git-staged-files" | "git-unstaged-files" | "git-untracked-files" | "git-clean-status" => "(no git)",
-        "git-root-dir" => "无 Git",
-        "git-worktree" => "𖠰 无 Git",
-        _ => "（无 Git）",
     }
 }
 
-/// 需要在 git 工作树内的 widget（调用前已确认在仓库内）
-fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Result<Option<String>, RenderError> {
+fn repo<'a>(ctx: &'a RenderContext) -> &'a Repo {
+    ctx.widgets.git.repo.get_or_init(|| Repo::open(resolve_cwd(ctx.data).map(str::to_string), RepoOptions::from_ctx(ctx)))
+}
+
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    use Kind::*;
     let raw = item.raw_value();
-    Ok(match t {
-        "git-branch" => branch_widget(item, repo)?,
-        "git-changes" => {
-            let (ins, del) = repo.changes()?;
+    Ok(match kind {
+        WorktreeMode => worktree_mode(item, ctx),
+        WorktreeName | WorktreeBranch | WorktreeOriginalBranch => worktree_field(kind, ctx),
+        OriginOwner | OriginRepo | OriginOwnerRepo | UpstreamOwner | UpstreamRepo | UpstreamOwnerRepo => {
+            remote_widget(kind, item, repo(ctx))?
+        }
+        IsFork => is_fork_widget(item, repo(ctx))?,
+        Review => review_widget(item, ctx)?,
+        // 以下 widget 都需要在 git 工作树内
+        _ if !repo(ctx).inside()? => no_git(item, no_git_text(kind)),
+        Branch => branch_widget(item, repo(ctx))?,
+        Changes => {
+            let (ins, del) = repo(ctx).changes()?;
             Some(format!("(+{ins},-{del})"))
         }
-        "git-insertions" => Some(format!("+{}", repo.changes()?.0)),
-        "git-deletions" => Some(format!("-{}", repo.changes()?.1)),
-        "git-staged-files" | "git-unstaged-files" | "git-untracked-files" => {
-            let s = repo.summary()?;
-            let (label, n) = match t {
-                "git-staged-files" => ("S:", s.staged),
-                "git-unstaged-files" => ("M:", s.unstaged),
-                _ => ("?:", s.untracked),
-            };
-            Some(raw_or_labeled(item, label, &n.to_string()))
-        }
-        "git-clean-status" => {
-            let s = repo.summary()?;
+        Insertions => Some(format!("+{}", repo(ctx).changes()?.0)),
+        Deletions => Some(format!("-{}", repo(ctx).changes()?.1)),
+        StagedFiles => Some(raw_or_labeled(item, "S:", &repo(ctx).summary()?.staged.to_string())),
+        UnstagedFiles => Some(raw_or_labeled(item, "M:", &repo(ctx).summary()?.unstaged.to_string())),
+        UntrackedFiles => Some(raw_or_labeled(item, "?:", &repo(ctx).summary()?.untracked.to_string())),
+        CleanStatus => {
+            let s = repo(ctx).summary()?;
             let clean = s.staged == 0 && s.unstaged == 0 && s.untracked == 0 && s.conflicts == 0;
             Some(
                 match (raw, clean) {
@@ -105,8 +118,8 @@ fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Result
                 .to_string(),
             )
         }
-        "git-status" => {
-            let s = repo.summary()?;
+        Status => {
+            let s = repo(ctx).summary()?;
             let slots = [
                 (s.conflicts > 0, "symbolConflicts", "!"),
                 (s.staged > 0, "symbolStaged", "+"),
@@ -118,18 +131,12 @@ fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Result
             }
             Some(slots.iter().filter(|(on, ..)| *on).map(|(_, id, default)| slot_symbol(item, id, default)).collect())
         }
-        "git-staged" | "git-unstaged" | "git-untracked" => {
-            let s = repo.summary()?;
-            let (on, default) = match t {
-                "git-staged" => (s.staged > 0, "+"),
-                "git-unstaged" => (s.unstaged > 0, "*"),
-                _ => (s.untracked > 0, "?"),
-            };
-            on.then(|| if raw { "true".to_string() } else { symbol(item, default).to_string() })
-        }
-        "git-root-dir" => {
-            let Some(root) = repo.probe()?.toplevel else {
-                return Ok(no_git(item, "无 Git"));
+        Staged => presence(item, repo(ctx).summary()?.staged > 0, "+"),
+        Unstaged => presence(item, repo(ctx).summary()?.unstaged > 0, "*"),
+        Untracked => presence(item, repo(ctx).summary()?.untracked > 0, "?"),
+        RootDir => {
+            let Some(root) = repo(ctx).probe()?.toplevel else {
+                return Ok(no_git(item, no_git_text(kind)));
             };
             let name = apply_max_width(root_dir_name(&root), item);
             let ide = match item.metadata("linkToIDE") {
@@ -141,35 +148,13 @@ fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Result
                 None => name,
             })
         }
-        "git-ci-status" => {
-            let ReviewStatus::Ready(Some(ReviewData { checks: Some(checks), .. })) = review_data(ctx)? else {
-                return Ok(Some("-".into()));
-            };
-            if raw {
-                return Ok(Some(checks.state.clone()));
-            }
-            let parts: Vec<String> = [("✗", checks.failing), ("●", checks.pending), ("✓", checks.success)]
-                .iter()
-                .filter(|(_, n)| *n > 0.0)
-                .map(|(sym, n)| format!("{sym}{}", fmt::num(*n)))
-                .collect();
-            if !parts.is_empty() {
-                return Ok(Some(parts.join(" ")));
-            }
-            let sym = match checks.state.as_str() {
-                "success" | "passing" => "✓",
-                "failing" => "✗",
-                "pending" => "●",
-                _ => "undefined",
-            };
-            Some(format!("{sym}0"))
-        }
-        "git-worktree" => match repo.probe()?.git_dir.as_deref().and_then(worktree_name) {
-            Some(name) => Some(if raw { name } else { format!("{}{name}", symbol_prefix(item, "𖠰")) }),
-            None => no_git(item, "𖠰 无 Git"),
+        CiStatus => ci_status_widget(item, ctx)?,
+        Worktree => match repo(ctx).probe()?.git_dir.as_deref().and_then(worktree_name) {
+            Some(name) => Some(raw_or_symbol(item, "𖠰", &name)),
+            None => no_git(item, no_git_text(kind)),
         },
-        "git-ahead-behind" => {
-            let Some((ahead, behind)) = repo.ahead_behind()? else {
+        AheadBehind => {
+            let Some((ahead, behind)) = repo(ctx).ahead_behind()? else {
                 return Ok(no_git(item, "(no upstream)"));
             };
             if ahead == 0 && behind == 0 {
@@ -187,21 +172,68 @@ fn repo_widget(t: &str, item: &Item, ctx: &RenderContext, repo: &Repo) -> Result
             }
             Some(out)
         }
-        "git-conflicts" => {
-            let n = repo.conflicts()?;
-            Some(if raw { n.to_string() } else { format!("{}{n}", symbol_prefix(item, "⚠")) })
-        }
-        "git-sha" => repo.short_sha()?.or_else(|| no_git(item, "(no commit)")),
-        _ => None,
+        Conflicts => Some(raw_or_symbol(item, "⚠", &repo(ctx).conflicts()?.to_string())),
+        Sha => repo(ctx).short_sha()?.or_else(|| no_git(item, "(no commit)")),
     })
+}
+
+/// git-review 后台刷新子进程的命令行标志：`statusline --internal-refresh-git-review-cache <cwd> <metadata|checks> <reference>`
+pub const REVIEW_REFRESH_FLAG: &str = "--internal-refresh-git-review-cache";
+
+pub(crate) use review::refresh_from_cli;
+
+/// 不在仓库或取不到数据时的提示；`hideNoGit` 时不显示
+fn no_git(item: &Item, text: &str) -> Option<String> {
+    unless_hidden(item, "hideNoGit", text)
+}
+
+/// 各 widget 不在 git 仓库时的文本（原版的半角、全角括号不统一，照原样保留）
+fn no_git_text(kind: Kind) -> &'static str {
+    use Kind::*;
+    match kind {
+        Branch => "⎇ 无 Git",
+        Changes | Insertions | Deletions | CiStatus => "(无 Git)",
+        StagedFiles | UnstagedFiles | UntrackedFiles | CleanStatus => "(no git)",
+        RootDir => "无 Git",
+        Worktree => "𖠰 无 Git",
+        _ => "（无 Git）",
+    }
+}
+
+/// git-staged / git-unstaged / git-untracked：有对应文件时显示符号（rawValue 时为 `true`）
+fn presence(item: &Item, on: bool, default_symbol: &str) -> Option<String> {
+    on.then(|| if item.raw_value() { "true".to_string() } else { symbol(item, default_symbol).to_string() })
+}
+
+fn ci_status_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    let ReviewStatus::Ready(Some(ReviewData { checks: Some(checks), .. })) = review_data(ctx)? else {
+        return Ok(Some("-".into()));
+    };
+    if item.raw_value() {
+        return Ok(Some(checks.state.clone()));
+    }
+    let parts: Vec<String> = [("✗", checks.failing), ("●", checks.pending), ("✓", checks.success)]
+        .iter()
+        .filter(|(_, n)| *n > 0.0)
+        .map(|(sym, n)| format!("{sym}{}", fmt::num(*n)))
+        .collect();
+    if !parts.is_empty() {
+        return Ok(Some(parts.join(" ")));
+    }
+    let sym = match checks.state.as_str() {
+        "success" | "passing" => "✓",
+        "failing" => "✗",
+        "pending" => "●",
+        _ => "undefined",
+    };
+    Ok(Some(format!("{sym}0")))
 }
 
 fn branch_widget(item: &Item, repo: &Repo) -> Result<Option<String>, RenderError> {
     let Some(branch) = repo.branch()? else {
-        return Ok(no_git(item, "⎇ 无 Git"));
+        return Ok(no_git(item, no_git_text(Kind::Branch)));
     };
-    let label = if item.raw_value() { branch.clone() } else { format!("{}{branch}", symbol_prefix(item, "⎇")) };
-    let text = apply_max_width(&label, item);
+    let text = apply_max_width(&raw_or_symbol(item, "⎇", &branch), item);
     // linkToGitHub 是旧键，只在没有 linkToRepo 时生效
     let link = item.metadata_flag("linkToRepo") || (item.metadata("linkToRepo").is_none() && item.metadata_flag("linkToGitHub"));
     if link && let Some(origin) = repo.remote_info("origin")? {
@@ -223,36 +255,28 @@ fn worktree_name(git_dir: &str) -> Option<String> {
 
 /// PR/MR 数据（同一次渲染中 git-review 与 git-ci-status 共用一次缓存读取）
 fn review_data<'a>(ctx: &'a RenderContext) -> Result<&'a ReviewStatus, RenderError> {
-    lazy(&ctx.git.review, || {
+    lazy(&ctx.widgets.git.review, || {
         let repo = repo(ctx);
-        let cwd = super::common::resolve_cwd(ctx.data)
-            .map(str::to_string)
-            .unwrap_or_else(|| std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-        let reference = match repo.branch()? {
-            Some(branch) => format!("branch:{branch}"),
-            None => format!("head:{}", repo.short_sha()?.ok_or_else(|| RenderError::new("无法确定 Git HEAD"))?),
-        };
-        Ok(review::get_cached(&cwd, &reference, ctx.settings.has_widget("git-ci-status"), ctx.now_ms).unwrap_or_else(|e| {
+        let reference = repo.review_ref()?;
+        let include_checks = ctx.settings.has(Widget::Git(Kind::CiStatus));
+        Ok(review::get_cached(&repo.cwd(), &reference, include_checks, ctx.now_ms, &ctx.cache_dir).unwrap_or_else(|e| {
             eprintln!("statusline: PR 查询失败: {e}");
             ReviewStatus::Unavailable
         }))
     })
 }
 
-/// PR（GitHub）还是 MR（GitLab）
+/// PR（GitHub）还是 MR（GitLab）：PR 数据记录的平台优先，旧缓存没有时看 URL，没有 PR 时看 origin 主机
 fn review_noun(pr: Option<&ReviewData>, repo: &Repo) -> Result<&'static str, RenderError> {
     let is_mr = match pr {
-        Some(p) => match p.provider.as_deref() {
-            Some("glab") => true,
-            Some("gh") => false,
-            _ => {
-                let url = p.url.to_lowercase();
-                url.contains("/-/merge_requests/") || url.contains("gitlab")
-            }
-        },
+        Some(ReviewData { provider: Some(p), .. }) => return Ok(p.noun()),
+        Some(p) => {
+            let url = p.url.to_lowercase();
+            url.contains("/-/merge_requests/") || url.contains("gitlab")
+        }
         None => repo.remote_info("origin")?.is_some_and(|o| o.host.to_lowercase().contains("gitlab")),
     };
-    Ok(if is_mr { "MR" } else { "PR" })
+    Ok(if is_mr { Provider::Glab.noun() } else { Provider::Gh.noun() })
 }
 
 fn review_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
@@ -292,17 +316,18 @@ fn is_fork(repo: &Repo) -> Result<bool, RenderError> {
     })
 }
 
-fn remote_widget(t: &str, item: &Item, repo: &Repo) -> Result<Option<String>, RenderError> {
-    let origin = t.starts_with("git-origin");
+/// git-origin-* 与 git-upstream-*
+fn remote_widget(kind: Kind, item: &Item, repo: &Repo) -> Result<Option<String>, RenderError> {
+    use Kind::*;
+    let origin = matches!(kind, OriginOwner | OriginRepo | OriginOwnerRepo);
     let remote = if origin { repo.remote_info("origin")? } else { repo.upstream_info()? };
     let Some(r) = remote else {
-        let text = if origin { "no remote" } else { "no upstream" };
-        return Ok((!item.metadata_flag("hideNoRemote")).then(|| text.to_string()));
+        return Ok(unless_hidden(item, "hideNoRemote", if origin { "no remote" } else { "no upstream" }));
     };
-    let text = match t {
-        "git-origin-owner" | "git-upstream-owner" => r.owner.clone(),
-        "git-origin-repo" | "git-upstream-repo" => r.repo.clone(),
-        "git-origin-owner-repo" if item.metadata_flag("ownerOnlyWhenFork") && is_fork(repo)? => r.owner.clone(),
+    let text = match kind {
+        OriginOwner | UpstreamOwner => r.owner.clone(),
+        OriginRepo | UpstreamRepo => r.repo.clone(),
+        OriginOwnerRepo if item.metadata_flag("ownerOnlyWhenFork") && is_fork(repo)? => r.owner.clone(),
         _ => format!("{}/{}", r.owner, r.repo),
     };
     Ok(Some(if item.metadata_flag("linkToRepo") { render_osc8_link(&r.web_url(), &text) } else { text }))
@@ -329,13 +354,14 @@ fn worktree_mode(item: &Item, ctx: &RenderContext) -> Option<String> {
     (in_worktree && !sym.is_empty()).then(|| sym.to_string())
 }
 
-fn worktree_field(t: &str, ctx: &RenderContext) -> Option<String> {
+/// worktree-name / worktree-branch / worktree-original-branch
+fn worktree_field(kind: Kind, ctx: &RenderContext) -> Option<String> {
     let Some(Some(w)) = &ctx.data.worktree else {
         return None;
     };
-    match t {
-        "worktree-name" => w.name.clone(),
-        "worktree-branch" => w.branch.clone(),
+    match kind {
+        Kind::WorktreeName => w.name.clone(),
+        Kind::WorktreeBranch => w.branch.clone(),
         _ => w.original_branch.clone(),
     }
 }

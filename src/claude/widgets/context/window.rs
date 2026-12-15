@@ -1,17 +1,11 @@
 // 上下文窗口：stdin context_window 的归一化指标、模型标识与窗口大小推断（原版 context-window.ts、model-context.ts）。
 
-use crate::claude::fmt;
+use crate::claude::fmt::{self, is_js_space, js_trim};
 use crate::claude::status::{CurrentUsage, ModelField, StatusJson, Usage};
-use crate::claude::widgets::common::{is_js_space, js_trim};
 
 const DEFAULT_CONTEXT_WINDOW_SIZE: f64 = 200_000.0;
 const USABLE_CONTEXT_RATIO: f64 = 0.8;
 const FALLBACK_ENV: &str = "CCSTATUSLINE_CONTEXT_SIZE_FALLBACK";
-
-/// JS `Math.min(a, b)`：任一为 NaN 时结果为 NaN
-pub fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
-}
 
 fn non_negative(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite()).map(|x| x.max(0.0))
@@ -138,11 +132,7 @@ fn config_of(max_tokens: f64) -> ContextConfig {
 }
 
 fn fallback_window_size() -> f64 {
-    std::env::var_os(FALLBACK_ENV)
-        .filter(|v| !v.is_empty())
-        .and_then(|v| fmt::parse_int(&v.to_string_lossy()))
-        .filter(|n| *n > 0)
-        .map_or(DEFAULT_CONTEXT_WINDOW_SIZE, |n| n as f64)
+    fmt::positive_int_env(FALLBACK_ENV).map_or(DEFAULT_CONTEXT_WINDOW_SIZE, |n| n as f64)
 }
 
 pub fn context_config(model_identifier: Option<&str>, window_size: Option<f64>) -> ContextConfig {

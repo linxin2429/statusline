@@ -16,7 +16,7 @@
 | `reset-timer` | `BlockResetTimerWidget` | `brightBlue` | `重置: `（进度条模式 `重置 `） |
 | `weekly-reset-timer` | `WeeklyResetTimerWidget` | `brightBlue` | `周重置: `（进度条模式 `周重置 `） |
 
-`block-timer`（`BlockTimerWidget`）的渲染不在本文范围，但它参与本文的用量预取（见 3.2），并和 `reset-timer` 共用 5 小时窗口回退逻辑（见 6.1）。
+`block-timer`（`BlockTimerWidget`）的渲染不在本文范围，但它参与本文的用量预取（见 3.2），并和 `reset-timer` 共用 5 小时窗口回退逻辑（见 6.1）。Rust 实现把它归入 usage 组，与 `reset-timer` 用同一个 5 小时窗口函数。
 
 所有 widget 都 `supportsRawValue() = true`、`supportsColors() = true`。颜色、背景、粗体、padding、分隔符由通用渲染器处理，本文 widget 只返回纯文本或 `null`（`null` 表示不显示该 widget）。
 
@@ -687,6 +687,7 @@ return fmt(formatUsageDuration(window.remainingMs, compact));
   - curl 失败、非 200/429、200 空响应体 → `api-error`。
 - 代理 CONNECT 非 200 时的回放行为（4.4 末尾）不必复现。
 - 缓存与锁的写入格式要与原版一致，原版和 Rust 版可能在同一台机器上交替运行。
+- 四个限额窗口（5 小时、7 天、7 天 Sonnet、7 天 Opus）用一张窗口表描述：缓存键对（如 `sessionUsage`/`sessionResetAt`）、API 与 rate_limits 中的窗口键（如 `five_hour`）和窗口时长。缓存读写、API 解析、rate_limits 转换和合并都按表的顺序逐个窗口处理，再处理 5 个超额字段，所以 `usage.json` 的键顺序与原版相同。
 - f64 运算顺序保持原样（例如 remaining 先各自除 100），否则货币和百分比的边界值会不同。
 
 ## 10. 覆盖的 src 模块

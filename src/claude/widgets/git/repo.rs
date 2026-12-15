@@ -1,17 +1,18 @@
-// 仓库数据：在 stdin 指定的目录执行 git，解析出各 widget 需要的结果，按 gitCacheTtlSeconds 缓存。
+// 仓库数据：在指定目录执行 git，解析出各 widget 需要的结果，按 TTL 缓存。渲染与 git-review 后台刷新共用。
 //
-// 缓存放在 $HOME/.cache/statusline/git/<sha256(cwd) 前 16 位>.json，只保存解析后的小结果。
+// 持久缓存放在 `<cache_dir>/git/<sha256(cwd) 前 16 位>.json`，只保存解析后的小结果；没有 cache_dir 时不读写磁盘。
 // 失效规则与原版相同：gitdir 下 HEAD 或 index 的 mtime 变化即全部失效；TTL 为 0 时只按 mtime 失效。
-// 配置里有文件状态类 widget 时，分支、领先落后和冲突数都从同一次 `git status --porcelain=v2 --branch -z` 取得。
+// 有文件状态类 widget 时（status_planned），分支、领先落后和冲突数都从同一次 `git status --porcelain=v2 --branch -z` 取得。
 
 use super::remote::{RemoteInfo, parse_remote_url};
 use crate::claude::cache;
-use crate::claude::context::{RenderContext, RenderError};
+use crate::claude::context::RenderError;
+use crate::claude::fmt::{is_js_line_terminator, is_js_space};
 use crate::claude::paths;
-use crate::claude::widgets::common::{is_js_space, resolve_cwd};
+use crate::claude::widgets::common::{Sep, count_before_word};
 use crate::sys;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -23,18 +24,6 @@ use std::time::Duration;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_VERSION: u8 = 2;
 type Query<T> = Result<T, RenderError>;
-
-/// 需要逐文件状态的 widget：出现任意一个时改用 `git status` 一次取得分支、领先落后与冲突数
-const STATUS_WIDGETS: [&str; 8] = [
-    "git-staged-files",
-    "git-unstaged-files",
-    "git-untracked-files",
-    "git-clean-status",
-    "git-status",
-    "git-staged",
-    "git-unstaged",
-    "git-untracked",
-];
 
 /// `git status --porcelain=v2 --branch -z` 的汇总
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -104,15 +93,6 @@ struct Persist {
     index: Stamp,
 }
 
-/// sha256 十六进制的前 16 位
-pub fn hash16(parts: &[&[u8]]) -> String {
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
 fn mtime(path: &Path) -> Stamp {
     fs::metadata(path).ok().map(|m| (m.mtime(), m.mtime_nsec()))
 }
@@ -126,10 +106,10 @@ fn read_git_file(path: &Path) -> Option<PathBuf> {
     }
     // `/^gitdir:\s*(.+)$/i`：冒号后的空白可以换行，路径本身必须在同一行
     let target = content[7..].trim_start_matches(is_js_space);
-    if target.is_empty() || target.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+    if target.is_empty() || target.contains(is_js_line_terminator) {
         return None;
     }
-    Some(paths::absolute(&path.parent()?.join(target)))
+    paths::absolute(&path.parent()?.join(target)).ok()
 }
 
 fn looks_like_git_dir(dir: &Path) -> bool {
@@ -155,7 +135,18 @@ fn discover_git_dir(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// 一次渲染内的仓库访问：每个查询最多执行一次 git，结果写回持久缓存（进程结束前统一写一次）
+/// [`Repo::open`] 的选项
+pub struct RepoOptions<'a> {
+    /// 缓存结果的有效期；0 表示只按 HEAD/index 的 mtime 失效
+    pub ttl_ms: f64,
+    /// 用一次 `git status` 取分支、领先落后与冲突数
+    pub status_planned: bool,
+    pub now_ms: i64,
+    /// 持久缓存的根目录；None 时不读写持久缓存
+    pub cache_dir: Option<&'a Path>,
+}
+
+/// 一次渲染（或一次后台刷新）内的仓库访问：每个查询最多执行一次 git，结果写回持久缓存（结束前统一写一次）
 pub struct Repo {
     /// git 子进程的工作目录（原字符串）；None 时用本进程的当前目录
     cwd: Option<String>,
@@ -171,9 +162,7 @@ pub struct Repo {
 }
 
 impl Repo {
-    /// `cache_dir` 为本程序的缓存目录，持久缓存放在其下的 `git/`；None 时不读写持久缓存
-    pub fn new(ctx: &RenderContext, cache_dir: Option<&Path>) -> Repo {
-        let cwd = resolve_cwd(ctx.data).map(str::to_string);
+    pub fn open(cwd: Option<String>, opts: RepoOptions) -> Repo {
         // git 在 chdir 后从物理路径向上查找仓库，这里同样先让操作系统解析符号链接与 `..`
         let dir = match &cwd {
             Some(c) => fs::canonicalize(c).ok(),
@@ -183,12 +172,10 @@ impl Repo {
         let dir = dir.filter(|d| d.is_dir());
         let git_dir = dir.as_deref().and_then(discover_git_dir);
         let runnable = dir.is_some() && (git_dir.is_some() || std::env::var_os("GIT_DIR").is_some());
-        let ttl = ctx.settings.git_cache_ttl_seconds;
-        let ttl_ms = if ttl.is_finite() { ttl.clamp(0.0, 60.0) * 1000.0 } else { 5000.0 };
-        let persist = match (&dir, &git_dir, cache_dir) {
+        let persist = match (&dir, &git_dir, opts.cache_dir) {
             (Some(d), Some(g), Some(cache_dir)) if runnable => {
                 let key = cwd.clone().unwrap_or_else(|| d.to_string_lossy().into_owned());
-                let path = cache_dir.join(format!("git/{}.json", hash16(&[key.as_bytes()])));
+                let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
                 Some(Persist { path, key, head: mtime(&g.join("HEAD")), index: mtime(&g.join("index")) })
             }
             _ => None,
@@ -197,14 +184,35 @@ impl Repo {
         Repo {
             cwd,
             runnable,
-            status_planned: STATUS_WIDGETS.iter().any(|t| ctx.settings.has_widget(t)),
-            ttl_ms,
-            now_ms: ctx.now_ms,
+            status_planned: opts.status_planned,
+            ttl_ms: opts.ttl_ms,
+            now_ms: opts.now_ms,
             persist,
             entries: RefCell::new(entries),
             remotes: OnceCell::new(),
             dirty: Cell::new(dirty),
         }
+    }
+
+    /// git 的工作目录：打开时给出的原字符串，否则本进程的当前目录（不可用时为空串）
+    pub fn cwd(&self) -> Cow<'_, str> {
+        match &self.cwd {
+            Some(c) => Cow::Borrowed(c),
+            None => Cow::Owned(std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
+        }
+    }
+
+    /// git-review 缓存的引用：当前分支 `branch:<名字>`，detached HEAD 时为 `head:<短 sha>`
+    pub fn review_ref(&self) -> Query<String> {
+        Ok(match self.branch()? {
+            Some(branch) => format!("branch:{branch}"),
+            None => format!("head:{}", self.short_sha()?.ok_or_else(|| RenderError::new("无法确定 Git HEAD"))?),
+        })
+    }
+
+    /// `git remote get-url -- <name>`（含凭据的原始 URL，不缓存）；没有该远程时为 None
+    pub fn remote_url(&self, name: &str) -> Query<Option<String>> {
+        self.git_text(&["remote", "get-url", "--", name]).map(nonempty)
     }
 
     fn cached<T: Clone>(&self, slot: fn(&mut Entries) -> &mut Option<Timed<T>>, compute: impl FnOnce() -> Query<T>) -> Query<T> {
@@ -227,7 +235,7 @@ impl Repo {
         if let Some(c) = &self.cwd {
             cmd.current_dir(c);
         }
-        let opts = sys::Options { timeout: Some(GIT_TIMEOUT), stderr: true, ..sys::Options::default() };
+        let opts = sys::Options { stderr: true, ..sys::Options::timeout(GIT_TIMEOUT) };
         let failure = |reason: String| RenderError::new(format!("git {} 失败: {reason}", args.join(" ")));
         let exit = sys::run(&mut cmd, &opts, sink).map_err(|e| failure(e.to_string()))?;
         if exit.status.success() {
@@ -235,6 +243,7 @@ impl Repo {
         }
         let err = String::from_utf8_lossy(&exit.stderr);
         let absent = match args {
+            ["remote", "get-url", ..] => err.contains("No such remote"),
             ["status" | "remote", ..] | ["rev-parse", "--is-inside-work-tree", ..] => {
                 err.contains("not a git repository") || err.contains("must be run in a work tree")
             }
@@ -251,14 +260,15 @@ impl Repo {
         if absent { Ok(false) } else { Err(failure(exit.status.to_string())) }
     }
 
+    /// 去掉结尾空白的 stdout；已知的缺失状态为空串
     fn git_text(&self, args: &[&str]) -> Query<String> {
         let mut bytes = Vec::new();
         if !self.run_git(args, &mut |chunk| bytes.extend_from_slice(chunk))? {
             return Ok(String::new());
         }
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.trim_end_matches(is_js_space);
-        Ok(text.to_string())
+        let mut text = sys::lossy_text(bytes);
+        text.truncate(text.trim_end_matches(is_js_space).len());
+        Ok(text)
     }
 
     /// cwd 是否在 git 工作树内
@@ -402,7 +412,7 @@ fn load_entries(p: &Persist) -> (Entries, bool) {
     }
 }
 
-pub(super) const BRANCH_ARGS: &[&str] = &["branch", "--show-current"];
+const BRANCH_ARGS: &[&str] = &["branch", "--show-current"];
 
 fn nonempty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
@@ -498,25 +508,10 @@ fn parse_ahead_behind(s: &str) -> Option<(i64, i64)> {
     Some((crate::claude::fmt::parse_int(parts[0])?, crate::claude::fmt::parse_int(parts[1])?))
 }
 
-/// `/(\d+)\s+<word>/` 的数字，没有时为 0
-fn count_before(stat: &str, word: &str) -> u64 {
-    for (i, _) in stat.match_indices(word) {
-        let before = &stat[..i];
-        let digits_end = before.trim_end_matches(is_js_space);
-        if digits_end.len() == before.len() {
-            continue;
-        }
-        let digits = &digits_end[digits_end.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
-        if !digits.is_empty() {
-            return digits.parse().unwrap_or(u64::MAX);
-        }
-    }
-    0
-}
-
-/// `diff --shortstat` 的 (新增行, 删除行)
+/// `diff --shortstat` 的 (新增行, 删除行)：`/(\d+)\s+insertion/` 与 `/(\d+)\s+deletion/` 的数字，没有时为 0
 fn parse_shortstat(stat: &str) -> (u64, u64) {
-    (count_before(stat, "insertion"), count_before(stat, "deletion"))
+    let count = |word| count_before_word(stat, word, Sep::AnySpace).map_or(0, |d| d.parse().unwrap_or(u64::MAX));
+    (count("insertion"), count("deletion"))
 }
 
 /// `ls-files --unmerged` 中不同路径的个数
@@ -608,34 +603,43 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         );
         assert_eq!(parse_probe(Some("true\n/r\n.git")), Probe { inside: true, toplevel: Some("/r".into()), git_dir: Some(".git".into()) });
         assert_eq!(parse_probe(Some("false")), Probe::default());
-        assert_eq!(hash16(&[b"abc"]), "ba7816bf8f01cfea");
     }
 
-    /// 持久缓存：TTL 内命中；HEAD 或 index 的 mtime 变化即整份失效；TTL 为 0 时不按时间过期
-    #[test]
-    fn persistent_cache() {
-        use crate::claude::widgets::testing::{Fixture, NOW_MS};
-        use std::time::{Duration, SystemTime};
-        let dir = crate::sys::testing::temp_dir("git-persist");
+    /// 在 `dir/work` 建一个有一次提交的仓库，返回工作目录
+    fn init_repo(dir: &Path, extra: &str) -> PathBuf {
         let work = dir.join("work");
-        let cache_dir = dir.join("cache");
         fs::create_dir_all(&work).unwrap();
+        let script =
+            format!("git init -q -b main . && echo hi > a && git add a && git -c user.name=t -c user.email=t@e commit -q -m init {extra}");
         let setup = Command::new("sh")
-            .args(["-c", "git init -q -b main . && echo hi > a && git add a && git -c user.name=t -c user.email=t@e commit -q -m init"])
+            .args(["-c", &script])
             .current_dir(&work)
             .envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")])
             .status()
             .unwrap();
         assert!(setup.success());
+        work
+    }
+
+    fn options(cache_dir: Option<&Path>, ttl_ms: f64, status_planned: bool, now_ms: i64) -> RepoOptions<'_> {
+        RepoOptions { ttl_ms, status_planned, now_ms, cache_dir }
+    }
+
+    /// 持久缓存：TTL 内命中；HEAD 或 index 的 mtime 变化即整份失效；TTL 为 0 时不按时间过期
+    #[test]
+    fn persistent_cache() {
+        use crate::claude::widgets::testing::NOW_MS;
+        use std::time::{Duration, SystemTime};
+        let dir = crate::testing::TempDir::new("git-persist");
+        let work = init_repo(&dir, "");
+        let cache_dir = dir.join("cache");
         let cwd = work.to_str().unwrap();
-        let stdin = serde_json::json!({ "cwd": cwd }).to_string();
-        let sha = |ttl: u32, now: i64| {
-            let f = Fixture::with_settings(&stdin, &format!(r#"{{"gitCacheTtlSeconds":{ttl}}}"#));
-            let ctx = RenderContext::new(&f.data, &f.settings, None, now);
-            Repo::new(&ctx, Some(&cache_dir)).short_sha().unwrap().unwrap()
+        let sha = |ttl_s: u32, now: i64| {
+            let opts = options(Some(&cache_dir), ttl_s as f64 * 1000.0, false, now);
+            Repo::open(Some(cwd.to_string()), opts).short_sha().unwrap().unwrap()
         };
         // 把缓存里的 sha 换成标记值：读到标记说明命中缓存
-        let path = cache_dir.join(format!("git/{}.json", hash16(&[cwd.as_bytes()])));
+        let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[cwd.as_bytes()])));
         let seed = || {
             let mut file: CacheFile = cache::load(&path).unwrap();
             file.entries.sha = Some(Timed { at: NOW_MS, v: Some("cached".into()) });
@@ -660,17 +664,61 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         assert_eq!(sha(0, NOW_MS), "cached");
         touch("index");
         assert_eq!(sha(0, NOW_MS), real);
-        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 没有 cache_dir 时不读写持久缓存（后台刷新用）；有 cache_dir 时只写在它下面
+    #[test]
+    fn no_cache_dir_writes_nothing() {
+        let dir = crate::testing::TempDir::new("git-no-cache");
+        let work = init_repo(&dir, "&& git remote add origin https://user:secret@github.com/o/r.git");
+        let cwd = Some(work.to_string_lossy().into_owned());
+        let repo = Repo::open(cwd.clone(), options(None, 0.0, false, 0));
+        assert!(repo.persist.is_none());
+        assert_eq!(repo.review_ref().unwrap(), "branch:main");
+        assert_eq!(repo.remote_url("origin").unwrap().as_deref(), Some("https://user:secret@github.com/o/r.git"));
+        assert_eq!(repo.remote_url("missing").unwrap(), None);
+        drop(repo);
+        let cache_dir = dir.join("cache");
+        let repo = Repo::open(cwd, options(Some(&cache_dir), 0.0, false, 0));
+        repo.remote_url("origin").unwrap();
+        repo.short_sha().unwrap();
+        drop(repo);
+        let written: Vec<_> = fs::read_dir(cache_dir.join("git")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(written.len(), 1);
+        // 远程原始 URL 不进入持久缓存
+        assert!(!fs::read_to_string(&written[0]).unwrap().contains("secret"));
+        assert!(
+            Repo::open(Some(dir.join("missing").to_string_lossy().into_owned()), options(None, 0.0, false, 0))
+                .remote_url("origin")
+                .is_err()
+        );
+    }
+
+    /// 渲染端（可能用 git status 取分支）与后台刷新端（不用）算出的 review 引用一致，因而缓存路径一致
+    #[test]
+    fn review_ref_same_for_renderer_and_refresher() {
+        let dir = crate::testing::TempDir::new("git-review-ref");
+        let work = init_repo(&dir, "&& git checkout -q -b feature/x");
+        let cwd = Some(work.to_string_lossy().into_owned());
+        let refs = |cwd: &Option<String>| {
+            [true, false].map(|status_planned| Repo::open(cwd.clone(), options(None, 5000.0, status_planned, 0)).review_ref().unwrap())
+        };
+        assert_eq!(refs(&cwd), ["branch:feature/x", "branch:feature/x"]);
+        Command::new("git").args(["checkout", "-q", "--detach"]).current_dir(&work).status().unwrap();
+        let [a, b] = refs(&cwd);
+        assert_eq!(a, b);
+        assert!(a.starts_with("head:") && a.len() == "head:".len() + 7, "{a}");
+        let repo = Repo::open(cwd, options(None, 0.0, false, 0));
+        assert_eq!(repo.cwd(), work.to_string_lossy());
     }
 
     #[test]
     fn git_file_pointer() {
-        let dir = std::env::temp_dir().join(format!("statusline-gitfile-{}", std::process::id()));
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join(".git"), "  GitDir:  ../store/g \n").unwrap();
-        assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g"))));
-        fs::write(dir.join(".git"), "gitdir: a\nextra").unwrap();
+        let dir = crate::testing::TempDir::new("gitfile");
+        fs::create_dir(dir.join("sub")).unwrap();
+        dir.write(".git", "  GitDir:  ../store/g \n");
+        assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g")).unwrap()));
+        dir.write(".git", "gitdir: a\nextra");
         assert_eq!(discover_git_dir(&dir), None);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

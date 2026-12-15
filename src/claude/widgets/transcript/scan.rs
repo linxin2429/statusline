@@ -1,18 +1,17 @@
 // transcript 统计的增量计算。transcript 只追加，每个文件的聚合状态连同已处理到的偏移保存在
-// $HOME/.cache/statusline/<dir>/<路径哈希>.json，下次只解析新增的完整行。文件被替换、截短或改写
+// <cache_root>/<dir>/<路径哈希>.json（`cache::Incremental`），下次只解析新增的完整行。文件被替换、截短或改写
 // （inode、大小、偏移前 64 字节的指纹对不上）时从头扫描。末尾没有换行的行只计入本次结果，不写入缓存。
 
 use super::entry::{Entry, Kind, Stop};
 use super::jsonl;
-use crate::claude::cache::{self, Progress, fnv1a};
-use crate::claude::context::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
+use super::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
+use crate::claude::cache::Incremental;
 use crate::claude::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 缓存格式版本，结构变化时递增
 const VERSION: u32 = 2;
@@ -32,25 +31,6 @@ pub trait Sink: Default + Clone + Serialize + DeserializeOwned {
     fn compact(&mut self) {}
 }
 
-#[derive(Deserialize)]
-struct CacheFile<S> {
-    v: u32,
-    progress: Progress,
-    state: S,
-}
-
-#[derive(Serialize)]
-struct CacheFileRef<'a, S> {
-    v: u32,
-    progress: Progress,
-    state: &'a S,
-}
-
-/// 缓存文件位置：`<cache_root>/<DIR>/<路径哈希>.json`
-fn cache_file<S: Sink>(cache_root: &Path, abs: &Path) -> PathBuf {
-    cache_root.join(S::DIR).join(format!("{:016x}.json", fnv1a(abs.as_os_str().as_bytes())))
-}
-
 /// 增量扫描 path，缓存放在 cache_root 下。文件不存在、不是普通文件或读取出错时为 None
 /// （原版捕获异常后按无数据处理）。文件按原路径交给操作系统解析（`..` 跟在符号链接后时与字面规范化结果不同）；
 /// 字面规范化的路径只用作缓存键，缓存另外校验 inode 与内容指纹
@@ -60,12 +40,9 @@ pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
     if !meta.is_file() {
         return None;
     }
-    let abs = paths::absolute(path);
-    let path_str = abs.to_string_lossy();
-    let cache_path = cache_file::<S>(cache_root, &abs);
-    let cached = cache::load::<CacheFile<S>>(&cache_path);
-    let resume = cached.filter(|c| c.v == VERSION && c.progress.matches(&path_str, &file, &meta));
-    let (mut state, start) = resume.map_or_else(|| (S::default(), 0), |c| (c.state, c.progress.offset));
+    let abs = paths::absolute(path).ok()?;
+    let inc = Incremental::new(cache_root, S::DIR, &abs, &file, &meta, VERSION);
+    let (start, mut state) = inc.resume::<S>().unwrap_or_default();
     let mut committed = start;
     // 末尾不完整的行计入前的状态，即写入缓存的状态
     let mut before_partial: Option<S> = None;
@@ -81,18 +58,11 @@ pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
     });
     read.ok()?;
     state.compact();
-    if committed != start {
-        let mut saved = before_partial;
-        if let Some(s) = saved.as_mut() {
-            s.compact();
-        }
-        let record = CacheFileRef {
-            v: VERSION,
-            progress: Progress::new(path_str.into_owned(), &file, &meta, committed).ok()?,
-            state: saved.as_ref().unwrap_or(&state),
-        };
-        cache::store(&cache_path, &record);
+    let mut saved = before_partial;
+    if let Some(s) = saved.as_mut() {
+        s.compact();
     }
+    inc.commit(start, committed, saved.as_ref().unwrap_or(&state)).ok()?;
     Some(state)
 }
 
@@ -473,6 +443,7 @@ impl Sink for SubagentState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use std::fs;
 
     fn feed_all<S: Sink>(lines: &str) -> S {
@@ -561,10 +532,9 @@ mod tests {
 
     #[test]
     fn incremental_scan_matches_full_scan() {
-        let home = std::env::temp_dir().join(format!("statusline-scan-{}", std::process::id()));
+        let home = TempDir::new("scan");
         let root = home.join("cache");
         let path = home.join("t.jsonl");
-        fs::create_dir_all(&home).unwrap();
         let lines = [
             r#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","toolUseResult":{"agentId":"a1"}}"#,
             r#"{"type":"assistant","timestamp":"2026-01-01T00:00:10.000Z","message":{"usage":{"input_tokens":5,"output_tokens":7},"stop_reason":"end_turn"}}"#,
@@ -572,7 +542,6 @@ mod tests {
             r#"{"type":"user","timestamp":"2026-01-01T00:01:00.000Z"}"#,
             r#"{"type":"assistant","timestamp":"2026-01-01T00:01:30.000Z","message":{"usage":{"input_tokens":1,"output_tokens":2},"stop_reason":null}}"#,
         ];
-        let cache_path = cache_file::<MainState>(&root, &path);
         let full = format!("{}\n", lines.join("\n"));
         let mut written = String::new();
         let mut last = None;
@@ -597,8 +566,10 @@ mod tests {
         let last = last.unwrap();
         assert_eq!(last.agents.iter().collect::<Vec<_>>(), ["a1"]);
         assert_eq!(last.compaction().count, 1);
-        let cached: CacheFile<MainState> = cache::load(&cache_path).unwrap();
-        assert_eq!(cached.progress.offset, written.len() as u64);
+        let file = File::open(&path).unwrap();
+        let meta = file.metadata().unwrap();
+        let resumed = Incremental::new(&root, MainState::DIR, &path, &file, &meta, VERSION).resume::<MainState>();
+        assert_eq!(resumed.map(|r| r.0), Some(written.len() as u64));
         let duration = |s: &MainState| speed_collection(&[&s.speed], &[]).session_average.total_duration_ms;
         assert_eq!(duration(&last), 40000.0);
         // 同样长度但改写了内容（结尾附近）、以及截短后都从头扫描
@@ -609,13 +580,12 @@ mod tests {
         assert_eq!(duration(&scan(&path, &root).unwrap()), 0.0);
         assert!(scan::<MainState>(&home.join("missing.jsonl"), &root).is_none());
         assert!(scan::<MainState>(&home, &root).is_none());
-        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
     fn path_resolved_by_os() {
         // link/../t.jsonl：操作系统解析到 real/t.jsonl，字面规范化会得到另一个 t.jsonl
-        let home = std::env::temp_dir().join(format!("statusline-scan-link-{}", std::process::id()));
+        let home = TempDir::new("scan-link");
         let root = home.join("cache");
         fs::create_dir_all(home.join("real/sub")).unwrap();
         std::os::unix::fs::symlink(home.join("real/sub"), home.join("link")).unwrap();
@@ -629,6 +599,5 @@ mod tests {
             let s: MainState = scan(&home.join("t.jsonl"), &root).unwrap();
             assert_eq!(s.token_metrics().input_tokens, 5.0);
         }
-        fs::remove_dir_all(&home).unwrap();
     }
 }

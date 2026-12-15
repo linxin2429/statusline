@@ -7,129 +7,91 @@ mod files;
 mod session_name;
 mod url;
 
-use crate::claude::context::{RenderContext, RenderError, WidgetResult, lazy};
-use crate::claude::fmt;
+use crate::claude::context::{RenderContext, RenderError, lazy};
+use crate::claude::fmt::{self, first_unit, js_trim};
 use crate::claude::hyperlink;
 use crate::claude::paths;
 use crate::claude::settings::Item;
 use crate::claude::skills::{self, SkillsMetrics};
-use crate::claude::widgets::common::{self, js_trim};
-use serde_json::Value;
+use crate::claude::widgets::common;
 use std::cell::OnceCell;
 use std::path::Path;
+
+kinds! {
+    pub enum Kind {
+        CurrentWorkingDir = "current-working-dir", "blue";
+        CustomCommand = "custom-command", "white";
+        Link = "link", "cyan";
+        ClaudeSessionId = "claude-session-id", "cyan";
+        ClaudeAccountEmail = "claude-account-email", "blue";
+        SandboxStatus = "sandbox-status", "green";
+        SessionName = "session-name", "cyan";
+        FreeMemory = "free-memory", "cyan";
+        Skills = "skills", "magenta";
+        VimMode = "vim-mode", "green";
+        VoiceStatus = "voice-status", "magenta";
+        RemoteControlStatus = "remote-control-status", "blue";
+    }
+}
+
+/// 分层 settings 中一次读出的开关：sandbox、voice
+const SETTINGS_KEYS: [&str; 2] = ["sandbox", "voice"];
 
 /// 本组在一次渲染内的缓存：同类 widget 出现多次时只读一次文件
 #[derive(Default)]
 pub struct State {
     session_title: OnceCell<Option<String>>,
     account_email: OnceCell<Option<String>>,
-    sandbox: OnceCell<Option<bool>>,
-    voice: OnceCell<Option<bool>>,
+    /// 按 SETTINGS_KEYS 的顺序
+    settings_flags: OnceCell<[Option<bool>; 2]>,
     remote_control: OnceCell<Option<bool>>,
+    /// [`skills_metrics`]；None 表示 stdin 没有 session_id
+    skills: OnceCell<Option<SkillsMetrics>>,
 }
 
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    Ok(match item.widget_type.as_str() {
-        "session-name" => session_name(item, ctx)?,
-        "claude-session-id" => ctx.data.session_id().map_or_else(String::new, |id| common::raw_or_labeled(item, "会话 ID: ", id)),
-        "claude-account-email" => {
-            let email = ctx.misc.account_email.get_or_init(files::account_email);
-            email.as_deref().map_or_else(String::new, |e| common::raw_or_labeled(item, "账户: ", e))
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    use Kind::*;
+    let st = &ctx.widgets.misc;
+    Ok(match kind {
+        SessionName => session_name(item, ctx)?,
+        ClaudeSessionId => ctx.data.session_id().map(|id| common::raw_or_labeled(item, "会话 ID: ", id)),
+        ClaudeAccountEmail => {
+            let email = st.account_email.get_or_init(|| files::account_email(&paths::claude_json_path(), &ctx.cache_dir));
+            email.as_deref().map(|e| common::raw_or_labeled(item, "账户: ", e))
         }
-        "skills" => skills_text(item, skills_metrics(ctx)),
-        "vim-mode" => vim_mode(item, ctx),
-        "sandbox-status" => {
-            let enabled = *lazy(&ctx.misc.sandbox, || Ok(files::layered_enabled(settings_cwd(ctx), "sandbox")))?;
-            enabled.map_or_else(String::new, |e| sandbox_text(e, item))
+        Skills => Some(skills_text(item, skills_metrics(ctx))),
+        VimMode => vim_mode(item, ctx),
+        SandboxStatus => settings_flag(ctx, 0).map(|e| sandbox_text(e, item)),
+        VoiceStatus => settings_flag(ctx, 1).map(|e| voice_text(e, item)),
+        RemoteControlStatus => {
+            let enabled = *st.remote_control.get_or_init(|| ctx.data.session_id().and_then(files::remote_control_enabled));
+            enabled.map(|e| remote_text(e, item))
         }
-        "voice-status" => {
-            let enabled = *lazy(&ctx.misc.voice, || Ok(files::layered_enabled(settings_cwd(ctx), "voice")))?;
-            enabled.map_or_else(String::new, |e| voice_text(e, item))
-        }
-        "remote-control-status" => {
-            let enabled = *lazy(&ctx.misc.remote_control, || Ok(ctx.data.session_id().and_then(files::remote_control_enabled)))?;
-            enabled.map_or_else(String::new, |e| remote_text(e, item))
-        }
-        "free-memory" => {
+        FreeMemory => {
             let (used, total) = memory_usage()?;
-            common::raw_or_labeled(item, "内存: ", &format!("{}/{}", format_bytes(used), format_bytes(total)))
+            Some(common::raw_or_labeled(item, "内存: ", &format!("{}/{}", format_bytes(used), format_bytes(total))))
         }
-        "current-working-dir" => current_working_dir(item, ctx),
-        "link" => link(item),
-        "custom-command" => command::render(item, ctx.data),
-        other => unreachable!("misc 组不含类型 {other}"),
+        CurrentWorkingDir => current_working_dir(item, ctx),
+        Link => Some(link(item)),
+        CustomCommand => Some(command::render(item, ctx.data)),
     })
 }
 
 /// 本会话的技能使用统计（`--hook` 写入的记录）；stdin 没有 session_id 时为 None
-pub fn skills_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SkillsMetrics> {
-    ctx.shared.skills.get_or_init(|| ctx.data.session_id().map(skills::get_skills_metrics)).as_ref()
-}
-
-// ---------- JS 语义的小工具 ----------
-
-/// JS 真值判断
-fn js_truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
-/// JS `String(value)`
-fn js_to_string(v: &Value) -> String {
-    match v {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => fmt::num(n.as_f64().unwrap_or(f64::NAN)),
-        Value::String(s) => s.clone(),
-        // Array.prototype.join：null 元素转为空串
-        Value::Array(items) => {
-            items.iter().map(|i| if i.is_null() { String::new() } else { js_to_string(i) }).collect::<Vec<_>>().join(",")
-        }
-        Value::Object(_) => "[object Object]".to_string(),
-    }
-}
-
-/// JS `s.substring(0, n)`：按 UTF-16 code unit 截取（n 向零取整，负数按 0）；切开的代理对输出为 U+FFFD
-fn utf16_truncate(s: &str, n: f64) -> String {
-    let limit = if n > 0.0 { n.trunc() } else { 0.0 };
-    let mut units = 0.0;
-    let mut out = String::new();
-    for c in s.chars() {
-        let len = c.len_utf16() as f64;
-        if units + len > limit {
-            if units < limit {
-                out.push('\u{FFFD}');
-            }
-            break;
-        }
-        units += len;
-        out.push(c);
-    }
-    out
-}
-
-/// JS `s[0]`（第一个 UTF-16 code unit；非 BMP 字符的高代理项输出为 U+FFFD）
-fn first_unit(s: &str) -> String {
-    match s.chars().next() {
-        Some(c) if c.len_utf16() == 1 => c.to_string(),
-        Some(_) => "\u{FFFD}".to_string(),
-        None => String::new(),
-    }
+fn skills_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SkillsMetrics> {
+    ctx.widgets.misc.skills.get_or_init(|| ctx.data.session_id().map(skills::get_skills_metrics)).as_ref()
 }
 
 // ---------- session-name ----------
 
-fn session_name(item: &Item, ctx: &RenderContext) -> WidgetResult {
+fn session_name(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
     let Some(path) = ctx.data.transcript_path() else {
-        return Ok(String::new());
+        return Ok(None);
     };
-    let title = lazy(&ctx.misc.session_title, || session_name::latest_title(path).map_err(RenderError::from))?;
-    Ok(title.as_deref().map_or_else(String::new, |t| common::raw_or_labeled(item, "会话: ", t)))
+    let title = lazy(&ctx.widgets.misc.session_title, || {
+        session_name::latest_title(Path::new(path), &ctx.cache_dir).map_err(|e| RenderError::new(e.to_string()))
+    })?;
+    Ok(title.as_deref().map(|t| common::raw_or_labeled(item, "会话: ", t)))
 }
 
 // ---------- skills ----------
@@ -169,10 +131,8 @@ fn skills_text(item: &Item, metrics: Option<&SkillsMetrics>) -> String {
 
 // ---------- vim-mode ----------
 
-fn vim_mode(item: &Item, ctx: &RenderContext) -> String {
-    let Some(Some(mode)) = ctx.data.vim.as_ref().map(|v| v.as_ref().and_then(|v| v.mode.as_deref())) else {
-        return String::new();
-    };
+fn vim_mode(item: &Item, ctx: &RenderContext) -> Option<String> {
+    let mode = ctx.data.vim.as_ref()?.as_ref()?.mode.as_deref()?;
     let format = pick_format(item, &["icon-dash-letter", "icon-letter", "icon", "letter", "word"]);
     let nerd_font = matches!(format, "icon-dash-letter" | "icon-letter" | "icon") && item.metadata_flag("nerdFont");
     let icon = if nerd_font { "\u{E62B}" } else { "v" };
@@ -181,13 +141,13 @@ fn vim_mode(item: &Item, ctx: &RenderContext) -> String {
         "INSERT" => "I".to_string(),
         _ => first_unit(mode),
     };
-    match format {
+    Some(match format {
         "icon-dash-letter" => format!("{icon}-{letter}"),
         "icon-letter" => format!("{icon} {letter}"),
         "icon" => icon.to_string(),
         "letter" => letter,
         _ => mode.to_string(),
-    }
+    })
 }
 
 // ---------- sandbox / voice / remote-control ----------
@@ -200,6 +160,11 @@ fn settings_cwd<'c>(ctx: &'c RenderContext) -> &'c Path {
         .flatten()
         .find(|s| !js_trim(s).is_empty())
         .map_or(Path::new("."), Path::new)
+}
+
+/// 分层 settings 中 `SETTINGS_KEYS[i].enabled`；第一次用到时一并读出所有开关
+fn settings_flag(ctx: &RenderContext, i: usize) -> Option<bool> {
+    ctx.widgets.misc.settings_flags.get_or_init(|| files::layered_enabled(settings_cwd(ctx), &SETTINGS_KEYS))[i]
 }
 
 fn pick_format<'a>(item: &'a Item, formats: &[&'static str]) -> &'a str {
@@ -304,13 +269,8 @@ fn memory_usage() -> Result<(u64, u64), RenderError> {
     let (total, free) = match (total, free) {
         (Some(t), Some(f)) => (t, f),
         _ => {
-            // SAFETY: sysinfo 只填充传入的结构体
-            let mut si: libc::sysinfo = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sysinfo(&mut si) } != 0 {
-                return Err(RenderError::new(format!("sysinfo: {}", std::io::Error::last_os_error())));
-            }
-            let unit = si.mem_unit as u64;
-            (total.unwrap_or(si.totalram as u64 * unit), free.unwrap_or(si.freeram as u64 * unit))
+            let (sys_total, sys_free) = crate::sys::system_memory().map_err(|e| RenderError::new(format!("sysinfo: {e}")))?;
+            (total.unwrap_or(sys_total), free.unwrap_or(sys_free))
         }
     };
     Ok((total.saturating_sub(free), total))
@@ -380,10 +340,8 @@ fn abbreviate_home(path: &str, home: &str) -> String {
     }
 }
 
-fn current_working_dir(item: &Item, ctx: &RenderContext) -> String {
-    let Some(cwd) = ctx.data.cwd.as_deref().filter(|c| !c.is_empty()) else {
-        return String::new();
-    };
+fn current_working_dir(item: &Item, ctx: &RenderContext) -> Option<String> {
+    let cwd = ctx.data.cwd.as_deref().filter(|c| !c.is_empty())?;
     let home = paths::home_dir();
     let home = home.to_string_lossy();
     let display = if item.metadata_flag("fishStyle") {
@@ -402,8 +360,8 @@ fn current_working_dir(item: &Item, ctx: &RenderContext) -> String {
         }
         display
     };
-    let prefix = common::symbol_prefix(item, "");
-    if item.raw_value() { format!("{prefix}{display}") } else { format!("{prefix}cwd: {display}") }
+    let text = if item.raw_value() { display } else { format!("cwd: {display}") };
+    Some(common::with_symbol(common::symbol(item, ""), &text))
 }
 
 // ---------- link ----------
@@ -429,17 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn js_helpers() {
-        assert_eq!(js_to_string(&serde_json::json!([1, null, [2, 3], {"a": 1}])), "1,,2,3,[object Object]");
-        assert_eq!(js_to_string(&serde_json::json!(42.0)), "42");
-        assert!(!js_truthy(&serde_json::json!(0)) && js_truthy(&serde_json::json!([])) && !js_truthy(&serde_json::json!("")));
-        assert_eq!(utf16_truncate("中文字符测试", 2.0), "中文");
-        assert_eq!(utf16_truncate("a😀b", 2.0), "a\u{FFFD}");
-        assert_eq!(utf16_truncate("abc", -1.0), "");
-        assert_eq!(utf16_truncate("abcdef", 2.9), "ab");
-    }
-
-    #[test]
     fn session_id() {
         let f = Fixture::new(r#"{"session_id":"abc"}"#);
         assert_eq!(render_with(&f, r#"{"type":"claude-session-id"}"#), "会话 ID: abc");
@@ -460,7 +407,7 @@ mod tests {
     fn session_name_from_state() {
         let f = Fixture::new(r#"{"transcript_path":"/x/t.jsonl"}"#);
         let ctx = f.ctx();
-        ctx.misc.session_title.set(Some("标题".into())).unwrap();
+        ctx.widgets.misc.session_title.set(Some("标题".into())).unwrap();
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"session-name"}"#), &ctx).unwrap(), "会话: 标题");
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"session-name","rawValue":true}"#), &ctx).unwrap(), "标题");
     }
@@ -469,11 +416,11 @@ mod tests {
     fn account_email_from_state() {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.misc.account_email.set(Some("a@b.c".into())).unwrap();
+        ctx.widgets.misc.account_email.set(Some("a@b.c".into())).unwrap();
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"claude-account-email"}"#), &ctx).unwrap(), "账户: a@b.c");
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"claude-account-email","rawValue":true}"#), &ctx).unwrap(), "a@b.c");
         let ctx = f.ctx();
-        ctx.misc.account_email.set(None).unwrap();
+        ctx.widgets.misc.account_email.set(None).unwrap();
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"claude-account-email"}"#), &ctx).unwrap(), "");
     }
 
@@ -500,7 +447,7 @@ mod tests {
         // 通过注入共享数据走完整分派
         let f = Fixture::new(r#"{"session_id":"s"}"#);
         let ctx = f.ctx();
-        ctx.shared.skills.set(Some(m.clone())).unwrap();
+        ctx.widgets.misc.skills.set(Some(m.clone())).unwrap();
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"skills"}"#), &ctx).unwrap(), "技能: b");
     }
 

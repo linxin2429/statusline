@@ -1,7 +1,7 @@
 // gradient.ts：渐变色规格解析、OKLab 插值取色与按字符/按列着色。
 
 use super::ansi;
-use super::colors::ColorLevel;
+use super::colors::{ColorLevel, Sgr};
 use super::fmt;
 use super::width;
 
@@ -14,20 +14,21 @@ pub struct Rgb {
 
 const PREFIX: &str = "gradient:";
 
-const PRESETS: &[(&str, &[&str])] = &[
-    ("atlas", &["#feac5e", "#c779d0", "#4bc0c8"]),
-    ("cristal", &["#bdfff3", "#4ac29a"]),
-    ("teen", &["#77a1d3", "#79cbca", "#e684ae"]),
-    ("mind", &["#473b7b", "#3584a7", "#30d2be"]),
-    ("morning", &["#ff5f6d", "#ffc371"]),
-    ("vice", &["#5ee7df", "#b490ca"]),
-    ("passion", &["#f43b47", "#453a94"]),
-    ("fruit", &["#ff4e50", "#f9d423"]),
-    ("instagram", &["#833ab4", "#fd1d1d", "#fcb045"]),
-    ("retro", &["#3f51b1", "#5a55ae", "#7b5fac", "#8f6aae", "#a86aa4", "#cc6b8e", "#f18271", "#f3a469", "#f7c978"]),
-    ("summer", &["#fdbb2d", "#22c1c3"]),
-    ("rainbow", &["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff", "#ff0000"]),
-    ("pastel", &["#aee9d8", "#cdeeb0", "#f6f0a8", "#f7c8a8", "#f3aecb", "#c3b6f0", "#aee9d8"]),
+/// 预设名与逗号分隔的色标
+const PRESETS: &[(&str, &str)] = &[
+    ("atlas", "#feac5e,#c779d0,#4bc0c8"),
+    ("cristal", "#bdfff3,#4ac29a"),
+    ("teen", "#77a1d3,#79cbca,#e684ae"),
+    ("mind", "#473b7b,#3584a7,#30d2be"),
+    ("morning", "#ff5f6d,#ffc371"),
+    ("vice", "#5ee7df,#b490ca"),
+    ("passion", "#f43b47,#453a94"),
+    ("fruit", "#ff4e50,#f9d423"),
+    ("instagram", "#833ab4,#fd1d1d,#fcb045"),
+    ("retro", "#3f51b1,#5a55ae,#7b5fac,#8f6aae,#a86aa4,#cc6b8e,#f18271,#f3a469,#f7c978"),
+    ("summer", "#fdbb2d,#22c1c3"),
+    ("rainbow", "#ff0000,#ffff00,#00ff00,#00ffff,#0000ff,#ff00ff,#ff0000"),
+    ("pastel", "#aee9d8,#cdeeb0,#f6f0a8,#f7c8a8,#f3aecb,#c3b6f0,#aee9d8"),
 ];
 
 /// gradient.ts `isGradientSpec`
@@ -54,21 +55,31 @@ fn resolve_stop(stop: &str) -> Option<Rgb> {
     hex_to_rgb(stop)
 }
 
-/// `gradient:<预设名>` 或 `gradient:<色1>,<色2>…`（也可用 `-` 分隔），至少两个有效色标
-pub fn parse_gradient_spec(value: Option<&str>) -> Option<Vec<Rgb>> {
+/// 规格中依次出现的有效色标；`gradient:<预设名>` 或 `gradient:<色1>,<色2>…`（也可用 `-` 分隔）
+fn valid_stops(value: Option<&str>) -> Option<impl Iterator<Item = Rgb> + '_> {
     let body = fmt::js_trim(value?.strip_prefix(PREFIX)?);
     if body.is_empty() {
         return None;
     }
     let lower = body.to_lowercase();
-    let stops: Vec<Rgb> = match PRESETS.iter().find(|(name, _)| *name == lower) {
-        Some((_, preset)) => preset.iter().filter_map(|s| resolve_stop(s)).collect(),
-        None => {
-            let sep = if body.contains(',') { ',' } else { '-' };
-            body.split(sep).map(fmt::js_trim).filter(|s| !s.is_empty()).filter_map(resolve_stop).collect()
-        }
+    let (list, sep) = match PRESETS.iter().find(|(name, _)| *name == lower) {
+        Some((_, preset)) => (*preset, ','),
+        None => (body, if body.contains(',') { ',' } else { '-' }),
     };
+    Some(list.split(sep).map(fmt::js_trim).filter(|s| !s.is_empty()).filter_map(resolve_stop))
+}
+
+/// 渐变规格的全部色标，至少两个有效色标
+pub fn parse_gradient_spec(value: Option<&str>) -> Option<Vec<Rgb>> {
+    let stops: Vec<Rgb> = valid_stops(value)?.collect();
     if stops.len() >= 2 { Some(stops) } else { None }
+}
+
+/// 有效渐变规格（同 `parse_gradient_spec`）的第一个色标
+pub fn first_stop(value: &str) -> Option<Rgb> {
+    let mut stops = valid_stops(Some(value))?;
+    let first = stops.next()?;
+    stops.next().map(|_| first)
 }
 
 fn srgb_to_linear(channel: u8) -> f64 {
@@ -114,23 +125,6 @@ fn oklab_to_rgb(lab: Lab) -> Rgb {
     }
 }
 
-/// gradient.ts `sampleGradient`
-pub fn sample_gradient(stops: &[Rgb], t: f64) -> Rgb {
-    let Some(&first) = stops.first() else {
-        return Rgb { r: 0, g: 0, b: 0 };
-    };
-    if stops.len() == 1 {
-        return first;
-    }
-    let clamped = t.clamp(0.0, 1.0);
-    let scaled = clamped * (stops.len() - 1) as f64;
-    let lower = ((stops.len() - 2) as f64).min(scaled.floor()) as usize;
-    let fraction = scaled - lower as f64;
-    let a = rgb_to_oklab(stops[lower]);
-    let b = rgb_to_oklab(stops[lower + 1]);
-    oklab_to_rgb(Lab { l: a.l + (b.l - a.l) * fraction, a: a.a + (b.a - a.a) * fraction, b: a.b + (b.b - a.b) * fraction })
-}
-
 /// gradient.ts `rgbToAnsi256`
 pub fn rgb_to_ansi256(c: Rgb) -> u8 {
     if c.r == c.g && c.g == c.b {
@@ -146,86 +140,121 @@ pub fn rgb_to_ansi256(c: Rgb) -> u8 {
     (16.0 + 36.0 * q(c.r) + 6.0 * q(c.g) + q(c.b)) as u8
 }
 
-/// gradient.ts `gradientCodeAt`
-pub fn gradient_code_at(stops: &[Rgb], t: f64, level: ColorLevel) -> String {
-    let c = sample_gradient(stops, t);
-    if level == ColorLevel::Truecolor { format!("\x1b[38;2;{};{};{}m", c.r, c.g, c.b) } else { format!("\x1b[38;5;{}m", rgb_to_ansi256(c)) }
+/// 一次着色调用内的渐变：色标只换算一次 OKLab
+struct Ramp<'a> {
+    stops: &'a [Rgb],
+    labs: Vec<Lab>,
+    level: ColorLevel,
 }
 
-/// gradient.ts `applyGradientToText`：按非空白码点着色（widget 前景渐变）
-pub fn apply_gradient_to_text(text: &str, stops: &[Rgb], level: ColorLevel) -> String {
-    if level == ColorLevel::Ansi16 || text.is_empty() {
-        return text.to_string();
+impl<'a> Ramp<'a> {
+    fn new(stops: &'a [Rgb], level: ColorLevel) -> Self {
+        Ramp { stops, labs: stops.iter().map(|&c| rgb_to_oklab(c)).collect(), level }
     }
-    let mut visible = 0usize;
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(esc) = ansi::parse_escape(text, i) {
-            i = esc.end;
-            continue;
+
+    /// gradient.ts `sampleGradient`
+    fn sample(&self, t: f64) -> Rgb {
+        match self.stops {
+            [] => return Rgb { r: 0, g: 0, b: 0 },
+            [only] => return *only,
+            _ => {}
         }
-        let c = text[i..].chars().next().expect("字符边界");
-        if !fmt::is_js_space(c) {
-            visible += 1;
-        }
-        i += c.len_utf8();
+        let n = self.labs.len();
+        let scaled = t.clamp(0.0, 1.0) * (n - 1) as f64;
+        let lower = ((n - 2) as f64).min(scaled.floor()) as usize;
+        let fraction = scaled - lower as f64;
+        let (a, b) = (&self.labs[lower], &self.labs[lower + 1]);
+        oklab_to_rgb(Lab { l: a.l + (b.l - a.l) * fraction, a: a.a + (b.a - a.a) * fraction, b: a.b + (b.b - a.b) * fraction })
     }
+
+    /// gradient.ts `gradientCodeAt`（前景）
+    fn code_at(&self, t: f64) -> Sgr {
+        let rgb = self.sample(t);
+        if self.level == ColorLevel::Truecolor {
+            Sgr::Truecolor { background: false, rgb }
+        } else {
+            Sgr::Ansi256 { background: false, index: rgb_to_ansi256(rgb) }
+        }
+    }
+}
+
+/// gradient.ts `applyGradientToText`：按非空白码点着色（widget 前景渐变），结果追加到 `out`
+pub fn apply_gradient_to_text(out: &mut String, text: &str, stops: &[Rgb], level: ColorLevel) {
+    let painted = |c: &char| !fmt::is_js_space(*c);
+    let visible: usize = if level == ColorLevel::Ansi16 {
+        0
+    } else {
+        ansi::runs(text)
+            .map(|run| match run {
+                ansi::Run::Text(t) => t.chars().filter(painted).count(),
+                ansi::Run::Escape(..) => 0,
+            })
+            .sum()
+    };
     if visible == 0 {
-        return text.to_string();
+        out.push_str(text);
+        return;
     }
+    let ramp = Ramp::new(stops, level);
     let denominator = visible.saturating_sub(1).max(1) as f64;
-    let mut out = String::with_capacity(text.len() * 4);
+    out.reserve(text.len() * 4);
     let mut index = 0usize;
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(esc) = ansi::parse_escape(text, i) {
-            out.push_str(&text[i..esc.end]);
-            i = esc.end;
-            continue;
+    for run in ansi::runs(text) {
+        match run {
+            ansi::Run::Escape(seq, _) => out.push_str(seq),
+            ansi::Run::Text(t) => {
+                for c in t.chars() {
+                    if painted(&c) {
+                        ramp.code_at(index as f64 / denominator).push_to(out);
+                        index += 1;
+                    }
+                    out.push(c);
+                }
+            }
         }
-        let c = text[i..].chars().next().expect("字符边界");
-        if !fmt::is_js_space(c) {
-            out.push_str(&gradient_code_at(stops, index as f64 / denominator, level));
-            index += 1;
-        }
-        out.push(c);
-        i += c.len_utf8();
     }
-    out
 }
 
-/// ansi.ts `applyLineGradientSegment`：按显示簇与列号着色，返回 (文本, 下一列)
+/// ansi.ts `applyLineGradientSegment`：按显示簇与列号着色并追加到 `out`，返回 (下一列, 是否着色)。
+/// 颜色级别或总宽度不支持渐变时原样追加
 pub fn apply_line_gradient_segment(
+    out: &mut String,
     text: &str,
     stops: &[Rgb],
     level: ColorLevel,
     start_column: usize,
     total_width: usize,
-) -> (String, usize) {
+) -> (usize, bool) {
     if stops.is_empty() || level == ColorLevel::Ansi16 || total_width <= 1 {
-        return (text.to_string(), start_column + ansi::visible_width(text));
+        out.push_str(text);
+        return (start_column + ansi::visible_width(text), false);
     }
+    let ramp = Ramp::new(stops, level);
     let denominator = (total_width - 1) as f64;
-    let mut out = String::with_capacity(text.len() * 4);
+    out.reserve(text.len() * 4);
     let mut column = start_column;
     for piece in ansi::pieces(text) {
         match piece {
             ansi::Piece::Escape(seq, _) => out.push_str(seq),
             ansi::Piece::Cluster(cluster) => {
-                out.push_str(&gradient_code_at(stops, column as f64 / denominator, level));
+                ramp.code_at(column as f64 / denominator).push_to(out);
                 out.push_str(cluster);
                 column += width::cluster_width(cluster);
             }
         }
     }
-    (out, column)
+    (column, true)
 }
 
 /// ansi.ts `applyLineGradient`
 pub fn apply_line_gradient(text: &str, stops: &[Rgb], level: ColorLevel) -> String {
     let total = ansi::visible_width(text);
-    let (out, _) = apply_line_gradient_segment(text, stops, level, 0, total);
-    if out == text { out } else { out + "\x1b[39m" }
+    let mut out = String::new();
+    let (_, painted) = apply_line_gradient_segment(&mut out, text, stops, level, 0, total);
+    if painted {
+        out.push_str("\x1b[39m");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -242,21 +271,63 @@ mod tests {
         assert!(parse_gradient_spec(Some("red")).is_none());
         assert_eq!(parse_gradient_spec(Some("gradient:\u{FEFF}ff0000,\u{FEFF}00ff00")).unwrap().len(), 2);
         assert!(parse_gradient_spec(Some("gradient:ff0000,\u{85}00ff00")).is_none());
+        for (name, _) in PRESETS {
+            assert!(parse_gradient_spec(Some(&format!("gradient:{name}"))).unwrap().len() >= 2, "{name}");
+        }
+        assert_eq!(parse_gradient_spec(Some("gradient:Atlas")).unwrap()[2], Rgb { r: 0x4b, g: 0xc0, b: 0xc8 });
+    }
+
+    #[test]
+    fn first_stop_matches_full_parse() {
+        for spec in [
+            "gradient:atlas",
+            "gradient: RETRO ",
+            "gradient:zz,ff0000,00ff00",
+            "gradient:ff0000-00ff00-zz",
+            "gradient:ff0000",
+            "gradient:ff0000,zz",
+            "gradient:",
+            "red",
+        ] {
+            assert_eq!(first_stop(spec), parse_gradient_spec(Some(spec)).map(|s| s[0]), "{spec}");
+        }
+    }
+
+    fn text_gradient(text: &str, stops: &[Rgb], level: ColorLevel) -> String {
+        let mut out = String::new();
+        apply_gradient_to_text(&mut out, text, stops, level);
+        out
     }
 
     #[test]
     fn text_gradient_skips_js_spaces() {
         let stops = parse_gradient_spec(Some("gradient:ff0000,0000ff")).unwrap();
-        assert_eq!(apply_gradient_to_text("\u{FEFF} ", &stops, ColorLevel::Truecolor), "\u{FEFF} ");
+        assert_eq!(text_gradient("\u{FEFF} ", &stops, ColorLevel::Truecolor), "\u{FEFF} ");
+        assert_eq!(text_gradient("\u{85}\u{FEFF}a", &stops, ColorLevel::Truecolor), "\x1b[38;2;255;0;0m\u{85}\u{FEFF}\x1b[38;2;0;0;255ma");
+        // 转义序列原样保留且不计入着色的字符
+        assert_eq!(text_gradient("a\x1b[1m b", &stops, ColorLevel::Ansi256), "\x1b[38;5;196ma\x1b[1m \x1b[38;5;21mb");
+        assert_eq!(text_gradient("ab", &stops, ColorLevel::Ansi16), "ab");
+    }
+
+    #[test]
+    fn line_gradient_reports_painting() {
+        let stops = parse_gradient_spec(Some("gradient:ff0000,0000ff")).unwrap();
         assert_eq!(
-            apply_gradient_to_text("\u{85}\u{FEFF}a", &stops, ColorLevel::Truecolor),
-            "\x1b[38;2;255;0;0m\u{85}\u{FEFF}\x1b[38;2;0;0;255ma"
+            apply_line_gradient("a\x1b[1mb", &stops, ColorLevel::Truecolor),
+            "\x1b[38;2;255;0;0ma\x1b[1m\x1b[38;2;0;0;255mb\x1b[39m"
         );
+        assert_eq!(apply_line_gradient("ab", &stops, ColorLevel::Ansi16), "ab");
+        assert_eq!(apply_line_gradient("a", &stops, ColorLevel::Truecolor), "a");
+        let mut out = String::from(">");
+        assert_eq!(apply_line_gradient_segment(&mut out, "中b", &stops, ColorLevel::Truecolor, 1, 4), (4, true));
+        assert_eq!(out, ">\x1b[38;2;179;79;128m中\x1b[38;2;0;0;255mb");
     }
 
     #[test]
     fn endpoints_round_trip() {
         let stops = parse_gradient_spec(Some("gradient:atlas")).unwrap();
-        assert_eq!(sample_gradient(&stops, 0.0), Rgb { r: 254, g: 172, b: 94 });
+        let ramp = Ramp::new(&stops, ColorLevel::Truecolor);
+        assert_eq!(ramp.sample(0.0), Rgb { r: 254, g: 172, b: 94 });
+        assert_eq!(ramp.sample(1.0), Rgb { r: 0x4b, g: 0xc0, b: 0xc8 });
     }
 }

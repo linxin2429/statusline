@@ -2,7 +2,8 @@
 // 两层 Option 表示 nullable().optional()：外层 None 为缺省，Some(None) 为 null。
 // 声明的数字字段接受数字或数字字符串；类型不符时整份输入无效（stderr 报错，退出码 1）。
 
-use serde_json::{Map, Number, Value};
+use super::json_check::{self, Check, Obj, Path, expected, fail};
+use serde_json::{Number, Value};
 
 pub type Nullable<T> = Option<Option<T>>;
 
@@ -107,10 +108,22 @@ pub struct StatusJson {
     pub vim: Nullable<Vim>,
     pub worktree: Nullable<Worktree>,
     pub rate_limits: Nullable<RateLimits>,
-    /// 规范化后的对象：声明的字段去掉未知子键、数字字符串已转为数字，未声明的顶层键原样保留。
-    /// custom-command 把它序列化后写到命令的 stdin；其他 widget 需要未声明的字段时也从这里读。
-    pub normalized: Map<String, Value>,
+    /// 规范化后的声明字段，按校验顺序（即原版 schema 顺序）：未知子键已去掉、数字字符串已转为数字。
+    /// custom-command 把它与 `extra` 序列化后写到命令的 stdin
+    pub normalized: Fields,
+    /// 未声明的顶层键，按输入顺序原样保留
+    pub extra: Vec<(String, Value)>,
 }
+
+/// 规范化后的字段值：声明的子对象保留校验顺序，其余为普通 JSON 值
+#[derive(Clone, Debug, PartialEq)]
+pub enum Normalized {
+    Value(Value),
+    Object(Fields),
+}
+
+/// 声明的字段，按校验顺序
+pub type Fields = Vec<(&'static str, Normalized)>;
 
 impl StatusJson {
     /// 非空的 `transcript_path`
@@ -124,17 +137,8 @@ impl StatusJson {
     }
 }
 
-type Check<T> = Result<T, String>;
-
-/// 一个字段的校验结果：类型化值与规范化后的 JSON 值
-struct Field<T> {
-    value: T,
-    json: Value,
-}
-
-fn field<T>(value: T, json: Value) -> Field<T> {
-    Field { value, json }
-}
+/// 一个字段的校验结果：类型化值与规范化后的值
+type Parsed<T> = Check<(T, Normalized)>;
 
 /// 数字的 JSON 值：整数写成整数（与 JS 的 JSON.stringify 相同）
 pub fn number_value(n: f64) -> Value {
@@ -145,11 +149,8 @@ pub fn number_value(n: f64) -> Value {
     }
 }
 
-fn string(v: &Value, path: &str) -> Check<Field<String>> {
-    match v {
-        Value::String(s) => Ok(field(s.clone(), v.clone())),
-        _ => Err(format!("{path}: expected string")),
-    }
+fn string(v: &Value, path: &Path) -> Parsed<String> {
+    Ok((json_check::string(v, path)?.to_string(), Normalized::Value(v.clone())))
 }
 
 /// 字符串转数字（JS `Number(s)`）：十进制，或不带符号的 0x/0o/0b 整数
@@ -164,86 +165,79 @@ fn string_to_number(s: &str) -> Option<f64> {
 }
 
 /// 数字或可转为有限数的字符串
-fn coerced_number(v: &Value, path: &str) -> Check<Field<f64>> {
+fn coerced_number(v: &Value, path: &Path) -> Parsed<f64> {
     let n = match v {
-        Value::Number(n) => n.as_f64().ok_or_else(|| format!("{path}: expected number"))?,
-        Value::String(s) => string_to_number(s).ok_or_else(|| format!("{path}: expected number, received string"))?,
-        _ => return Err(format!("{path}: expected number")),
+        Value::String(s) => string_to_number(s).filter(|n| n.is_finite()).ok_or_else(|| expected(path, "number, received string"))?,
+        _ => json_check::finite_number(v, path)?,
     };
-    if !n.is_finite() {
-        return Err(format!("{path}: expected number"));
-    }
-    Ok(field(n, number_value(n)))
+    Ok((n, Normalized::Value(number_value(n))))
 }
 
-fn nullable<T>(v: &Value, path: &str, f: impl FnOnce(&Value, &str) -> Check<Field<T>>) -> Check<Field<Option<T>>> {
-    if v.is_null() {
-        Ok(field(None, Value::Null))
-    } else {
-        let Field { value, json } = f(v, path)?;
-        Ok(field(Some(value), json))
-    }
+fn nullable<T>(v: &Value, path: &Path, f: impl FnOnce(&Value, &Path) -> Parsed<T>) -> Parsed<Option<T>> {
+    if v.is_null() { Ok((None, Normalized::Value(Value::Null))) } else { f(v, path).map(|(value, n)| (Some(value), n)) }
 }
 
-/// 校验声明的键并丢弃未知键
+/// 校验声明的键并按调用顺序记录规范化结果，未知键丢弃
 struct ObjectBuilder<'a> {
-    input: &'a Map<String, Value>,
-    path: &'a str,
-    out: Map<String, Value>,
+    obj: Obj<'a>,
+    out: Fields,
 }
 
 impl<'a> ObjectBuilder<'a> {
-    fn new(v: &'a Value, path: &'a str) -> Check<Self> {
-        match v.as_object() {
-            Some(input) => Ok(ObjectBuilder { input, path, out: Map::new() }),
-            None => Err(format!("{path}: expected object")),
-        }
+    fn new(v: &'a Value, path: Path<'a>) -> Check<Self> {
+        Ok(ObjectBuilder { obj: Obj::new(v, path)?, out: Vec::new() })
     }
 
-    fn opt<T>(&mut self, key: &str, f: impl FnOnce(&Value, &str) -> Check<Field<T>>) -> Check<Option<T>> {
-        let Some(v) = self.input.get(key) else {
+    fn opt<T>(&mut self, key: &'static str, f: impl FnOnce(&Value, &Path) -> Parsed<T>) -> Check<Option<T>> {
+        let Some((value, n)) = self.obj.opt(key, f)? else {
             return Ok(None);
         };
-        let Field { value, json } = f(v, &format!("{}.{key}", self.path))?;
-        self.out.insert(key.to_string(), json);
+        self.out.push((key, n));
         Ok(Some(value))
     }
 
-    fn finish<T>(self, value: T) -> Field<T> {
-        field(value, Value::Object(self.out))
+    fn finish<T>(self, value: T) -> (T, Normalized) {
+        (value, Normalized::Object(self.out))
+    }
+
+    /// 顶层对象：声明字段的规范化结果，以及没有校验过的键（按输入顺序原样复制）
+    fn finish_with_extras(self) -> (Fields, Vec<(String, Value)>) {
+        let extra =
+            self.obj.map.iter().filter(|(k, _)| !self.out.iter().any(|(d, _)| d == k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        (self.out, extra)
     }
 }
 
-fn model(v: &Value, path: &str) -> Check<Field<ModelField>> {
+fn model(v: &Value, path: &Path) -> Parsed<ModelField> {
     if let Value::String(s) = v {
-        return Ok(field(ModelField::Name(s.clone()), v.clone()));
+        return Ok((ModelField::Name(s.clone()), Normalized::Value(v.clone())));
     }
-    let mut b = ObjectBuilder::new(v, path).map_err(|_| format!("{path}: invalid union"))?;
+    let mut b = ObjectBuilder::new(v, *path).map_err(|_| fail(path, "invalid union"))?;
     let id = b.opt("id", string)?;
     let display_name = b.opt("display_name", string)?;
     Ok(b.finish(ModelField::Info { id, display_name }))
 }
 
-fn workspace(v: &Value, path: &str) -> Check<Field<Workspace>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn workspace(v: &Value, path: &Path) -> Parsed<Workspace> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let w = Workspace { current_dir: b.opt("current_dir", string)?, project_dir: b.opt("project_dir", string)? };
     Ok(b.finish(w))
 }
 
-fn output_style(v: &Value, path: &str) -> Check<Field<OutputStyle>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn output_style(v: &Value, path: &Path) -> Parsed<OutputStyle> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let o = OutputStyle { name: b.opt("name", string)? };
     Ok(b.finish(o))
 }
 
-fn effort(v: &Value, path: &str) -> Check<Field<Effort>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn effort(v: &Value, path: &Path) -> Parsed<Effort> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let e = Effort { level: b.opt("level", |v, p| nullable(v, p, string))? };
     Ok(b.finish(e))
 }
 
-fn cost(v: &Value, path: &str) -> Check<Field<Cost>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn cost(v: &Value, path: &Path) -> Parsed<Cost> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let c = Cost {
         total_cost_usd: b.opt("total_cost_usd", coerced_number)?,
         total_duration_ms: b.opt("total_duration_ms", coerced_number)?,
@@ -254,11 +248,11 @@ fn cost(v: &Value, path: &str) -> Check<Field<Cost>> {
     Ok(b.finish(c))
 }
 
-fn current_usage(v: &Value, path: &str) -> Check<Field<CurrentUsage>> {
-    if let Ok(Field { value, json }) = coerced_number(v, path) {
-        return Ok(field(CurrentUsage::Number(value), json));
+fn current_usage(v: &Value, path: &Path) -> Parsed<CurrentUsage> {
+    if let Ok((n, normalized)) = coerced_number(v, path) {
+        return Ok((CurrentUsage::Number(n), normalized));
     }
-    let mut b = ObjectBuilder::new(v, path).map_err(|_| format!("{path}: invalid union"))?;
+    let mut b = ObjectBuilder::new(v, *path).map_err(|_| fail(path, "invalid union"))?;
     let u = Usage {
         input_tokens: b.opt("input_tokens", coerced_number)?,
         output_tokens: b.opt("output_tokens", coerced_number)?,
@@ -268,12 +262,12 @@ fn current_usage(v: &Value, path: &str) -> Check<Field<CurrentUsage>> {
     Ok(b.finish(CurrentUsage::Usage(u)))
 }
 
-fn nullable_number(v: &Value, p: &str) -> Check<Field<Option<f64>>> {
+fn nullable_number(v: &Value, p: &Path) -> Parsed<Option<f64>> {
     nullable(v, p, coerced_number)
 }
 
-fn context_window(v: &Value, path: &str) -> Check<Field<ContextWindow>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn context_window(v: &Value, path: &Path) -> Parsed<ContextWindow> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let c = ContextWindow {
         context_window_size: b.opt("context_window_size", nullable_number)?,
         total_input_tokens: b.opt("total_input_tokens", nullable_number)?,
@@ -285,14 +279,14 @@ fn context_window(v: &Value, path: &str) -> Check<Field<ContextWindow>> {
     Ok(b.finish(c))
 }
 
-fn vim(v: &Value, path: &str) -> Check<Field<Vim>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn vim(v: &Value, path: &Path) -> Parsed<Vim> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let m = Vim { mode: b.opt("mode", string)? };
     Ok(b.finish(m))
 }
 
-fn worktree(v: &Value, path: &str) -> Check<Field<Worktree>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn worktree(v: &Value, path: &Path) -> Parsed<Worktree> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let w = Worktree {
         name: b.opt("name", string)?,
         path: b.opt("path", string)?,
@@ -303,15 +297,15 @@ fn worktree(v: &Value, path: &str) -> Check<Field<Worktree>> {
     Ok(b.finish(w))
 }
 
-fn period(v: &Value, path: &str) -> Check<Field<RateLimitPeriod>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn period(v: &Value, path: &Path) -> Parsed<RateLimitPeriod> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let p =
         RateLimitPeriod { used_percentage: b.opt("used_percentage", nullable_number)?, resets_at: b.opt("resets_at", nullable_number)? };
     Ok(b.finish(p))
 }
 
-fn rate_limits(v: &Value, path: &str) -> Check<Field<RateLimits>> {
-    let mut b = ObjectBuilder::new(v, path)?;
+fn rate_limits(v: &Value, path: &Path) -> Parsed<RateLimits> {
+    let mut b = ObjectBuilder::new(v, *path)?;
     let r = RateLimits {
         five_hour: b.opt("five_hour", period)?,
         seven_day: b.opt("seven_day", period)?,
@@ -321,26 +315,9 @@ fn rate_limits(v: &Value, path: &str) -> Check<Field<RateLimits>> {
     Ok(b.finish(r))
 }
 
-const DECLARED: [&str; 14] = [
-    "hook_event_name",
-    "session_id",
-    "transcript_path",
-    "cwd",
-    "model",
-    "workspace",
-    "version",
-    "output_style",
-    "effort",
-    "cost",
-    "context_window",
-    "vim",
-    "worktree",
-    "rate_limits",
-];
-
 /// 校验 stdin JSON
 pub fn parse_status(v: &Value) -> Check<StatusJson> {
-    let mut b = ObjectBuilder::new(v, "status")?;
+    let mut b = ObjectBuilder::new(v, Path::NamedRoot("status"))?;
     let mut data = StatusJson {
         hook_event_name: b.opt("hook_event_name", string)?,
         session_id: b.opt("session_id", string)?,
@@ -356,14 +333,9 @@ pub fn parse_status(v: &Value) -> Check<StatusJson> {
         vim: b.opt("vim", |v, p| nullable(v, p, vim))?,
         worktree: b.opt("worktree", |v, p| nullable(v, p, worktree))?,
         rate_limits: b.opt("rate_limits", |v, p| nullable(v, p, rate_limits))?,
-        normalized: Map::new(),
+        ..StatusJson::default()
     };
-    for (k, v) in b.input {
-        if !DECLARED.contains(&k.as_str()) {
-            b.out.insert(k.clone(), v.clone());
-        }
-    }
-    data.normalized = b.out;
+    (data.normalized, data.extra) = b.finish_with_extras();
     Ok(data)
 }
 
@@ -379,10 +351,16 @@ mod tests {
     fn coerces_numbers_and_normalizes() {
         let d = parse(r#"{"zzz":{"k":1},"cost":{"total_cost_usd":" 1.50 ","x":1},"session_id":"s","context_window":{"current_usage":"7","used_percentage":null}}"#).unwrap();
         assert_eq!(d.cost.as_ref().unwrap().total_cost_usd, Some(1.5));
+        let value = |v: Value| Normalized::Value(v);
         assert_eq!(
-            serde_json::to_string(&d.normalized).unwrap(),
-            r#"{"context_window":{"current_usage":7,"used_percentage":null},"cost":{"total_cost_usd":1.5},"session_id":"s","zzz":{"k":1}}"#
+            d.normalized,
+            vec![
+                ("session_id", value("s".into())),
+                ("cost", Normalized::Object(vec![("total_cost_usd", value(1.5.into()))])),
+                ("context_window", Normalized::Object(vec![("current_usage", value(7.into())), ("used_percentage", value(Value::Null))])),
+            ]
         );
+        assert_eq!(d.extra, vec![("zzz".to_string(), serde_json::json!({"k": 1}))]);
         let cw = d.context_window.unwrap().unwrap();
         assert_eq!(cw.current_usage, Some(Some(CurrentUsage::Number(7.0))));
         assert_eq!(cw.used_percentage, Some(None));
@@ -390,15 +368,20 @@ mod tests {
 
     #[test]
     fn rejects_invalid() {
-        assert!(parse(r#"{"model":5}"#).is_err());
-        assert!(parse(r#"{"cost":null}"#).is_err());
-        assert!(parse(r#"{"cost":{"total_cost_usd":"abc"}}"#).is_err());
+        let err = |text| parse(text).unwrap_err();
+        assert_eq!(err(r#"{"model":5}"#), "status.model: invalid union");
+        assert_eq!(err(r#"{"cost":null}"#), "status.cost: expected object");
+        assert_eq!(err(r#"{"cost":{"total_cost_usd":"abc"}}"#), "status.cost.total_cost_usd: expected number, received string");
+        assert_eq!(
+            err(r#"{"context_window":{"current_usage":{"input_tokens":true}}}"#),
+            "status.context_window.current_usage.input_tokens: expected number"
+        );
+        assert_eq!(err(r#"{"rate_limits":{"five_hour":null}}"#), "status.rate_limits.five_hour: expected object");
+        assert_eq!(err("[]"), "status: expected object");
         assert!(parse(r#"{"cost":{"total_cost_usd":"  "}}"#).is_err());
         // JS trim 去 U+FEFF、不去 U+0085
         assert_eq!(parse("{\"cost\":{\"total_cost_usd\":\"\u{FEFF}1.50\"}}").unwrap().cost.unwrap().total_cost_usd, Some(1.5));
         assert!(parse("{\"cost\":{\"total_cost_usd\":\"\u{85}1.50\"}}").is_err());
-        assert!(parse(r#"{"rate_limits":{"five_hour":null}}"#).is_err());
-        assert!(parse(r#"[]"#).is_err());
         assert!(parse(r#"{"rate_limits":{"seven_day_opus":null}}"#).is_ok());
         assert!(parse(r#"{"effort":{"level":null}}"#).is_ok());
         assert!(parse(r#"{"model":"opus"}"#).unwrap().model == Some(ModelField::Name("opus".into())));

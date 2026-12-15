@@ -3,7 +3,7 @@
 // 不链接 ICU：偏移来自系统 tzdb；常用 locale 的上下午、星期名、GMT 格式与 en-US 的北美时区缩写内置为小表，
 // 其他 locale 按 en-US 显示，欧洲等地区的本地化时区缩写显示为 GMT±H。
 
-use crate::claude::time;
+use crate::claude::time::{self, ResolvedZone};
 use std::path::{Path, PathBuf};
 
 const UTC_WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -276,8 +276,8 @@ const GREENWICH_ZONES: [&str; 2] = ["Greenwich", "Etc/Greenwich"];
 enum ZoneKind {
     /// `±HH[:MM]` 偏移时区（毫秒）
     Fixed(i64),
-    /// 系统 tzdb 中的时区文件（相对 tzdb 目录的实际路径）
-    Named(String),
+    /// 系统 tzdb 中的时区文件
+    Named(ResolvedZone),
     /// 进程时区（TZ 或 /etc/localtime）
     Local,
 }
@@ -286,10 +286,6 @@ struct Zone {
     kind: ZoneKind,
     /// 用于查表的名字：用户写法、磁盘上的实际大小写、解析符号链接后的规范名
     names: Vec<String>,
-}
-
-fn tzdir() -> PathBuf {
-    PathBuf::from(std::env::var("TZDIR").unwrap_or_else(|_| "/usr/share/zoneinfo".to_string()))
 }
 
 /// `±HH`、`±HHMM`、`±HH:MM`（时 ≤ 23，分 ≤ 59）
@@ -308,31 +304,6 @@ fn parse_offset_zone(s: &str) -> Option<i64> {
         _ => return None,
     };
     (h <= 23 && m <= 59).then_some(sign * (h * 60 + m) * 60_000)
-}
-
-/// 在 tzdb 目录中按不区分大小写的方式查找时区文件，返回实际的相对路径
-fn find_zone_file(dir: &Path, name: &str) -> Option<String> {
-    if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
-        return None;
-    }
-    let mut actual = PathBuf::new();
-    for comp in name.split('/') {
-        let exact = dir.join(&actual).join(comp);
-        if exact.exists() {
-            actual.push(comp);
-            continue;
-        }
-        let entries = std::fs::read_dir(dir.join(&actual)).ok()?;
-        let found =
-            entries.filter_map(Result::ok).map(|e| e.file_name()).find(|n| n.to_str().is_some_and(|n| n.eq_ignore_ascii_case(comp)))?;
-        actual.push(found);
-    }
-    let rel = actual.to_str()?.to_string();
-    // 只接受 TZif 文件（排除 zone.tab、tzdata.zi 等数据文件）
-    let mut magic = [0u8; 4];
-    let mut f = std::fs::File::open(dir.join(&rel)).ok()?;
-    std::io::Read::read_exact(&mut f, &mut magic).ok()?;
-    (&magic == b"TZif").then_some(rel)
 }
 
 /// 解析符号链接后相对 tzdb 目录的规范名
@@ -360,25 +331,25 @@ fn local_zone_names(dir: &Path) -> Vec<String> {
 
 /// 时区：`local`、偏移形式或系统 tzdb 中的名字（不区分大小写）；不存在时为 None（原版抛 RangeError 后回退 UTC 格式）
 fn resolve_zone(tz: &str) -> Option<Zone> {
-    let dir = tzdir();
+    let dir = time::tzdir();
     if tz == "local" {
         return Some(Zone { kind: ZoneKind::Local, names: local_zone_names(&dir) });
     }
     if let Some(offset) = parse_offset_zone(tz) {
         return Some(Zone { kind: ZoneKind::Fixed(offset), names: Vec::new() });
     }
-    let actual = find_zone_file(&dir, tz)?;
-    let mut names = vec![tz.to_string(), actual.clone()];
-    names.extend(canonical_name(&dir, &dir.join(&actual)));
-    Some(Zone { kind: ZoneKind::Named(actual), names })
+    let zone = time::find_zone_file(tz)?;
+    let mut names = vec![tz.to_string(), zone.name().to_string()];
+    names.extend(canonical_name(&dir, &dir.join(zone.name())));
+    Some(Zone { kind: ZoneKind::Named(zone), names })
 }
 
 impl Zone {
     fn offset_ms(&self, utc_ms: i64) -> Option<i64> {
         match &self.kind {
             ZoneKind::Fixed(o) => Some(*o),
-            ZoneKind::Named(name) => time::zone_offset_ms(Some(name), utc_ms),
-            ZoneKind::Local => time::zone_offset_ms(None, utc_ms),
+            ZoneKind::Named(zone) => time::named_offset_ms(zone, utc_ms),
+            ZoneKind::Local => time::local_offset_ms(utc_ms),
         }
     }
 
@@ -404,8 +375,8 @@ impl Zone {
     /// 是否处于夏令时：偏移大于当年 1 月 1 日与 7 月 1 日中较小的偏移（表中时区都在北半球）
     fn is_dst(&self, utc_ms: i64, offset: i64) -> bool {
         let year = time::parts(utc_ms + offset).year;
-        let at = |month: &str| time::parse_iso(&format!("{year:04}-{month}-01")).and_then(|t| self.offset_ms(t));
-        match (at("01"), at("07")) {
+        let at = |month| self.offset_ms(time::utc_ms(year, month, 1));
+        match (at(1), at(7)) {
             (Some(jan), Some(jul)) => offset > jan.min(jul),
             _ => false,
         }
@@ -479,21 +450,18 @@ pub fn format_reset_at(ms: i64, compact: bool, timezone: Option<&str>, locale: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::tz_lock;
 
     // 2026-03-12T20:25:00Z（星期四）
     const T: i64 = 1_773_347_100_000;
 
     fn has_zone(name: &str) -> bool {
-        tzdir().join(name).is_file()
-    }
-
-    fn tz_guard() -> std::sync::MutexGuard<'static, ()> {
-        time::TZ_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        time::tzdir().join(name).is_file()
     }
 
     #[test]
     fn utc_formats() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         assert_eq!(format_reset_at(T, false, None, None, false, false), "2026-03-12 20:25 UTC");
         assert_eq!(format_reset_at(T, true, None, None, false, false), "03-12 20:25Z");
         assert_eq!(format_reset_at(T, false, None, None, true, false), "2026-03-12 8:25 PM UTC");
@@ -510,7 +478,7 @@ mod tests {
 
     #[test]
     fn named_zones_en_us() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         if !has_zone("Asia/Shanghai") || !has_zone("America/New_York") {
             return;
         }
@@ -530,7 +498,7 @@ mod tests {
 
     #[test]
     fn locales() {
-        let _g = tz_guard();
+        let _g = tz_lock();
         if !has_zone("Asia/Shanghai") || !has_zone("Europe/Madrid") || !has_zone("Asia/Riyadh") {
             return;
         }

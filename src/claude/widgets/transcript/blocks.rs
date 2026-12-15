@@ -2,10 +2,10 @@
 // 由最近的连续工作推算当前块的起点。有活动块时结果缓存到块结束为止，有效期内不再扫描；
 // 没有活动块时缓存 JSONL 集合的状态，集合不变时只遍历目录、不解析文件。
 
+use super::BlockMetrics;
 use super::entry::Ts;
 use super::jsonl;
-use crate::claude::cache::{self, fnv1a};
-use crate::claude::context::BlockMetrics;
+use crate::claude::cache;
 use crate::claude::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -77,9 +77,8 @@ impl Idle {
 
 /// getCachedBlockMetrics：缓存的块未结束时直接返回（lastActivity 为当前时刻），否则重新扫描并缓存结果
 pub fn cached_block_metrics(now: i64, cache_root: &Path) -> io::Result<Option<BlockMetrics>> {
-    let config_dir = paths::absolute(&paths::claude_config_dir());
-    let path = cache_root.join("block").join(format!("{:016x}.json", fnv1a(config_dir.as_os_str().as_bytes())));
-    block_with_cache(&config_dir, now, &path)
+    let config_dir = paths::claude_config_dir();
+    block_with_cache(config_dir, now, &cache::keyed_path(cache_root, "block", config_dir))
 }
 
 fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Result<Option<BlockMetrics>> {
@@ -105,11 +104,6 @@ fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Resul
         cache::store(cache_path, &BlockCache { config_dir: key.into_owned(), result });
     }
     Ok(block)
-}
-
-/// 修改时间（Unix 毫秒）
-fn mtime_ms(meta: &fs::Metadata) -> i64 {
-    meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
 }
 
 /// 错误信息带上出错的路径
@@ -147,7 +141,7 @@ fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<Js
         } else if meta.is_file() && name.ends_with(b".jsonl") {
             let mut hash = DefaultHasher::new();
             (&path, meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()).hash(&mut hash);
-            out.push(Jsonl { path, mtime: mtime_ms(&meta), stamp: hash.finish() });
+            out.push(Jsonl { path, mtime: cache::mtime_ms(&meta), stamp: hash.finish() });
         }
     }
     Ok(())
@@ -247,6 +241,7 @@ fn find_block(files: &mut [Jsonl], now: i64) -> io::Result<Option<BlockMetrics>>
 mod tests {
     use super::*;
     use crate::claude::time;
+    use crate::testing::TempDir;
 
     fn line(ts: &str, extra: &str) -> String {
         format!(r#"{{"timestamp":"{ts}","message":{{"usage":{{"input_tokens":1,"output_tokens":1}}}}{extra}}}"#)
@@ -254,7 +249,7 @@ mod tests {
 
     #[test]
     fn finds_block_start_from_continuous_work() {
-        let root = std::env::temp_dir().join(format!("statusline-blocks-{}", std::process::id()));
+        let root = TempDir::new("blocks");
         let p = root.join("projects");
         fs::create_dir_all(p.join("a/sub")).unwrap();
         fs::create_dir_all(p.join(".hidden")).unwrap();
@@ -279,7 +274,6 @@ mod tests {
         // 块从 08:00 到 13:00；13:30 时仍在连续工作范围内，但当前时刻不在任何块中
         assert_eq!(block_at(&root, now + 90 * 60_000), None);
         assert_eq!(block_at(&root.join("none"), now), None);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     fn block_at(config_dir: &Path, now: i64) -> Option<BlockMetrics> {
@@ -294,7 +288,7 @@ mod tests {
 
     #[test]
     fn incomplete_scan_cannot_be_cached() {
-        let root = crate::sys::testing::temp_dir("incomplete-scan");
+        let root = TempDir::new("incomplete-scan");
         let projects = root.join("projects");
         fs::create_dir(&projects).unwrap();
         let path = projects.join("entry.jsonl");
@@ -306,12 +300,11 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         write_at(&path, &line(&time::to_iso(now), ""), now);
         assert!(find_block(&mut files, now).unwrap().is_some());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn idle_result_cached_until_new_activity() {
-        let root = std::env::temp_dir().join(format!("statusline-blocks-idle-{}", std::process::id()));
+        let root = TempDir::new("blocks-idle");
         let p = root.join("projects/a");
         fs::create_dir_all(&p).unwrap();
         let cache_path = root.join("cache/block.json");
@@ -336,13 +329,12 @@ mod tests {
             block_with_cache(&root, later, &cache_path).unwrap().map(|b| iso(b.start_ms)).as_deref(),
             Some("2026-01-01T17:00:00.000Z")
         );
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn idle_state_expires_when_lookback_window_changes() {
         let now = 100 * 3_600_000;
-        let file = |path: &str, mtime| Jsonl { path: path.into(), mtime, stamp: fnv1a(path.as_bytes()) };
+        let file = |path: &str, mtime| Jsonl { path: path.into(), mtime, stamp: cache::fnv1a(path.as_bytes()) };
         let files = vec![file("a", now - 6 * 3_600_000), file("b", now - 15 * 3_600_000)];
         let idle = Idle::of(&files, now).unwrap();
         // a 在 4 小时后移出 10 小时窗口；b 已在 10 小时窗口外，5 小时后移出 20 小时窗口

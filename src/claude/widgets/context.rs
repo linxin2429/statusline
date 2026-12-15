@@ -5,77 +5,102 @@
 mod effort;
 mod window;
 
-use crate::claude::context::{RenderContext, RenderError, TokenMetrics, WidgetResult};
-use crate::claude::fmt::{format_tokens, round, to_fixed};
+use crate::claude::context::{RenderContext, RenderError};
+use crate::claude::fmt::{format_tokens, is_js_line_terminator, is_js_space, js_min, round, to_fixed};
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{is_js_space, raw_or_labeled, slider_bar, usage_progress_bar};
-use crate::claude::widgets::transcript::token_metrics;
+use crate::claude::widgets::common::{Display, SLIDER_WIDTH, bracketed_bar, display_mode, raw_or_labeled, slider_bar};
+use crate::claude::widgets::transcript::{TokenMetrics, token_metrics};
 use std::cell::OnceCell;
-use window::{CacheTokens, WindowMetrics, context_config, js_min, model_identifier, turn_cache_tokens, window_metrics};
+use window::{CacheTokens, ContextConfig, WindowMetrics, context_config, model_identifier, turn_cache_tokens, window_metrics};
+
+kinds! {
+    pub enum Kind {
+        Model = "model", "cyan";
+        OutputStyle = "output-style", "cyan";
+        TokensInput = "tokens-input", "blue";
+        TokensOutput = "tokens-output", "white";
+        TokensCached = "tokens-cached", "cyan";
+        TokensTotal = "tokens-total", "cyan";
+        CacheHitRate = "cache-hit-rate", "green";
+        CacheRead = "cache-read", "green";
+        CacheWrite = "cache-write", "yellow";
+        ContextLength = "context-length", "brightBlack";
+        ContextWindow = "context-window", "brightBlack";
+        ContextPercentage = "context-percentage", "blue";
+        ContextPercentageUsable = "context-percentage-usable", "green";
+        SessionCost = "session-cost", "green";
+        TerminalWidth = "terminal-width", "gray";
+        Version = "version", "gray";
+        ContextBar = "context-bar", "blue";
+        ThinkingEffort = "thinking-effort", "magenta";
+    }
+}
 
 /// 本组在一次渲染内的缓存
 #[derive(Default)]
 pub struct State {
     window: OnceCell<WindowMetrics>,
+    /// 由模型标识与 stdin 窗口大小得到的上下文窗口配置
+    config: OnceCell<ContextConfig>,
     effort: OnceCell<Option<effort::Effort>>,
 }
 
 fn metrics<'c>(ctx: &'c RenderContext) -> &'c WindowMetrics {
-    ctx.context.window.get_or_init(|| window_metrics(ctx.data))
+    ctx.widgets.context.window.get_or_init(|| window_metrics(ctx.data))
 }
 
-fn model_id(ctx: &RenderContext) -> Option<String> {
-    model_identifier(ctx.data.model.as_ref())
+fn config<'c>(ctx: &'c RenderContext) -> &'c ContextConfig {
+    ctx.widgets
+        .context
+        .config
+        .get_or_init(|| context_config(model_identifier(ctx.data.model.as_ref()).as_deref(), metrics(ctx).window_size))
 }
 
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    let text = match item.widget_type.as_str() {
-        "tokens-input" => tokens(item, ctx, "输入: ", |t| t.input_tokens, |m| m.total_input_tokens)?,
-        "tokens-output" => tokens(item, ctx, "输出: ", |t| t.output_tokens, |m| m.total_output_tokens)?,
-        "tokens-cached" => tokens(item, ctx, "缓存: ", |t| t.cached_tokens, |_| None)?,
-        "tokens-total" => tokens(item, ctx, "合计: ", |t| t.total_tokens, |_| None)?,
-        "cache-hit-rate" | "cache-read" | "cache-write" => cache(item, ctx)?,
-        "context-length" => context_length(ctx)?.map(|n| raw_or_labeled(item, "上下文: ", &format_tokens(n, 1))),
-        "context-window" => context_window(item, ctx),
-        "context-percentage" => context_percentage_widget(item, ctx)?,
-        "context-percentage-usable" => context_percentage_usable(item, ctx)?,
-        "context-bar" => context_bar(item, ctx)?,
-        "session-cost" => {
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    use Kind::*;
+    Ok(match kind {
+        TokensInput => tokens(item, ctx, "输入: ", |t| t.input_tokens, |m| m.total_input_tokens),
+        TokensOutput => tokens(item, ctx, "输出: ", |t| t.output_tokens, |m| m.total_output_tokens),
+        TokensCached => tokens(item, ctx, "缓存: ", |t| t.cached_tokens, |_| None),
+        TokensTotal => tokens(item, ctx, "合计: ", |t| t.total_tokens, |_| None),
+        CacheHitRate | CacheRead | CacheWrite => cache(kind, item, ctx),
+        ContextLength => context_length(ctx).map(|n| raw_or_labeled(item, "上下文: ", &format_tokens(n, 1))),
+        ContextWindow => context_window(item, ctx),
+        ContextPercentage => used_percentage(ctx).map(|used| percentage_text(item, used)),
+        ContextPercentageUsable => context_percentage_usable(item, ctx),
+        ContextBar => context_bar(item, ctx),
+        SessionCost => {
             ctx.data.cost.as_ref().and_then(|c| c.total_cost_usd).map(|c| raw_or_labeled(item, "费用: ", &format!("${}", to_fixed(c, 2))))
         }
-        "model" => model(item, ctx),
-        "output-style" => ctx
+        Model => model(item, ctx),
+        OutputStyle => ctx
             .data
             .output_style
             .as_ref()
             .and_then(|o| o.name.as_deref())
             .filter(|n| !n.is_empty())
             .map(|n| raw_or_labeled(item, "风格: ", n)),
-        "thinking-effort" => {
-            let e = ctx.context.effort.get_or_init(|| effort::resolve(ctx.data));
+        ThinkingEffort => {
+            let e = ctx.widgets.context.effort.get_or_init(|| effort::resolve(ctx.data, &ctx.cache_dir));
             Some(raw_or_labeled(item, "思考: ", &effort::format(e.as_ref())))
         }
-        "version" => ctx.data.version.as_deref().filter(|v| !v.is_empty()).map(|v| raw_or_labeled(item, "v", v)),
-        "terminal-width" => ctx.terminal_width.filter(|w| *w != 0).map(|w| raw_or_labeled(item, "终端: ", &w.to_string())),
-        other => unreachable!("context 组不含类型 {other}"),
-    };
-    Ok(text.unwrap_or_default())
+        Version => ctx.data.version.as_deref().filter(|v| !v.is_empty()).map(|v| raw_or_labeled(item, "v", v)),
+        TerminalWidth => ctx.terminal_width.filter(|w| *w != 0).map(|w| raw_or_labeled(item, "终端: ", &w.to_string())),
+    })
 }
 
 /// 上下文已用百分比（0–100）。渲染器在 flexMode `full-until-compact` 时用它和 compactThreshold 比较
-pub fn context_percentage(ctx: &RenderContext) -> Result<f64, RenderError> {
-    Ok(used_percentage(ctx)?.unwrap_or(0.0))
+pub fn context_percentage(ctx: &RenderContext) -> f64 {
+    used_percentage(ctx).unwrap_or(0.0)
 }
 
 /// `calculateContextPercentageMetrics(..).usedPercentage`：stdin 百分比 > current_usage 总量 / 窗口 > transcript
-fn used_percentage(ctx: &RenderContext) -> Result<Option<f64>, RenderError> {
-    let m = metrics(ctx);
-    if let Some(p) = m.used_percentage {
-        return Ok(Some(p));
+fn used_percentage(ctx: &RenderContext) -> Option<f64> {
+    if let Some(p) = metrics(ctx).used_percentage {
+        return Some(p);
     }
-    let Some(t) = token_metrics(ctx)? else { return Ok(None) };
-    let config = context_config(model_id(ctx).as_deref(), m.window_size);
-    Ok(Some(js_min(100.0, t.context_length / config.max_tokens * 100.0)))
+    let t = token_metrics(ctx)?;
+    Some(js_min(100.0, t.context_length / config(ctx).max_tokens * 100.0))
 }
 
 /// transcript 统计优先（有 transcript_path 时总有值），否则用 stdin context_window 的总量
@@ -85,12 +110,12 @@ fn tokens(
     label: &str,
     from_transcript: fn(&TokenMetrics) -> f64,
     from_stdin: fn(&WindowMetrics) -> Option<f64>,
-) -> Result<Option<String>, RenderError> {
-    let value = match token_metrics(ctx)? {
+) -> Option<String> {
+    let value = match token_metrics(ctx) {
         Some(t) => Some(from_transcript(t)),
         None => from_stdin(metrics(ctx)),
     };
-    Ok(value.map(|v| raw_or_labeled(item, label, &format_tokens(v, 1))))
+    value.map(|v| raw_or_labeled(item, label, &format_tokens(v, 1)))
 }
 
 fn percent_of(part: f64, whole: f64) -> Option<f64> {
@@ -105,44 +130,41 @@ fn with_percentage(tokens: f64, pct: Option<f64>) -> String {
 }
 
 /// cache-hit-rate / cache-read / cache-write：metadata cacheScopeSession 取会话累计，否则取本轮
-fn cache(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+fn cache(kind: Kind, item: &Item, ctx: &RenderContext) -> Option<String> {
     let hide = item.metadata_flag("hideWhenEmpty");
     let tokens = if item.metadata_flag("cacheScopeSession") {
-        token_metrics(ctx)?.map(|t| CacheTokens { read: t.cache_read_tokens, creation: t.cache_creation_tokens, input: t.input_tokens })
+        token_metrics(ctx).map(|t| CacheTokens { read: t.cache_read_tokens, creation: t.cache_creation_tokens, input: t.input_tokens })
     } else {
         turn_cache_tokens(ctx.data)
     };
-    let label = match item.widget_type.as_str() {
-        "cache-hit-rate" => "缓存命中: ",
-        "cache-read" => "缓存读取: ",
+    let label = match kind {
+        Kind::CacheHitRate => "缓存命中: ",
+        Kind::CacheRead => "缓存读取: ",
         _ => "缓存写入: ",
     };
     let Some(t) = tokens else {
-        return Ok((!hide).then(|| raw_or_labeled(item, label, "n/a")));
+        return (!hide).then(|| raw_or_labeled(item, label, "n/a"));
     };
     let all = t.input + t.read + t.creation;
-    let value = match item.widget_type.as_str() {
-        "cache-hit-rate" => match percent_of(t.read, t.read + t.creation) {
+    let value = match kind {
+        Kind::CacheHitRate => match percent_of(t.read, t.read + t.creation) {
             None => (!hide).then(|| "0.0%".to_string()),
             Some(r) if r == 0.0 && hide => None,
             Some(r) => Some(format!("{}%", to_fixed(r, 1))),
         },
-        "cache-read" => (!(t.read == 0.0 && hide)).then(|| with_percentage(t.read, percent_of(t.read, all))),
+        Kind::CacheRead => (!(t.read == 0.0 && hide)).then(|| with_percentage(t.read, percent_of(t.read, all))),
         _ => (!(t.creation == 0.0 && hide)).then(|| with_percentage(t.creation, percent_of(t.creation, all))),
     };
-    Ok(value.map(|v| raw_or_labeled(item, label, &v)))
+    value.map(|v| raw_or_labeled(item, label, &v))
 }
 
 /// stdin 上下文长度，否则 transcript 中最近一条主链消息的上下文长度
-fn context_length(ctx: &RenderContext) -> Result<Option<f64>, RenderError> {
-    if let Some(n) = metrics(ctx).context_length_tokens {
-        return Ok(Some(n));
-    }
-    Ok(token_metrics(ctx)?.map(|t| t.context_length))
+fn context_length(ctx: &RenderContext) -> Option<f64> {
+    metrics(ctx).context_length_tokens.or_else(|| token_metrics(ctx).map(|t| t.context_length))
 }
 
 fn context_window(item: &Item, ctx: &RenderContext) -> Option<String> {
-    let total = metrics(ctx).window_size.unwrap_or_else(|| context_config(model_id(ctx).as_deref(), None).max_tokens);
+    let total = metrics(ctx).window_size.unwrap_or_else(|| config(ctx).max_tokens);
     (total > 0.0).then(|| raw_or_labeled(item, "窗口: ", &format_tokens(total, 1)))
 }
 
@@ -151,43 +173,37 @@ fn percentage_text(item: &Item, used: f64) -> String {
     let inverse = item.metadata_flag("inverse");
     let p = if inverse { 100.0 - used } else { used };
     let label = if inverse { "剩余: " } else { "已用: " };
-    let value = match item.metadata("display") {
-        Some("slider") => format!("{} {}%", slider_bar(p, 10, None), to_fixed(p, 1)),
-        Some("slider-only") => slider_bar(p, 10, None),
-        _ => format!("{}%", to_fixed(p, 1)),
+    let value = match display_mode(item) {
+        Display::Slider => format!("{} {}%", slider_bar(p, SLIDER_WIDTH, None), to_fixed(p, 1)),
+        Display::SliderOnly => slider_bar(p, SLIDER_WIDTH, None),
+        Display::Time | Display::Progress | Display::ProgressShort => format!("{}%", to_fixed(p, 1)),
     };
     raw_or_labeled(item, label, &value)
 }
 
-fn context_percentage_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
-    Ok(used_percentage(ctx)?.map(|used| percentage_text(item, used)))
-}
-
 /// 相对于可用窗口（最大窗口的 80%）的百分比，分子不含 output
-fn context_percentage_usable(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
-    let Some(length) = context_length(ctx)? else { return Ok(None) };
-    let config = context_config(model_id(ctx).as_deref(), metrics(ctx).window_size);
-    Ok(Some(percentage_text(item, js_min(100.0, length / config.usable_tokens * 100.0))))
+fn context_percentage_usable(item: &Item, ctx: &RenderContext) -> Option<String> {
+    let length = context_length(ctx)?;
+    Some(percentage_text(item, js_min(100.0, length / config(ctx).usable_tokens * 100.0)))
 }
 
-fn context_bar(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+fn context_bar(item: &Item, ctx: &RenderContext) -> Option<String> {
     let m = metrics(ctx);
-    let tm = if m.context_length_tokens.is_none() || m.window_size.is_none() { token_metrics(ctx)? } else { None };
-    let used = m.context_length_tokens.or(tm.map(|t| t.context_length));
-    let total = m.window_size.or_else(|| tm.map(|_| context_config(model_id(ctx).as_deref(), None).max_tokens));
-    let (Some(used), Some(total)) = (used, total) else { return Ok(None) };
+    let tm = if m.context_length_tokens.is_none() || m.window_size.is_none() { token_metrics(ctx) } else { None };
+    let used = m.context_length_tokens.or(tm.map(|t| t.context_length))?;
+    let total = m.window_size.or_else(|| tm.map(|_| config(ctx).max_tokens))?;
     if total <= 0.0 {
-        return Ok(None);
+        return None;
     }
     let pct = (used / total * 100.0).clamp(0.0, 100.0);
     let amounts = format!("{}/{} ({}%)", format_tokens(used, 0), format_tokens(total, 0), round(pct));
-    let display = match item.metadata("display") {
-        Some("slider") => format!("{} {amounts}", slider_bar(pct, 10, None)),
-        Some("slider-only") => slider_bar(pct, 10, None),
-        Some("progress") => format!("{} {amounts}", usage_progress_bar(pct, 32)),
-        _ => format!("{} {amounts}", usage_progress_bar(pct, 16)),
+    let display = match display_mode(item) {
+        Display::Slider => format!("{} {amounts}", slider_bar(pct, SLIDER_WIDTH, None)),
+        Display::SliderOnly => slider_bar(pct, SLIDER_WIDTH, None),
+        Display::Progress => format!("{} {amounts}", bracketed_bar(pct, 32)),
+        Display::Time | Display::ProgressShort => format!("{} {amounts}", bracketed_bar(pct, 16)),
     };
-    Ok(Some(raw_or_labeled(item, "上下文: ", &display)))
+    Some(raw_or_labeled(item, "上下文: ", &display))
 }
 
 /// 模型显示名去掉末尾的括号说明：`/\s*\(.*\)$/` 的第一个匹配
@@ -196,8 +212,7 @@ fn strip_paren_suffix(name: &str) -> &str {
         return name;
     }
     // `.` 不匹配行终止符，左括号必须在最后一个行终止符之后
-    let after_break =
-        name.rfind(['\n', '\r', '\u{2028}', '\u{2029}']).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8));
+    let after_break = name.rfind(is_js_line_terminator).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8));
     let Some(open) = name[after_break..].find('(').map(|i| i + after_break) else { return name };
     let start = name[..open].trim_end_matches(is_js_space).len();
     &name[..start]
@@ -225,7 +240,7 @@ mod tests {
     fn with_tm(stdin: &str, tm: Option<TokenMetrics>, it: &str) -> String {
         let f = Fixture::new(stdin);
         let ctx = f.ctx();
-        ctx.shared.token_metrics.set(tm).unwrap();
+        ctx.widgets.transcript.token_metrics.set(tm).unwrap();
         crate::claude::widgets::render(&item(it), &ctx).unwrap()
     }
 
@@ -318,9 +333,9 @@ mod tests {
     fn flex_percentage() {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.shared.token_metrics.set(None).unwrap();
-        assert_eq!(context_percentage(&ctx).unwrap(), 0.0);
-        assert_eq!(context_percentage(&Fixture::new(CW).ctx()).unwrap(), 25.75);
+        ctx.widgets.transcript.token_metrics.set(None).unwrap();
+        assert_eq!(context_percentage(&ctx), 0.0);
+        assert_eq!(context_percentage(&Fixture::new(CW).ctx()), 25.75);
     }
 
     #[test]
