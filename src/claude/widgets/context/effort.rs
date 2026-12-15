@@ -58,8 +58,8 @@ pub fn normalize(value: &str) -> Option<Effort> {
     valid.then_some(Effort { value: v, known: false })
 }
 
-/// `resolveThinkingEffort`
-pub fn resolve(data: &StatusJson) -> Option<Effort> {
+/// `resolveThinkingEffort`；`cache_root` 为本程序的缓存目录（transcript 扫描结果的缓存）
+pub fn resolve(data: &StatusJson, cache_root: &Path) -> Option<Effort> {
     if let Some(Some(effort)) = &data.effort
         && let Some(level) = &effort.level
     {
@@ -70,7 +70,7 @@ pub fn resolve(data: &StatusJson) -> Option<Effort> {
         }
     }
     if let Some(path) = data.transcript_path()
-        && let Some(e) = transcript_effort(Path::new(path), &paths::cache_dir()).and_then(|v| normalize(&v))
+        && let Some(e) = transcript_effort(Path::new(path), cache_root).and_then(|v| normalize(&v))
     {
         return Some(e);
     }

@@ -9,15 +9,13 @@ mod entry;
 mod jsonl;
 mod scan;
 
-use crate::claude::context::{
-    BlockMetrics, CompactionStats, RenderContext, RenderError, SpeedMetrics, SpeedMetricsCollection, TokenMetrics, UsageData, WidgetResult,
-    lazy,
-};
+use crate::claude::context::{RenderContext, RenderError, lazy};
 use crate::claude::fmt;
 use crate::claude::paths;
 use crate::claude::settings::Item;
-use crate::claude::widgets::common::{raw_or_labeled, slot_symbol};
-use entry::Kind;
+use crate::claude::widgets::Widget;
+use crate::claude::widgets::common::{Display, display_mode, floored_bar, raw_or_labeled, slot_symbol, with_symbol};
+use crate::claude::widgets::usage::{UsageData, usage_data};
 use scan::{MainState, SpeedState, SubagentState};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -25,68 +23,157 @@ use std::fs::{self, File};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-/// 本组在一次渲染内的缓存
+kinds! {
+    pub enum Kind {
+        InputSpeed = "input-speed", "cyan";
+        OutputSpeed = "output-speed", "cyan";
+        TotalSpeed = "total-speed", "cyan";
+        SessionClock = "session-clock", "yellow";
+        BlockTimer = "block-timer", "yellow";
+        CompactionCounter = "compaction-counter", "yellow";
+        CacheTimer = "cache-timer", "brightCyan";
+    }
+}
+
+impl Kind {
+    /// 速度 widget：其 `metadata.windowSeconds` 决定需要统计的滑动窗口
+    pub fn is_speed(self) -> bool {
+        matches!(self, Kind::InputSpeed | Kind::OutputSpeed | Kind::TotalSpeed)
+    }
+}
+
+/// transcript 中的 token 统计（主会话）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TokenMetrics {
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    /// cache_read + cache_creation
+    pub cached_tokens: f64,
+    pub cache_read_tokens: f64,
+    pub cache_creation_tokens: f64,
+    /// input + output + cached
+    pub total_tokens: f64,
+    /// 最近一条主链消息的 input + cache_read + cache_creation
+    pub context_length: f64,
+}
+
+/// 一段时间内的生成速度统计
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpeedMetrics {
+    /// 请求区间合并后的总时长
+    pub total_duration_ms: f64,
+    pub input_tokens: f64,
+    pub output_tokens: f64,
+    pub total_tokens: f64,
+    pub request_count: u64,
+}
+
+/// 会话平均速度，以及各 widget `metadata.windowSeconds` 对应的滑动窗口速度
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpeedMetricsCollection {
+    pub session_average: SpeedMetrics,
+    /// (窗口秒数 1..=120, 统计)
+    pub windowed: Vec<(u32, SpeedMetrics)>,
+}
+
+/// 上下文压缩次数
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompactionStats {
+    pub count: u64,
+    pub auto: u64,
+    pub manual: u64,
+    pub unknown: u64,
+    pub tokens_reclaimed: f64,
+}
+
+/// 当前 5 小时计费块
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockMetrics {
+    pub start_ms: i64,
+    pub last_activity_ms: i64,
+}
+
+/// 本组在一次渲染内的缓存与统计数据（其他组通过本组的数据函数读取）
 #[derive(Default)]
 pub struct State {
     /// 主 transcript 的扫描结果；无 transcript_path 或文件无法读取时为 None
     main: OnceCell<Option<MainState>>,
     /// cache-timer 的尾部状态
     tail: OnceCell<TailState>,
+    /// [`token_metrics`]；None 表示 stdin 没有 transcript_path
+    pub(super) token_metrics: OnceCell<Option<TokenMetrics>>,
+    /// [`session_duration_ms`]
+    pub(super) session_duration_ms: OnceCell<Option<i64>>,
+    /// [`speed_metrics`]
+    pub(super) speed: OnceCell<Option<SpeedMetricsCollection>>,
+    /// [`compaction_stats`]
+    pub(super) compaction: OnceCell<CompactionStats>,
+    /// [`block_metrics`]
+    pub(super) block: OnceCell<Option<BlockMetrics>>,
 }
 
-const SPEED_TYPES: [&str; 3] = ["input-speed", "output-speed", "total-speed"];
-
-pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    match item.widget_type.as_str() {
-        "input-speed" => speed_widget(item, ctx, "输入: ", |m| m.input_tokens),
-        "output-speed" => speed_widget(item, ctx, "输出: ", |m| m.output_tokens),
-        "total-speed" => speed_widget(item, ctx, "合计: ", |m| m.total_tokens),
-        "session-clock" => session_clock(item, ctx),
-        "compaction-counter" => compaction_counter(item, ctx),
-        "cache-timer" => Ok(cache_timer(item, ctx)),
-        "block-timer" => block_timer(item, ctx),
-        other => unreachable!("transcript 组不含类型 {other}"),
-    }
+pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    Ok(match kind {
+        Kind::InputSpeed => speed_widget(item, ctx, "输入: ", |m| m.input_tokens),
+        Kind::OutputSpeed => speed_widget(item, ctx, "输出: ", |m| m.output_tokens),
+        Kind::TotalSpeed => speed_widget(item, ctx, "合计: ", |m| m.total_tokens),
+        Kind::SessionClock => Some(session_clock(item, ctx)),
+        Kind::CompactionCounter => compaction_counter(item, ctx),
+        Kind::CacheTimer => cache_timer(item, ctx),
+        Kind::BlockTimer => Some(block_timer(item, ctx)?),
+    })
 }
 
 fn main_state<'c>(ctx: &'c RenderContext) -> Option<&'c MainState> {
-    ctx.transcript.main.get_or_init(|| scan::scan(Path::new(ctx.data.transcript_path()?), &paths::cache_dir())).as_ref()
+    ctx.widgets.transcript.main.get_or_init(|| scan::scan(Path::new(ctx.data.transcript_path()?), &ctx.cache_dir)).as_ref()
 }
 
 /// 主会话 token 统计；stdin 没有 transcript_path 时为 None，文件不存在或无法读取时全为 0
-pub fn token_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c TokenMetrics>, RenderError> {
-    lazy(&ctx.shared.token_metrics, || {
-        Ok(ctx.data.transcript_path().map(|_| main_state(ctx).map(MainState::token_metrics).unwrap_or_default()))
-    })
-    .map(Option::as_ref)
+pub fn token_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c TokenMetrics> {
+    ctx.widgets
+        .transcript
+        .token_metrics
+        .get_or_init(|| ctx.data.transcript_path().map(|_| main_state(ctx).map(MainState::token_metrics).unwrap_or_default()))
+        .as_ref()
 }
 
 /// 会话时长（transcript 首末时间戳之差，毫秒）；无法得到时为 None
-pub fn session_duration_ms(ctx: &RenderContext) -> Result<Option<i64>, RenderError> {
-    lazy(&ctx.shared.session_duration_ms, || Ok(main_state(ctx).and_then(MainState::duration_ms))).copied()
+pub fn session_duration_ms(ctx: &RenderContext) -> Option<i64> {
+    *ctx.widgets.transcript.session_duration_ms.get_or_init(|| main_state(ctx).and_then(MainState::duration_ms))
 }
 
 /// 速度统计（含子代理 transcript），窗口取所有速度 widget 的 `metadata.windowSeconds`；无 transcript_path 时为 None
-pub fn speed_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c SpeedMetricsCollection>, RenderError> {
-    lazy(&ctx.shared.speed, || {
-        let Some(path) = ctx.data.transcript_path() else { return Ok(None) };
-        let mut windows: Vec<u32> =
-            ctx.settings.items().filter(|i| SPEED_TYPES.contains(&i.widget_type.as_str())).map(window_seconds).filter(|&w| w > 0).collect();
-        windows.sort_unstable();
-        windows.dedup();
-        Ok(Some(collect_speed(Path::new(path), main_state(ctx), &windows, &paths::cache_dir())))
-    })
-    .map(Option::as_ref)
+pub fn speed_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SpeedMetricsCollection> {
+    ctx.widgets
+        .transcript
+        .speed
+        .get_or_init(|| {
+            let path = ctx.data.transcript_path()?;
+            let mut windows: Vec<u32> = ctx
+                .settings
+                .items()
+                .filter(|i| matches!(i.widget(), Some(Widget::Transcript(k)) if k.is_speed()))
+                .map(window_seconds)
+                .filter(|&w| w > 0)
+                .collect();
+            windows.sort_unstable();
+            windows.dedup();
+            Some(collect_speed(Path::new(path), main_state(ctx), &windows, &ctx.cache_dir))
+        })
+        .as_ref()
 }
 
 /// 上下文压缩统计；无 transcript_path 时为全 0
-pub fn compaction_stats<'c>(ctx: &'c RenderContext) -> Result<&'c CompactionStats, RenderError> {
-    lazy(&ctx.shared.compaction, || Ok(main_state(ctx).map(MainState::compaction).unwrap_or_default()))
+pub fn compaction_stats<'c>(ctx: &'c RenderContext) -> &'c CompactionStats {
+    ctx.widgets.transcript.compaction.get_or_init(|| main_state(ctx).map(MainState::compaction).unwrap_or_default())
 }
 
-/// 当前 5 小时块（扫描 Claude 项目目录下的 transcript，结果缓存）；没有活动块时为 None
+/// 当前 5 小时块（扫描 Claude 项目目录下的 transcript，结果缓存）；没有活动块时为 None，读取失败时报错
 pub fn block_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c BlockMetrics>, RenderError> {
-    lazy(&ctx.shared.block, || blocks::cached_block_metrics(ctx.now_ms, &paths::cache_dir()).map_err(RenderError::from)).map(Option::as_ref)
+    lazy(&ctx.widgets.transcript.block, || {
+        blocks::cached_block_metrics(ctx.now_ms, &ctx.cache_dir).map_err(|e| RenderError::new(e.to_string()))
+    })
+    .map(Option::as_ref)
 }
 
 // ---------- 速度 ----------
@@ -155,15 +242,14 @@ fn format_speed(tokens_per_sec: Option<f64>) -> String {
     }
 }
 
-fn speed_widget(item: &Item, ctx: &RenderContext, label: &str, tokens: fn(&SpeedMetrics) -> f64) -> WidgetResult {
-    let Some(collection) = speed_metrics(ctx)? else { return Ok(String::new()) };
-    let metrics = match window_seconds(item) {
-        0 => Some(&collection.session_average),
-        w => collection.windowed.iter().find(|(s, _)| *s == w).map(|(_, m)| m),
+fn speed_widget(item: &Item, ctx: &RenderContext, label: &str, tokens: fn(&SpeedMetrics) -> f64) -> Option<String> {
+    let collection = speed_metrics(ctx)?;
+    let m = match window_seconds(item) {
+        0 => &collection.session_average,
+        w => collection.windowed.iter().find(|(s, _)| *s == w).map(|(_, m)| m)?,
     };
-    let Some(m) = metrics else { return Ok(String::new()) };
     let speed = (m.total_duration_ms != 0.0).then(|| tokens(m) / (m.total_duration_ms / 1000.0));
-    Ok(raw_or_labeled(item, label, &format_speed(speed)))
+    Some(raw_or_labeled(item, label, &format_speed(speed)))
 }
 
 // ---------- 会话时钟 ----------
@@ -194,19 +280,19 @@ fn format_duration_en(ms: i64) -> String {
     }
 }
 
-fn session_clock(item: &Item, ctx: &RenderContext) -> WidgetResult {
+fn session_clock(item: &Item, ctx: &RenderContext) -> String {
     let from_status = ctx.data.cost.as_ref().and_then(|c| c.total_duration_ms).filter(|ms| ms.is_finite() && *ms >= 0.0);
     let value = match from_status {
         Some(ms) => format_duration_cn(ms),
-        None => session_duration_ms(ctx)?.map_or_else(|| "0分".into(), format_duration_en),
+        None => session_duration_ms(ctx).map_or_else(|| "0分".into(), format_duration_en),
     };
-    Ok(raw_or_labeled(item, "会话: ", &value))
+    raw_or_labeled(item, "会话: ", &value)
 }
 
 // ---------- 压缩计数 ----------
 
-fn compaction_counter(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    let data = compaction_stats(ctx)?;
+fn compaction_counter(item: &Item, ctx: &RenderContext) -> Option<String> {
+    let data = compaction_stats(ctx);
     let hide_zero = item.metadata_flag("hideZero");
     let metric = item.metadata("metric").filter(|m| ["auto", "manual", "unknown", "reclaimed"].contains(m));
     if let Some(metric) = metric {
@@ -217,12 +303,12 @@ fn compaction_counter(item: &Item, ctx: &RenderContext) -> WidgetResult {
             _ => data.tokens_reclaimed,
         };
         if value == 0.0 && hide_zero {
-            return Ok(String::new());
+            return None;
         }
-        return Ok(if metric == "reclaimed" { fmt::format_tokens(value, 1) } else { fmt::num(value) });
+        return Some(if metric == "reclaimed" { fmt::format_tokens(value, 1) } else { fmt::num(value) });
     }
     if data.count == 0 && hide_zero {
-        return Ok(String::new());
+        return None;
     }
     let format = item.metadata("format").filter(|f| ["text-and-number", "number"].contains(f)).unwrap_or("icon-space-number");
     let mut out = match format {
@@ -246,7 +332,7 @@ fn compaction_counter(item: &Item, ctx: &RenderContext) -> WidgetResult {
         out.push_str(symbol);
         out.push_str(&fmt::format_tokens(data.tokens_reclaimed, 1));
     }
-    Ok(out)
+    Some(out)
 }
 
 // ---------- 缓存计时器 ----------
@@ -273,7 +359,7 @@ fn tail_state(path: &Path) -> TailState {
     let read = jsonl::for_each_line_rev(&file, meta.len(), |e| {
         let Some(e) = e.filter(|e| !e.sidechain) else { return ControlFlow::Continue(()) };
         match e.kind {
-            Kind::Assistant => {
+            entry::Kind::Assistant => {
                 turn_finished = true;
                 let cache_activity = e.usage().is_none_or(|u| u.cache_read.unwrap_or(0.0) + u.cache_creation.unwrap_or(0.0) > 0.0);
                 if !e.api_error_true
@@ -285,7 +371,7 @@ fn tail_state(path: &Path) -> TailState {
                 }
                 ControlFlow::Continue(())
             }
-            Kind::User if !turn_finished => {
+            entry::Kind::User if !turn_finished => {
                 state = TailState::Working;
                 ControlFlow::Break(())
             }
@@ -300,11 +386,7 @@ fn ttl_seconds(item: &Item) -> i64 {
     item.metadata("ttlSeconds").and_then(fmt::parse_int).filter(|&n| n > 5).unwrap_or(300)
 }
 
-fn with_glyph(symbol: &str, text: &str) -> String {
-    if symbol.is_empty() { text.to_string() } else { format!("{symbol} {text}") }
-}
-
-fn cache_timer(item: &Item, ctx: &RenderContext) -> String {
+fn cache_timer(item: &Item, ctx: &RenderContext) -> Option<String> {
     const LABEL: &str = "缓存: ";
     let localize = |v: &str| -> String {
         if item.raw_value() {
@@ -318,11 +400,11 @@ fn cache_timer(item: &Item, ctx: &RenderContext) -> String {
         }
         .to_string()
     };
-    let no_data = || if item.metadata_flag("hideWhenEmpty") { String::new() } else { raw_or_labeled(item, LABEL, &localize("n/a")) };
+    let no_data = || (!item.metadata_flag("hideWhenEmpty")).then(|| raw_or_labeled(item, LABEL, &localize("n/a")));
     let Some(path) = ctx.data.transcript_path() else { return no_data() };
-    match *ctx.transcript.tail.get_or_init(|| tail_state(Path::new(path))) {
-        TailState::Working => raw_or_labeled(item, LABEL, &with_glyph(slot_symbol(item, "symbolHot", "🔥"), &localize("HOT"))),
-        TailState::Idle(None) => no_data(),
+    let text = match *ctx.widgets.transcript.tail.get_or_init(|| tail_state(Path::new(path))) {
+        TailState::Working => with_symbol(slot_symbol(item, "symbolHot", "🔥"), &localize("HOT")),
+        TailState::Idle(None) => return no_data(),
         TailState::Idle(Some(last)) => {
             let usable = (ttl_seconds(item) - 5) as f64;
             let remaining = usable - (ctx.now_ms - last) as f64 / 1000.0;
@@ -340,9 +422,10 @@ fn cache_timer(item: &Item, ctx: &RenderContext) -> String {
             } else {
                 format!("{}:{:02}", (remaining / 60.0).floor() as i64, (remaining % 60.0).floor() as i64)
             };
-            raw_or_labeled(item, LABEL, &with_glyph(glyph, &localize(&text)))
+            with_symbol(glyph, &localize(&text))
         }
-    }
+    };
+    Some(raw_or_labeled(item, LABEL, &text))
 }
 
 // ---------- 时段计时器 ----------
@@ -380,23 +463,20 @@ fn format_usage_duration(ms: f64, compact: bool) -> String {
     if parts.is_empty() { "0分".into() } else { parts.join(if compact { "" } else { " " }) }
 }
 
-fn block_timer(item: &Item, ctx: &RenderContext) -> WidgetResult {
-    let bar_width = match item.metadata("display") {
-        Some("progress") => Some(32),
-        Some("progress-short") => Some(16),
-        _ => None,
+fn block_timer(item: &Item, ctx: &RenderContext) -> Result<String, RenderError> {
+    let bar_width = match display_mode(item) {
+        Display::Progress => Some(32),
+        Display::ProgressShort => Some(16),
+        Display::Time | Display::Slider | Display::SliderOnly => None,
     };
     let compact = item.metadata_flag("compact");
-    let usage = crate::claude::widgets::usage::usage_data(ctx)?;
-    let window = five_hour_window(ctx, usage)?;
+    let window = five_hour_window(ctx, usage_data(ctx)?)?;
     Ok(match (window, bar_width) {
         (None, Some(width)) => raw_or_labeled(item, "时段 ", &format!("[{}] 0.0%", "░".repeat(width))),
         (None, None) => raw_or_labeled(item, "时段: ", if compact { "0时" } else { "0时 0分" }),
         (Some(w), Some(width)) => {
             let percent = if item.metadata_flag("invert") { 100.0 - w.elapsed_percent } else { w.elapsed_percent };
-            let filled = (percent.clamp(0.0, 100.0) / 100.0 * width as f64).floor() as usize;
-            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(width - filled));
-            raw_or_labeled(item, "时段 ", &format!("[{bar}] {}%", fmt::to_fixed(percent, 1)))
+            raw_or_labeled(item, "时段 ", &format!("[{}] {}%", floored_bar(percent, width), fmt::to_fixed(percent, 1)))
         }
         (Some(w), None) => raw_or_labeled(item, "时段: ", &format_usage_duration(w.elapsed_ms, compact)),
     })
@@ -431,7 +511,11 @@ mod tests {
         let f = Fixture::new(r#"{"transcript_path":"/t.jsonl"}"#);
         let ctx = f.ctx();
         let windowed = vec![(30, speed(4000.0, 4801.0, 1.0)), (7, SpeedMetrics::default())];
-        ctx.shared.speed.set(Some(SpeedMetricsCollection { session_average: speed(10_000.0, 100.0, 525.0), windowed })).unwrap();
+        ctx.widgets
+            .transcript
+            .speed
+            .set(Some(SpeedMetricsCollection { session_average: speed(10_000.0, 100.0, 525.0), windowed }))
+            .unwrap();
         assert_eq!(render_one(&ctx, r#"{"type":"output-speed"}"#), "输出: 52.5 t/s");
         assert_eq!(render_one(&ctx, r#"{"type":"input-speed","rawValue":true}"#), "10.0 t/s");
         assert_eq!(render_one(&ctx, r#"{"type":"total-speed"}"#), "合计: 62.5 t/s");
@@ -505,7 +589,7 @@ mod tests {
         let clock = |stdin: &str, raw: bool, duration: Option<i64>| {
             let f = Fixture::new(stdin);
             let ctx = f.ctx();
-            ctx.shared.session_duration_ms.set(duration).unwrap();
+            ctx.widgets.transcript.session_duration_ms.set(duration).unwrap();
             render_one(&ctx, &format!(r#"{{"type":"session-clock","rawValue":{raw}}}"#))
         };
         assert_eq!(clock(r#"{"cost":{"total_duration_ms":0}}"#, false, None), "会话: <1分");
@@ -525,7 +609,11 @@ mod tests {
     fn compaction_counter_widget() {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        ctx.shared.compaction.set(CompactionStats { count: 5, auto: 2, manual: 1, unknown: 2, tokens_reclaimed: 1_130_000.0 }).unwrap();
+        ctx.widgets
+            .transcript
+            .compaction
+            .set(CompactionStats { count: 5, auto: 2, manual: 1, unknown: 2, tokens_reclaimed: 1_130_000.0 })
+            .unwrap();
         assert_eq!(render_one(&ctx, r#"{"type":"compaction-counter"}"#), "↻ 5");
         assert_eq!(
             render_one(
@@ -622,8 +710,8 @@ mod tests {
         let timer = |reset_at: Option<i64>, block: Option<i64>, json: &str| {
             let f = Fixture::new("{}");
             let ctx = f.ctx();
-            ctx.shared.usage.set(reset_at.map(|r| UsageData { session_reset_at: Some(r), ..Default::default() })).unwrap();
-            ctx.shared.block.set(block.map(|s| BlockMetrics { start_ms: s, last_activity_ms: NOW_MS })).unwrap();
+            ctx.widgets.usage.data.set(reset_at.map(|r| UsageData { session_reset_at: Some(r), ..Default::default() })).unwrap();
+            ctx.widgets.transcript.block.set(block.map(|s| BlockMetrics { start_ms: s, last_activity_ms: NOW_MS })).unwrap();
             render_one(&ctx, json)
         };
         // 重置时间已过去：已用时间钳制为 5 小时
@@ -663,9 +751,9 @@ mod tests {
     fn data_functions_without_transcript() {
         let f = Fixture::new("{}");
         let ctx = f.ctx();
-        assert_eq!(token_metrics(&ctx).unwrap(), None);
-        assert_eq!(session_duration_ms(&ctx).unwrap(), None);
-        assert_eq!(speed_metrics(&ctx).unwrap(), None);
-        assert_eq!(compaction_stats(&ctx).unwrap(), &CompactionStats::default());
+        assert_eq!(token_metrics(&ctx), None);
+        assert_eq!(session_duration_ms(&ctx), None);
+        assert_eq!(speed_metrics(&ctx), None);
+        assert_eq!(compaction_stats(&ctx), &CompactionStats::default());
     }
 }

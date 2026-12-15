@@ -4,8 +4,8 @@
 
 use super::entry::{Entry, Kind, Stop};
 use super::jsonl;
+use super::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
 use crate::claude::cache::Incremental;
-use crate::claude::context::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
 use crate::claude::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

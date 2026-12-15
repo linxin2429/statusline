@@ -2,10 +2,12 @@
 // 与用量 API（及其缓存）结果的合并。重置时刻在这一层保持原始字符串，最后才解析成毫秒，
 // 这样“字段是否存在”的判断与原版一致（无法解析的字符串也算存在）。
 
-use crate::claude::context::{RenderError, UsageData, UsageError};
+use super::{Kind, UsageData, UsageError};
+use crate::claude::context::RenderError;
 use crate::claude::settings::Settings;
 use crate::claude::status::{RateLimitPeriod, RateLimits};
 use crate::claude::time;
+use crate::claude::widgets::{Widget, transcript};
 
 /// 用量数据字段（原版 13 个数据字段，顺序即缓存文件中的键顺序）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,42 +257,40 @@ const fn req(field: Field) -> Requirement {
     Requirement { field, alternative: None, suppress: false }
 }
 
-/// 参与用量预取的 widget 类型（含 transcript 组的 block-timer）
-pub const USAGE_WIDGET_TYPES: [&str; 10] = [
-    "session-usage",
-    "weekly-usage",
-    "weekly-sonnet-usage",
-    "weekly-opus-usage",
-    "block-timer",
-    "reset-timer",
-    "weekly-reset-timer",
-    "extra-usage-utilization",
-    "extra-usage-remaining",
-    "extra-usage-used",
-];
+/// 参与用量预取的 widget：本组全部与 transcript 组的 block-timer
+fn uses_usage(widget: Widget) -> bool {
+    matches!(widget, Widget::Usage(_) | Widget::Transcript(transcript::Kind::BlockTimer))
+}
 
-fn widget_requirements(widget_type: &str, cursor: bool, out: &mut Vec<Requirement>) {
+fn widget_requirements(widget: Widget, cursor: bool, out: &mut Vec<Requirement>) {
     use Field::*;
     let timer = |field| Requirement { field, alternative: None, suppress: true };
-    match widget_type {
-        "session-usage" => out.push(req(SessionUsage)),
-        "weekly-usage" => out.push(req(WeeklyUsage)),
-        "weekly-sonnet-usage" => out.push(req(WeeklySonnetUsage)),
-        "weekly-opus-usage" => out.push(req(WeeklyOpusUsage)),
-        "block-timer" | "reset-timer" => out.push(timer(SessionResetAt)),
-        "weekly-reset-timer" => out.push(timer(WeeklyResetAt)),
-        "extra-usage-utilization" => out.extend([req(ExtraUsageEnabled), req(ExtraUsageUtilization)]),
-        "extra-usage-remaining" => out.extend([req(ExtraUsageEnabled), req(ExtraUsageLimit), req(ExtraUsageUsed)]),
-        "extra-usage-used" => out.extend([req(ExtraUsageEnabled), req(ExtraUsageUsed)]),
-        _ => {}
+    let kind = match widget {
+        Widget::Usage(kind) => kind,
+        Widget::Transcript(transcript::Kind::BlockTimer) => {
+            out.push(timer(SessionResetAt));
+            return;
+        }
+        _ => return,
+    };
+    match kind {
+        Kind::SessionUsage => out.push(req(SessionUsage)),
+        Kind::WeeklyUsage => out.push(req(WeeklyUsage)),
+        Kind::WeeklySonnetUsage => out.push(req(WeeklySonnetUsage)),
+        Kind::WeeklyOpusUsage => out.push(req(WeeklyOpusUsage)),
+        Kind::ResetTimer => out.push(timer(SessionResetAt)),
+        Kind::WeeklyResetTimer => out.push(timer(WeeklyResetAt)),
+        Kind::ExtraUsageUtilization => out.extend([req(ExtraUsageEnabled), req(ExtraUsageUtilization)]),
+        Kind::ExtraUsageRemaining => out.extend([req(ExtraUsageEnabled), req(ExtraUsageLimit), req(ExtraUsageUsed)]),
+        Kind::ExtraUsageUsed => out.extend([req(ExtraUsageEnabled), req(ExtraUsageUsed)]),
     }
     // cursor 需求不看 display 模式
     if cursor {
-        let cursor_req = match widget_type {
-            "session-usage" => Some(req(SessionResetAt)),
-            "weekly-usage" => Some(req(WeeklyResetAt)),
-            "weekly-sonnet-usage" => Some(Requirement { alternative: Some(WeeklyResetAt), ..req(WeeklySonnetResetAt) }),
-            "weekly-opus-usage" => Some(Requirement { alternative: Some(WeeklyResetAt), ..req(WeeklyOpusResetAt) }),
+        let cursor_req = match kind {
+            Kind::SessionUsage => Some(req(SessionResetAt)),
+            Kind::WeeklyUsage => Some(req(WeeklyResetAt)),
+            Kind::WeeklySonnetUsage => Some(Requirement { alternative: Some(WeeklyResetAt), ..req(WeeklySonnetResetAt) }),
+            Kind::WeeklyOpusUsage => Some(Requirement { alternative: Some(WeeklyResetAt), ..req(WeeklyOpusResetAt) }),
             _ => None,
         };
         out.extend(cursor_req);
@@ -301,7 +301,9 @@ fn widget_requirements(widget_type: &str, cursor: bool, out: &mut Vec<Requiremen
 fn missing_fields(rate_limits: Option<&Record>, settings: &Settings) -> (Vec<Field>, bool) {
     let mut reqs = Vec::new();
     for item in settings.items() {
-        widget_requirements(&item.widget_type, item.metadata_flag("cursor"), &mut reqs);
+        if let Some(widget) = item.widget() {
+            widget_requirements(widget, item.metadata_flag("cursor"), &mut reqs);
+        }
     }
     let has = |f: Field| rate_limits.is_some_and(|r| r.has(f));
     let mut missing: Vec<Field> = Vec::new();
@@ -326,7 +328,7 @@ pub fn resolve(
     settings: &Settings,
     fetch: impl FnOnce(&[Field]) -> Record,
 ) -> Result<Option<Record>, RenderError> {
-    if !settings.items().any(|i| USAGE_WIDGET_TYPES.contains(&i.widget_type.as_str())) {
+    if !settings.items().any(|i| i.widget().is_some_and(uses_usage)) {
         return Ok(None);
     }
     let rl = from_rate_limits(rate_limits)?;

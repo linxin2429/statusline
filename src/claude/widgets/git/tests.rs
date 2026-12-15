@@ -48,7 +48,7 @@ fn settings_with(types: &[&str]) -> String {
 }
 
 fn r(ctx: &crate::claude::context::RenderContext, json: &str) -> String {
-    ctx.git.repo.get_or_init(|| super::repo::Repo::new(ctx, None));
+    ctx.widgets.git.repo.get_or_init(|| super::repo::Repo::new(ctx, false));
     crate::claude::widgets::render(&item(json), ctx).unwrap()
 }
 
@@ -303,7 +303,7 @@ fn review_and_ci() {
     let checks = Checks { state: "failing".into(), failing: 1.0, pending: 2.0, success: 3.0 };
 
     let ctx = f.ctx();
-    ctx.git.review.set(pr(Some("gh"), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
+    ctx.widgets.git.review.set(pr(Some("gh"), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), format!("{} OPEN Fix login", link("PR #42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","rawValue":true}"#), format!("{} OPEN Fix login", link("#42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideStatus":"true","hideTitle":"true"}}"#), link("PR #42"));
@@ -312,7 +312,8 @@ fn review_and_ci() {
 
     let ctx = f.ctx();
     let zero = Checks { state: "pending".into(), failing: 0.0, pending: 0.0, success: 0.0 };
-    ctx.git
+    ctx.widgets
+        .git
         .review
         .set(pr(
             None,
@@ -330,7 +331,7 @@ fn review_and_ci() {
     assert_eq!(r(&ctx, r#"{"type":"git-ci-status"}"#), "●0");
 
     let ctx = f.ctx();
-    ctx.git.review.set(pr(None, "https://code.example.com/g/p/-/merge_requests/9", "", "", "", None)).unwrap();
+    ctx.widgets.git.review.set(pr(None, "https://code.example.com/g/p/-/merge_requests/9", "", "", "", None)).unwrap();
     let out = r(&ctx, r#"{"type":"git-review"}"#);
     assert!(out.ends_with("MR #42\x1b]8;;\x1b\\"), "{out:?}");
     assert_eq!(r(&ctx, r#"{"type":"git-ci-status"}"#), "-");
@@ -338,7 +339,7 @@ fn review_and_ci() {
 
     // 没有 PR 数据时名词由 origin 主机决定
     let ctx = f.ctx();
-    ctx.git.review.set(ReviewStatus::Ready(None)).unwrap();
+    ctx.widgets.git.review.set(ReviewStatus::Ready(None)).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), "(无 MR)");
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideNoGit":"true"}}"#), "");
 }
