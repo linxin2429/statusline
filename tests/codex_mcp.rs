@@ -1,5 +1,6 @@
-// Codex 模式（`statusline codex`）：MCP 协议、CODEX_HOME、状态树渲染、平均速率与没有 Daemon 时的表现。
-// 依赖真实 codex 与共享 Daemon 的实时速率由 integration_test.py 覆盖。
+// Codex 模式（`statusline codex`）：MCP 协议、参数与 CODEX_HOME、快照校验、按 ccstatusline 配置渲染的 UI 树、
+// 平均速率与没有 Daemon 时的表现。依赖真实 codex 与共享 Daemon 的实时速率由 integration_test.py 覆盖。
+// 各 widget 的显示格式由 claude_*.rs 覆盖，这里只看 UI 树中每行的可见文字。
 mod common;
 
 use std::fs::{self, File};
@@ -22,6 +23,8 @@ const INVALID: &str = "状态栏参数无效 ";
 const NO_DAEMON: &str = "状态栏实时速率 未连接共享 App Server";
 const SOCKET: &str = "app-server-control/app-server-control.sock";
 const THREAD: &str = "t1";
+const USAGE: &str = "用法: statusline codex [--config <配置文件路径>]";
+const BADGE: &str = "⚠ invalid config | ";
 
 // ---------- 进程与请求 ----------
 
@@ -40,10 +43,15 @@ fn input(requests: &[Value]) -> Vec<u8> {
 }
 
 /// 一次性写入全部输入并关闭 stdin，返回逐行解析的响应
-fn serve(sb: &Sandbox, input: &[u8]) -> (Vec<Value>, Output) {
-    let out = sb.run_raw(&["codex"], input);
+fn serve_with(sb: &Sandbox, args: &[&str], input: &[u8]) -> (Vec<Value>, Output) {
+    let args: Vec<&str> = ["codex"].iter().chain(args).copied().collect();
+    let out = sb.run_raw(&args, input);
     let responses = out.stdout.lines().map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line:?}"))).collect();
     (responses, out)
+}
+
+fn serve(sb: &Sandbox, input: &[u8]) -> (Vec<Value>, Output) {
+    serve_with(sb, &[], input)
 }
 
 /// 去掉 NO_DAEMON（含写到一半的）后的 stderr 行
@@ -67,31 +75,41 @@ fn read_request(id: i64, snapshot: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "resources/read", "params": read_params(snapshot)})
 }
 
-/// resources/read 响应中的状态树
+/// resources/read 响应中的 UI 树
 fn tree(response: &Value) -> Value {
-    let contents = response["result"]["contents"].as_array().unwrap_or_else(|| panic!("不是状态树响应: {response}"));
+    let contents = response["result"]["contents"].as_array().unwrap_or_else(|| panic!("不是状态栏响应: {response}"));
     assert_eq!(contents.len(), 1, "{response}");
     assert_eq!((&contents[0]["uri"], &contents[0]["mimeType"]), (&json!(URI), &json!("application/json")), "{response}");
     serde_json::from_str(contents[0]["text"].as_str().unwrap()).unwrap()
 }
 
-/// 状态树各项的文字，同时检查项之间用 " · " 分隔
-fn texts(tree: &Value) -> Vec<String> {
-    assert_eq!(tree["type"], "text");
-    assert_eq!(tree["props"], json!({"preserveWhitespace": true}));
-    let children = tree["children"].as_array().unwrap();
-    children
-        .iter()
-        .enumerate()
-        .filter_map(|(i, child)| {
-            if i % 2 == 1 {
-                assert_eq!(child, " · ", "{tree}");
-                return None;
+/// UI 树每行的可见文字：根为 col 时每个子节点一行，否则整棵树一行；null 树没有行
+fn visible(tree: &Value) -> Vec<String> {
+    fn collect(node: &Value, out: &mut String) {
+        match node {
+            Value::String(text) => out.push_str(text),
+            Value::Object(element) => {
+                for child in element.get("children").and_then(Value::as_array).into_iter().flatten() {
+                    collect(child, out);
+                }
             }
-            assert_eq!(child["type"], "text", "{tree}");
-            Some(child["children"][0].as_str().unwrap_or_else(|| panic!("{tree}")).to_owned())
-        })
-        .collect()
+            _ => {}
+        }
+    }
+    let line = |node: &Value| {
+        let mut text = String::new();
+        collect(node, &mut text);
+        text
+    };
+    match tree {
+        Value::Null => Vec::new(),
+        _ if tree["type"] == "col" => tree["children"].as_array().unwrap().iter().map(line).collect(),
+        _ => vec![line(tree)],
+    }
+}
+
+fn lines(response: &Value) -> Vec<String> {
+    visible(&tree(response))
 }
 
 /// 交互式运行：逐个请求等待响应，可在请求之间改动文件
@@ -142,7 +160,7 @@ impl Server {
     }
 
     fn render(&mut self, snapshot: &Value) -> Vec<String> {
-        texts(&tree(&self.call("resources/read", read_params(snapshot))))
+        lines(&self.call("resources/read", read_params(snapshot)))
     }
 
     /// 关闭 stdin，断言退出码 0，返回 stderr
@@ -171,53 +189,57 @@ fn wait_observer_exit(pid: u32) {
     wait_until("观察端线程退出", Duration::from_secs(5), || task_count(pid) == 1);
 }
 
-/// 进程各线程的名称。线程可能在列目录后退出，读不到的按已退出处理
-fn thread_names(pid: u32) -> Vec<String> {
-    fs::read_dir(format!("/proc/{pid}/task"))
-        .unwrap()
-        .filter_map(|task| fs::read_to_string(task.unwrap().path().join("comm")).ok())
-        .map(|name| name.trim_end().to_owned())
-        .collect()
-}
-
-/// 进程各线程的子进程
-fn child_pids(pid: u32) -> Vec<String> {
-    fs::read_dir(format!("/proc/{pid}/task"))
-        .unwrap()
-        .filter_map(|task| fs::read_to_string(task.unwrap().path().join("children")).ok())
-        .flat_map(|text| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
-        .collect()
-}
-
 /// 进程打开的文件描述符指向的路径
 fn open_files(pid: u32) -> Vec<PathBuf> {
     fs::read_dir(format!("/proc/{pid}/fd")).unwrap().filter_map(|fd| fs::read_link(fd.unwrap().path()).ok()).collect()
 }
 
-// ---------- 状态快照 ----------
+// ---------- 状态快照与配置 ----------
 
-/// 默认快照：用量 1034（1.0K），上下文剩余 75%
-fn snapshot(cwd: &Path, state: &str, items: Value) -> Value {
+/// 符合 statusline.d.ts 的快照：带部分可选字段。只看渲染的用例用 working，不查询会话记录
+/// （ready 时没有 Codex 状态库会记录 SQLite 错误）
+fn snapshot(cwd: &Path, state: &str) -> Value {
     json!({
-        "app": {"cli_version": "0.177.4"},
-        "config": {"statusline_items": items},
+        "account": {"rate_limits": [{"limit_id": "codex", "limit_name": null,
+                                     "primary_limit": {"used_percent": 12.5, "window_minutes": 300, "resets_at": null},
+                                     "secondary_limit": null}]},
+        "app": {"cli_version": "0.177.4", "display_mode": "standard"},
+        "config": {"statusline_items": ["model-with-reasoning"]},
         "thread": {
             "id": THREAD,
+            "name": null,
             "agent": {"state": state},
+            "model": {"display_name": "GPT-5.4", "id": "gpt-5.4", "provider": "openai", "reasoning_level": "high"},
             "workspace": {"cwd": cwd},
-            "model": {"display_name": "GPT-5.4", "reasoning_level": "high"},
             "usage": {
-                "context": {"used_percentage": 25},
-                "total": {"total_input_tokens": 1200, "cache_read_input_tokens": 200, "output_tokens": 34},
+                "context": {"context_window_size": 258_400, "used_tokens": 64_600, "used_percentage": 25},
+                "total": {"total_input_tokens": 1200, "cache_read_input_tokens": 200, "cache_write_input_tokens": 0,
+                          "other_input_tokens": 0, "output_tokens": 34},
             },
         },
     })
 }
 
-/// 按 JSON pointer 设置字段（父对象必须存在）
+/// 只有必需字段的快照
+fn minimal_snapshot(cwd: &Path) -> Value {
+    json!({
+        "account": {"rate_limits": []},
+        "app": {"cli_version": "0.177.4", "display_mode": "raw"},
+        "config": {"statusline_items": []},
+        "thread": {"id": THREAD, "agent": {"state": "starting"}, "model": {"display_name": "GPT-5.4", "provider": "openai"},
+                   "workspace": {"cwd": cwd}, "usage": {"context": {}}},
+    })
+}
+
+/// 按 JSON pointer 设置字段：已有的字段（含数组元素）原地替换，否则加到父对象中
 fn with(mut value: Value, pointer: &str, new: Value) -> Value {
-    let (parent, key) = pointer.rsplit_once('/').unwrap();
-    value.pointer_mut(parent).and_then(Value::as_object_mut).unwrap_or_else(|| panic!("{pointer}")).insert(key.into(), new);
+    match value.pointer_mut(pointer) {
+        Some(slot) => *slot = new,
+        None => {
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            value.pointer_mut(parent).and_then(Value::as_object_mut).unwrap_or_else(|| panic!("{pointer}")).insert(key.into(), new);
+        }
+    }
     value
 }
 
@@ -225,6 +247,15 @@ fn without(mut value: Value, pointer: &str) -> Value {
     let (parent, key) = pointer.rsplit_once('/').unwrap();
     value.pointer_mut(parent).and_then(Value::as_object_mut).unwrap_or_else(|| panic!("{pointer}")).remove(key).unwrap();
     value
+}
+
+/// 只有 `codex.lines` 的配置，不输出颜色
+fn codex_settings(lines: Value) -> Value {
+    json!({"version": 3, "colorLevel": 0, "codex": {"lines": lines}})
+}
+
+fn text(id: &str, text: &str) -> Value {
+    json!({"id": id, "type": "custom-text", "customText": text})
 }
 
 // ---------- 会话记录（SQLite 与 rollout） ----------
@@ -282,14 +313,24 @@ fn append(path: &Path, text: &str) {
     fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
 }
 
-/// 只配置速率项时的速率文字
-fn speed(texts: Vec<String>) -> Option<String> {
-    assert!(texts.len() <= 1, "{texts:?}");
-    texts.into_iter().next()
+/// 只显示 output-speed 的配置
+fn speed_settings(sb: &Sandbox) {
+    sb.settings(&codex_settings(json!([[{"id": "s", "type": "output-speed", "rawValue": true}]])));
+}
+
+/// 速率行：有数字时取第一个数字（如 `20.6`），否则取整行文字（如 `计时不可用`）；没有速率时没有行
+fn speed(lines: Vec<String>) -> Option<String> {
+    assert!(lines.len() <= 1, "{lines:?}");
+    let line = lines.into_iter().next()?;
+    let start = line.find(|c: char| c.is_ascii_digit());
+    Some(match start {
+        Some(start) => line[start..].split(|c: char| !(c.is_ascii_digit() || c == '.')).next().unwrap().to_owned(),
+        None => line,
+    })
 }
 
 fn rate_snapshot(sb: &Sandbox, thread: &str, state: &str) -> Value {
-    with(snapshot(&sb.work, state, json!([])), "/thread/id", json!(thread))
+    with(snapshot(&sb.work, state), "/thread/id", json!(thread))
 }
 
 // ---------- MCP 协议 ----------
@@ -392,7 +433,7 @@ fn error_responses_keep_serving() {
         (read(15, json!({"uri": URI, "_meta": []})), invalid(json!(15), "_meta 类型错误")),
         (read(16, json!({"uri": URI, "_meta": {}})), invalid(json!(16), format!("缺少 _meta.{STATE_KEY}").as_str())),
         (read(17, json!({"uri": URI, "_meta": {STATE_KEY: "x"}})), invalid(json!(17), "state 类型错误")),
-        (read(18, json!({"uri": URI, "_meta": {STATE_KEY: {}}})), invalid(json!(18), "缺少 thread")),
+        (read(18, json!({"uri": URI, "_meta": {STATE_KEY: {}}})), invalid(json!(18), "缺少 account")),
         // CRLF 结尾照常处理
         (b"{\"id\":19,\"method\":\"ping\"}\r".to_vec(), result(json!(19), json!({}))),
     ];
@@ -455,16 +496,41 @@ fn stdio_failures_exit_with_error() {
     );
 }
 
-// ---------- CODEX_HOME ----------
+// ---------- 参数、CODEX_HOME 与主目录 ----------
+
+#[test]
+fn arguments() {
+    let (sb, _) = sandbox();
+    let ping = b"{\"id\":1,\"method\":\"ping\"}\n";
+    let missing = format!("--config 需要配置文件路径\n{USAGE}\n");
+    let usage = format!("{USAGE}\n");
+    let cases: [(&[&str], &str); 5] = [
+        (&["--config"], &missing),
+        (&["--config", "a.json", "b"], &usage),
+        (&["--verbose"], &usage),
+        (&["a.json"], &usage),
+        (&["--version"], &usage),
+    ];
+    for (args, stderr) in cases {
+        let (responses, out) = serve_with(&sb, args, ping);
+        assert_eq!((out.code(), responses.len(), out.stderr.as_str()), (1, 0, stderr), "{args:?}");
+    }
+    // 配置文件不存在不影响启动
+    let (responses, out) = serve_with(&sb, &["--config", "missing.json"], ping);
+    assert_eq!((out.code(), out.stderr.as_str(), responses), (0, "", vec![result(json!(1), json!({}))]));
+}
 
 #[test]
 fn codex_home_and_home_must_be_absolute() {
-    let cases: [(Option<&str>, Option<&str>, &str); 5] = [
+    let cases: [(Option<&str>, Option<&str>, &str); 7] = [
         (Some(""), None, "CODEX_HOME 为空\n"),
         (Some("codex"), None, "CODEX_HOME 不是绝对路径: codex\n"),
         (Some("./codex"), None, "CODEX_HOME 不是绝对路径: ./codex\n"),
         (None, Some(""), "HOME 为空\n"),
         (None, Some("home"), "HOME 不是绝对路径: home\n"),
+        // 配置与 widget 缓存在主目录下，设置了 CODEX_HOME 时同样校验 HOME
+        (Some("/codex"), Some(""), "HOME 为空\n"),
+        (Some("/codex"), Some("home"), "HOME 不是绝对路径: home\n"),
     ];
     for (codex_home, home, stderr) in cases {
         let mut sb = Sandbox::new();
@@ -478,7 +544,7 @@ fn codex_home_and_home_must_be_absolute() {
         let out = sb.run_raw(&["codex"], b"{\"id\":1,\"method\":\"ping\"}\n");
         assert_eq!((out.code(), out.stdout.as_str(), out.stderr.as_str()), (1, "", stderr), "{codex_home:?} {home:?}");
     }
-    // 设置了 CODEX_HOME 时不需要 HOME
+    // 没有 HOME 时取 /etc/passwd 中的家目录
     let (mut sb, _) = sandbox();
     sb.unset("HOME");
     let (responses, out) = serve(&sb, b"{\"id\":1,\"method\":\"ping\"}\n");
@@ -494,234 +560,51 @@ fn codex_home_defaults_to_dot_codex_in_home() {
     databases(&home);
     let rollout = sb.write("codex-session.jsonl", started("one") + &message("m", 30, 0, 1500));
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
+    speed_settings(&sb);
     let (responses, out) = serve(&sb, &input(&[read_request(1, &rate_snapshot(&sb, THREAD, "ready"))]));
     assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    assert_eq!(texts(&tree(&responses[0])), ["20.0 tok/s avg"]);
+    assert_eq!(speed(lines(&responses[0])).as_deref(), Some("20.0"));
 }
 
-// ---------- 状态树 ----------
-
-#[test]
-fn renders_every_item_with_colors() {
-    let (sb, _) = sandbox();
-    sb.git_repo();
-    let items = json!(["model-with-reasoning", "context-remaining", "used-tokens", "project-name", "git-branch"]);
-    let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working", items))]));
-    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    let item = |color: &str, text: &str| json!({"type": "text", "props": {"color": color}, "children": [text]});
-    let expected = json!({"type": "text", "props": {"preserveWhitespace": true}, "children": [
-        item("cyan", "GPT-5.4 high"), " · ",
-        item("green", "Context 75% left"), " · ",
-        item("yellow", "1.0K used"), " · ",
-        item("accent", "Working"), " · ",
-        item("blue", "work"), " · ",
-        item("magenta", "main"),
-    ]});
-    assert_eq!(tree(&responses[0]), expected);
-    // text 是键按字母排序的紧凑 JSON，非 ASCII 字符不转义
-    let text = responses[0]["result"]["contents"][0]["text"].as_str().unwrap();
-    assert_eq!(text, expected.to_string());
-    assert!(text.starts_with(r#"{"children":[{"children":["GPT-5.4 high"],"props":{"color":"cyan"},"type":"text"}," · ","#), "{text}");
-}
-
-#[test]
-fn items_follow_configured_order_with_speed_after_used_tokens() {
-    let (sb, _) = sandbox();
-    sb.git_repo();
-    let base = snapshot(&sb.work, "working", json!([]));
-    let no_usage =
-        with(base.clone(), "/thread/usage/total", json!({"total_input_tokens": 5, "cache_read_input_tokens": 5, "output_tokens": 0}));
-    let cases = [
-        (base.clone(), json!([]), vec!["Working"]),
-        (base.clone(), json!(["used-tokens"]), vec!["1.0K used", "Working"]),
-        (base.clone(), json!(["git-branch", "model-with-reasoning"]), vec!["Working", "main", "GPT-5.4 high"]),
-        (base.clone(), json!(["git-branch", "used-tokens", "project-name"]), vec!["main", "1.0K used", "Working", "work"]),
-        (base.clone(), json!(["context-remaining", "model-with-reasoning"]), vec!["Working", "Context 75% left", "GPT-5.4 high"]),
-        // 未知项和非字符串项忽略
-        (base.clone(), json!(["unknown-item", 5, null, {"id": "x"}, "model-with-reasoning"]), vec!["Working", "GPT-5.4 high"]),
-        // 用量为 0 时不显示，速率仍放在它的位置之后
-        (no_usage, json!(["model-with-reasoning", "used-tokens", "project-name"]), vec!["GPT-5.4 high", "Working", "work"]),
-        // 没有上下文百分比时跳过该项
-        (with(base.clone(), "/thread/usage/context", json!({})), json!(["context-remaining", "project-name"]), vec!["Working", "work"]),
-    ];
-    let requests: Vec<Value> = cases
-        .iter()
-        .enumerate()
-        .map(|(i, (snapshot, items, _))| read_request(i as i64, &with(snapshot.clone(), "/config/statusline_items", items.clone())))
-        .collect();
-    let (responses, out) = serve(&sb, &input(&requests));
-    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    for ((_, items, expected), response) in cases.iter().zip(&responses) {
-        assert_eq!(texts(&tree(response)), *expected, "{items}");
-    }
-}
-
-/// 字段的一组取值（None 为删除该字段）各渲染一次，只配置一个项，返回该项文字（另有速率项 Working）
-fn render_values(pointer: &str, item: &str, values: &[Option<Value>]) -> Vec<Option<String>> {
-    let (sb, _) = sandbox();
-    let base = snapshot(&sb.work, "working", json!([item]));
-    let requests: Vec<Value> = values
-        .iter()
-        .enumerate()
-        .map(|(i, value)| {
-            let snapshot = match value {
-                Some(value) => with(base.clone(), pointer, value.clone()),
-                None => without(base.clone(), pointer),
-            };
-            read_request(i as i64, &snapshot)
-        })
-        .collect();
-    let (responses, out) = serve(&sb, &input(&requests));
-    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    responses
-        .iter()
-        .map(|response| {
-            let mut texts = texts(&tree(response));
-            // 速率排在 used-tokens 之后，其余情况排在最前
-            let at = if item == "used-tokens" { texts.len() - 1 } else { 0 };
-            assert_eq!(texts.remove(at), "Working");
-            assert!(texts.len() <= 1, "{texts:?}");
-            texts.pop()
-        })
-        .collect()
-}
-
-fn check_table(pointer: &str, item: &str, cases: &[(Value, Option<&str>)]) {
-    let values: Vec<Option<Value>> = cases.iter().map(|(value, _)| Some(value.clone())).collect();
-    let actual = render_values(pointer, item, &values);
-    for ((value, expected), actual) in cases.iter().zip(actual) {
-        assert_eq!(actual.as_deref(), *expected, "{pointer} = {value}");
-    }
-}
-
-#[test]
-fn model_name_joins_truthy_parts() {
-    let cases = [
-        (json!({"display_name": "GPT-5.4"}), Some("GPT-5.4")),
-        (json!({"display_name": "GPT-5.4", "reasoning_level": "high", "service_tier_display_name": "Fast"}), Some("GPT-5.4 high Fast")),
-        (json!({"display_name": "GPT-5.4", "reasoning_level": "", "service_tier_display_name": "Fast"}), Some("GPT-5.4 Fast")),
-        (json!({"display_name": "GPT-5.4", "reasoning_level": null, "service_tier_display_name": false}), Some("GPT-5.4")),
-        (json!({"display_name": "", "reasoning_level": "low"}), Some("low")),
-        // 全部为假值时仍显示该项，文字为空
-        (json!({"display_name": null}), Some("")),
-        (json!({"display_name": 0, "reasoning_level": 0, "service_tier_display_name": []}), Some("")),
-    ];
-    check_table("/thread/model", "model-with-reasoning", &cases);
-}
-
-#[test]
-fn context_remaining_rounds_half_to_even() {
-    let cases = [
-        (json!(25), Some("Context 75% left")),
-        (json!(57.99), Some("Context 42% left")),
-        (json!(57.5), Some("Context 42% left")),
-        (json!(42.5), Some("Context 58% left")),
-        (json!(0.5), Some("Context 100% left")),
-        (json!(1.5), Some("Context 98% left")),
-        (json!(2.5), Some("Context 98% left")),
-        (json!(30.0), Some("Context 70% left")),
-        (json!(-0.0), Some("Context 100% left")),
-        // 负零显示为 0
-        (json!(100.4), Some("Context 0% left")),
-        (json!(100.6), Some("Context -1% left")),
-        (json!(120), Some("Context -20% left")),
-        (json!(1e20), Some("Context -100000000000000000000% left")),
-        // bool 按 int 计算
-        (json!(true), Some("Context 99% left")),
-        (json!(false), Some("Context 100% left")),
-        (Value::Null, None),
-    ];
-    check_table("/thread/usage/context/used_percentage", "context-remaining", &cases);
-    assert_eq!(render_values("/thread/usage/context/used_percentage", "context-remaining", &[None]), [None]);
-}
-
-#[test]
-fn used_tokens_formatting_follows_python() {
-    let total = |input: Value, cache: Value, output: Value| json!({"total_input_tokens": input, "cache_read_input_tokens": cache, "output_tokens": output});
-    let n = |value: Value| total(json!(0), json!(0), value);
-    let cases = [
-        (total(json!(200), json!(100), json!(50)), Some("150 used")),
-        (n(json!(999)), Some("999 used")),
-        (n(json!(1000)), Some("1.0K used")),
-        (total(json!(1200), json!(200), json!(34)), Some("1.0K used")),
-        (total(json!(5000), json!(1000), json!(100)), Some("4.1K used")),
-        // {:.1f} 按二进制精确值舍入：1.05 略大于真值，1.25 恰为中点取偶
-        (n(json!(1050)), Some("1.1K used")),
-        (n(json!(1250)), Some("1.2K used")),
-        (n(json!(1350)), Some("1.4K used")),
-        (n(json!(2250)), Some("2.2K used")),
-        (n(json!(999_950)), Some("1000.0K used")),
-        (n(json!(0)), None),
-        (total(json!(10), json!(10), json!(0)), None),
-        (n(json!(-5)), Some("-5 used")),
-        (n(json!(-5000)), Some("-5000 used")),
-        // float 按 Python repr
-        (n(json!(150.5)), Some("150.5 used")),
-        (n(json!(100.0)), Some("100.0 used")),
-        (n(json!(999.95)), Some("999.95 used")),
-        (total(json!(0.5), json!(0.25), json!(0)), Some("0.25 used")),
-        (n(json!(0.0001)), Some("0.0001 used")),
-        (n(json!(0.00001)), Some("1e-05 used")),
-        (n(json!(-2.5e-7)), Some("-2.5e-07 used")),
-        (n(json!(-1e16)), Some("-1e+16 used")),
-        (n(json!(1e15)), Some("1000000000000.0K used")),
-        (n(json!(-0.0)), None),
-        (total(json!(true), json!(false), json!(true)), Some("2 used")),
-        // 整数运算不溢出
-        (total(json!(u64::MAX), json!(0), json!(1)), Some("18446744073709552.0K used")),
-        (total(json!(i64::MIN), json!(0), json!(-1)), Some("-9223372036854775809 used")),
-        // total 为假值时不显示
-        (Value::Null, None),
-        (json!({}), None),
-        (json!(0), None),
-        (json!(false), None),
-        (json!(""), None),
-        (json!([]), None),
-    ];
-    check_table("/thread/usage/total", "used-tokens", &cases);
-    assert_eq!(render_values("/thread/usage/total", "used-tokens", &[None]), [None]);
-}
+// ---------- 快照校验 ----------
 
 #[test]
 fn invalid_snapshot_fields() {
     let (sb, _) = sandbox();
-    sb.git_repo();
-    let base = snapshot(&sb.work, "working", json!(["git-branch", "pull-request-number"]));
+    let base = snapshot(&sb.work, "working");
     let set = |pointer: &str, value: Value| with(base.clone(), pointer, value);
     let drop = |pointer: &str| without(base.clone(), pointer);
     let cases = [
         (json!([]), "state 类型错误"),
-        (drop("/thread"), "缺少 thread"),
-        (set("/thread", json!("x")), "thread 类型错误"),
-        (drop("/config"), "缺少 config"),
-        (set("/config", json!([])), "config 类型错误"),
+        (drop("/account"), "缺少 account"),
+        (set("/account/rate_limits", json!({})), "account.rate_limits 类型错误"),
+        (drop("/account/rate_limits/0/limit_id"), "缺少 account.rate_limits[0].limit_id"),
+        (
+            set("/account/rate_limits/0/primary_limit/used_percent", json!("12")),
+            "account.rate_limits[0].primary_limit.used_percent 类型错误",
+        ),
+        (drop("/app"), "缺少 app"),
+        (drop("/app/cli_version"), "缺少 app.cli_version"),
+        (drop("/app/display_mode"), "缺少 app.display_mode"),
         (drop("/config/statusline_items"), "缺少 config.statusline_items"),
-        (set("/config/statusline_items", json!("git-branch")), "config.statusline_items 类型错误"),
-        (drop("/thread/model"), "缺少 thread.model"),
-        (drop("/thread/usage"), "缺少 thread.usage"),
-        (set("/thread/model", json!("GPT")), "thread.model 类型错误"),
-        (set("/thread/model", json!({})), "缺少 thread.model.display_name"),
-        (set("/thread/model/display_name", json!(5)), "thread.model.display_name 类型错误"),
-        (set("/thread/model/reasoning_level", json!(1)), "thread.model.reasoning_level 类型错误"),
-        (set("/thread/model/service_tier_display_name", json!(true)), "thread.model.service_tier_display_name 类型错误"),
-        (set("/thread/usage", json!([])), "thread.usage 类型错误"),
-        (set("/thread/usage", json!({})), "缺少 thread.usage.context"),
-        (set("/thread/usage/context", json!(1)), "thread.usage.context 类型错误"),
-        (set("/thread/usage/context/used_percentage", json!("50")), "thread.usage.context.used_percentage 类型错误"),
-        (set("/thread/usage/total", json!([1])), "thread.usage.total 类型错误"),
-        (set("/thread/usage/total", json!({"total_input_tokens": 1})), "缺少 thread.usage.total.cache_read_input_tokens"),
-        (drop("/thread/usage/total/output_tokens"), "缺少 thread.usage.total.output_tokens"),
-        (set("/thread/usage/total/total_input_tokens", json!("1")), "thread.usage.total.total_input_tokens 类型错误"),
-        (drop("/thread/id"), "缺少 thread.id"),
+        (set("/config/statusline_items", json!([5])), "config.statusline_items[0] 类型错误"),
+        (drop("/thread"), "缺少 thread"),
         (set("/thread/id", json!(1)), "thread.id 类型错误"),
-        (set("/thread/agent", json!([])), "thread.agent 类型错误"),
-        (set("/app", json!("x")), "app 类型错误"),
-        (drop("/thread/workspace"), "缺少 thread.workspace"),
-        (set("/thread/workspace", json!("/")), "thread.workspace 类型错误"),
+        (set("/thread/name", json!(1)), "thread.name 类型错误"),
+        (drop("/thread/agent"), "缺少 thread.agent"),
+        (set("/thread/agent", json!({})), "缺少 thread.agent.state"),
+        (set("/thread/agent/state", json!(5)), "thread.agent.state 类型错误"),
+        (drop("/thread/model/provider"), "缺少 thread.model.provider"),
+        (set("/thread/model/display_name", Value::Null), "thread.model.display_name 类型错误"),
+        // 带 ? 的字段可以缺省，但不能为 null
+        (set("/thread/model/reasoning_level", Value::Null), "thread.model.reasoning_level 类型错误"),
         (set("/thread/workspace", json!({})), "缺少 thread.workspace.cwd"),
-        (set("/thread/workspace/cwd", json!(1)), "thread.workspace.cwd 类型错误"),
-        // 只有显示 PR 时才检查权限
+        (drop("/thread/usage/context"), "缺少 thread.usage.context"),
+        (set("/thread/usage/context/used_percentage", json!("50")), "thread.usage.context.used_percentage 类型错误"),
+        (drop("/thread/usage/total/cache_write_input_tokens"), "缺少 thread.usage.total.cache_write_input_tokens"),
+        (set("/thread/usage/total/output_tokens", json!(true)), "thread.usage.total.output_tokens 类型错误"),
         (set("/thread/permissions", Value::Null), "thread.permissions 类型错误"),
+        (set("/thread/permissions", json!({"display_name": "x", "type": "external"})), "缺少 thread.permissions.network"),
     ];
     let mut requests: Vec<Value> = cases.iter().enumerate().map(|(i, (snapshot, _))| read_request(i as i64, snapshot)).collect();
     requests.push(json!({"id": 99, "method": "ping"}));
@@ -735,174 +618,165 @@ fn invalid_snapshot_fields() {
 }
 
 #[test]
-fn missing_timing_fields_show_unavailable() {
+fn optional_snapshot_fields() {
     let (sb, _) = sandbox();
-    let base = snapshot(&sb.work, "working", json!(["model-with-reasoning"]));
-    let cases = [
-        (without(base.clone(), "/thread/agent"), vec!["计时不可用", "GPT-5.4 high"]),
-        // 原因相同不重复记录
-        (without(base.clone(), "/thread/agent"), vec!["计时不可用", "GPT-5.4 high"]),
-        (with(base.clone(), "/thread/agent", json!({})), vec!["计时不可用", "GPT-5.4 high"]),
-        (without(base.clone(), "/app"), vec!["计时不可用", "GPT-5.4 high"]),
-        (with(base.clone(), "/app", json!({})), vec!["计时不可用", "GPT-5.4 high"]),
-        // 恢复后再出现时重新记录
-        (base.clone(), vec!["Working", "GPT-5.4 high"]),
-        (with(base.clone(), "/app", json!({})), vec!["计时不可用", "GPT-5.4 high"]),
-        // 非字符串状态不等于任何状态名：没有速率文字
-        (with(base.clone(), "/thread/agent/state", json!(5)), vec!["GPT-5.4 high"]),
+    sb.settings(&codex_settings(json!([[text("a", "ok")]])));
+    let full = snapshot(&sb.work, "working");
+    let snapshots = [
+        minimal_snapshot(&sb.work),
+        // 可为 null 的字段取 null
+        with(full.clone(), "/account/rate_limits/0/primary_limit", Value::Null),
+        with(full.clone(), "/account/rate_limits/0/limit_name", Value::Null),
+        // 未知字段与新的字面量取值
+        with(with(full.clone(), "/thread/agent/state", json!("compacting")), "/thread/future", json!({"x": 1})),
+        with(full, "/thread/permissions", json!({"display_name": "Full access", "type": "disabled"})),
     ];
-    let requests: Vec<Value> = cases.iter().enumerate().map(|(i, (snapshot, _))| read_request(i as i64, snapshot)).collect();
+    let requests: Vec<Value> = snapshots.iter().enumerate().map(|(i, s)| read_request(i as i64, s)).collect();
     let (responses, out) = serve(&sb, &input(&requests));
-    assert_eq!(out.code(), 0);
-    for ((snapshot, expected), response) in cases.iter().zip(&responses) {
-        assert_eq!(texts(&tree(response)), *expected, "{snapshot}");
-    }
-    let failure = |what: &str| format!("读取 Codex 计时失败 缺少 {what}");
-    assert_eq!(
-        log(&out.stderr),
-        [failure("thread.agent"), failure("thread.agent.state"), failure("app"), failure("app.cli_version"), failure("app.cli_version")]
-    );
-}
-
-// ---------- git ----------
-
-#[test]
-fn project_and_branch_from_git() {
-    let (sb, _) = sandbox();
-    let dir = |name: &str| sb.work.join(name);
-    sb.git_repo_in(&dir("repo"));
-    fs::create_dir_all(dir("repo/sub/deeper")).unwrap();
-    sb.sh_in(&dir("repo"), "git worktree add -q -b wt-branch ../wt");
-    sb.git_repo_in(&dir("feature"));
-    sb.sh_in(&dir("feature"), "git checkout -q -b feature/x");
-    sb.git_repo_in(&dir("detached"));
-    sb.sh_in(&dir("detached"), "git checkout -q --detach");
-    let sha = sb.sh_in(&dir("detached"), "git rev-parse HEAD");
-    fs::create_dir(dir("empty")).unwrap();
-    sb.sh_in(&dir("empty"), "git init -q -b trunk");
-    fs::create_dir(dir("bare.git")).unwrap();
-    sb.sh_in(&dir("bare.git"), "git init -q --bare");
-    fs::create_dir(dir("plain")).unwrap();
-    let cases = [
-        ("repo", vec!["repo", "main"]),
-        ("repo/sub/deeper", vec!["repo", "main"]),
-        ("wt", vec!["wt", "wt-branch"]),
-        ("feature", vec!["feature", "feature/x"]),
-        // 分离 HEAD 显示提交号前 8 位
-        ("detached", vec!["detached", &sha[..8]]),
-        ("empty", vec!["empty", "trunk"]),
-        // 普通目录只显示目录名
-        ("plain", vec!["plain"]),
-        // git 失败时不显示仓库信息
-        ("bare.git", vec![]),
-        ("missing", vec![]),
-    ];
-    let requests: Vec<Value> = cases
-        .iter()
-        .enumerate()
-        .map(|(i, (name, _))| read_request(i as i64, &snapshot(&dir(name), "working", json!(["project-name", "git-branch"]))))
-        .collect();
-    let (responses, out) = serve(&sb, &input(&requests));
-    assert_eq!(out.code(), 0);
-    for ((name, expected), response) in cases.iter().zip(&responses) {
-        let mut texts = texts(&tree(response));
-        assert_eq!(texts.remove(0), "Working");
-        assert_eq!(texts, *expected, "{name}");
-    }
-    let log = log(&out.stderr);
-    assert_eq!(log.len(), 2, "{log:?}");
-    assert!(log.iter().all(|line| line.starts_with("状态栏仓库信息查询失败 ")), "{log:?}");
-}
-
-#[test]
-fn git_runs_only_for_repository_items() {
-    // 工作目录不存在时运行 git 必然失败并记录日志，以此判断是否运行了 git
-    let base = |sb: &Sandbox, items: Value| snapshot(&sb.root.join("missing"), "working", items);
-    let (sb, _) = sandbox();
-    let items = json!(["model-with-reasoning", "context-remaining", "used-tokens", "unknown"]);
-    let (responses, out) = serve(&sb, &input(&[read_request(1, &base(&sb, items))]));
-    assert_eq!(texts(&tree(&responses[0])), ["GPT-5.4 high", "Context 75% left", "1.0K used", "Working"]);
     assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    for item in ["project-name", "git-branch", "pull-request-number"] {
-        let (sb, _) = sandbox();
-        let (responses, out) = serve(&sb, &input(&[read_request(1, &base(&sb, json!([item])))]));
-        assert_eq!(texts(&tree(&responses[0])), ["Working"]);
-        let log = log(&out.stderr);
-        assert!(log.len() == 1 && log[0].starts_with("状态栏仓库信息查询失败 "), "{item}: {log:?}");
+    for (snapshot, response) in snapshots.iter().zip(&responses) {
+        assert_eq!(lines(response), ["ok"], "{snapshot}");
     }
 }
 
+// ---------- 配置与渲染 ----------
+
 #[test]
-fn head_is_read_per_request_and_repository_cached() {
+fn default_lines_without_settings() {
     let (sb, _) = sandbox();
     sb.git_repo();
-    let plain = sb.root.join("plain");
-    fs::create_dir(&plain).unwrap();
-    let both = snapshot(&sb.work, "working", json!(["project-name", "git-branch"]));
-    let project = snapshot(&sb.work, "working", json!(["project-name"]));
-    let mut server = Server::start(&sb);
-    assert_eq!(server.render(&both), ["Working", "work", "main"]);
-    // 分支变化立即生效
-    sb.sh("git checkout -q -b next");
-    assert_eq!(server.render(&both), ["Working", "work", "next"]);
-    sb.sh("git checkout -q --detach");
-    let sha = sb.sh("git rev-parse HEAD");
-    assert_eq!(server.render(&both), ["Working", "work", &sha[..8]]);
-    // HEAD 读不到时只显示项目名；不显示分支时不读取 HEAD
-    let head = sb.work.join(".git/HEAD");
-    fs::remove_file(&head).unwrap();
-    assert_eq!(server.render(&project), ["Working", "work"]);
-    assert_eq!(server.render(&both), ["Working", "work"]);
-    assert_eq!(server.render(&both), ["Working", "work"]);
-    fs::write(&head, "ref: refs/heads/main\n").unwrap();
-    assert_eq!(server.render(&both), ["Working", "work", "main"]);
-    fs::remove_file(&head).unwrap();
-    assert_eq!(server.render(&both), ["Working", "work"]);
-    // 仓库信息按分钟缓存（含「不是仓库」的结果）：同一分钟内新建仓库不会显示分支
-    let plain_snapshot = snapshot(&plain, "working", json!(["project-name", "git-branch"]));
-    assert_eq!(server.render(&plain_snapshot), ["Working", "plain"]);
-    sb.sh_in(&plain, "git init -q -b main");
-    assert_eq!(server.render(&plain_snapshot), ["Working", "plain"]);
-    let missing = "状态栏分支读取失败 No such file or directory (os error 2)";
-    assert_eq!(log(&server.finish()), [missing, missing]);
+    let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
+    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
+    let text = lines(&responses[0]).join("\n");
+    // 内置的 Codex 默认行：模型、项目名与 git 分支
+    for part in ["GPT-5.4", "work", "main"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains(BADGE.trim_end()), "{text}");
 }
 
 #[test]
-fn pull_request_not_queried_without_network() {
+fn codex_lines_replace_claude_lines() {
     let (sb, _) = sandbox();
-    sb.git_repo();
-    let base = snapshot(&sb.work, "working", json!(["git-branch", "pull-request-number"]));
-    let permissions = [
-        None,
-        Some(json!({})),
-        Some(json!({"type": "read-only"})),
-        Some(json!({"type": "workspace-write", "network": "restricted"})),
-        Some(json!({"type": "sandbox", "network": "disabled"})),
-    ];
+    let settings = json!({"version": 3, "colorLevel": 0, "lines": [[text("c", "claude")]],
+                          "codex": {"lines": [[text("a", "first")], [], [text("b", "second")]]}});
+    sb.settings(&settings);
+    let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
+    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
+    assert_eq!(lines(&responses[0]), ["first", "second"]);
+    // 只有 lines 时用内置的 Codex 默认行，不用 Claude 的行
+    sb.settings(&json!({"version": 3, "colorLevel": 0, "lines": [[text("c", "claude")]]}));
+    let (responses, _) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
+    let text = lines(&responses[0]).join("\n");
+    assert!(text.contains("GPT-5.4") && !text.contains("claude"), "{text}");
+}
+
+#[test]
+fn config_option() {
+    let (sb, _) = sandbox();
+    sb.settings(&codex_settings(json!([[text("a", "default path")]])));
+    sb.write("work/conf/codex.json", codex_settings(json!([[text("a", "from option")]])).to_string());
+    // 相对路径以启动时的工作目录为基准
+    let request = input(&[read_request(1, &snapshot(&sb.work, "working"))]);
+    let (responses, out) = serve_with(&sb, &["--config", "conf/./codex.json"], &request);
+    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
+    assert_eq!(lines(&responses[0]), ["from option"]);
+    let absolute = sb.work.join("conf/codex.json");
+    let (responses, _) = serve_with(&sb, &["--config", absolute.to_str().unwrap()], &request);
+    assert_eq!(lines(&responses[0]), ["from option"]);
+}
+
+#[test]
+fn settings_reloaded_when_changed() {
+    let (sb, _) = sandbox();
+    let working = snapshot(&sb.work, "working");
+    let path = sb.settings(&codex_settings(json!([[text("a", "AAA")]])));
     let mut server = Server::start(&sb);
-    let pid = server.pid();
-    // 查询 PR 时会出现名为 gh 的线程并启动 /usr/bin/gh 子进程；观察一段时间确认两者都没有出现
-    let quiet = |what: &str| {
-        let children = child_pids(pid);
-        let names = thread_names(pid);
-        assert!(children.is_empty() && !names.iter().any(|n| n == "gh"), "{what}: 子进程 {children:?} 线程 {names:?}");
-    };
-    for _ in 0..3 {
-        for permission in &permissions {
-            let snapshot = match permission {
-                Some(value) => with(base.clone(), "/thread/permissions", value.clone()),
-                None => base.clone(),
-            };
-            assert_eq!(server.render(&snapshot), ["Working", "main"], "{permission:?}");
-            quiet(&format!("{permission:?}"));
-        }
+    assert_eq!(server.render(&working), ["AAA"]);
+    assert_eq!(server.render(&working), ["AAA"]);
+    // 大小不变的改写同样生效
+    sb.settings(&codex_settings(json!([[text("a", "BBB")]])));
+    File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    assert_eq!(server.render(&working), ["BBB"]);
+    // 配置无效：默认行之前加徽标，错误只在文件变化时报告一次
+    fs::write(&path, "{broken").unwrap();
+    for _ in 0..2 {
+        let lines = server.render(&working);
+        assert!(lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
     }
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(10));
-        quiet("请求之后");
-    }
+    // 删除配置：默认行，没有徽标
+    fs::remove_file(&path).unwrap();
+    let lines = server.render(&working);
+    assert!(!lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
+    sb.settings(&codex_settings(json!([[text("a", "CCC")]])));
+    assert_eq!(server.render(&working), ["CCC"]);
     let stderr = server.finish();
-    assert!(!stderr.contains("PR"), "{stderr}");
+    let log = log(&stderr);
+    assert!(log.len() == 1 && log[0].starts_with(&format!("statusline: {}: ", path.display())), "{log:?}");
+}
+
+#[test]
+fn invalid_codex_lines_show_badge() {
+    let (sb, _) = sandbox();
+    sb.settings(&json!({"version": 3, "codex": {"lines": [[{"type": "custom-text"}]]}}));
+    let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
+    assert_eq!(out.code(), 0);
+    let lines = lines(&responses[0]);
+    assert!(lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
+    assert!(log(&out.stderr).iter().any(|line| line.contains("codex.lines[0][0].id")), "{}", out.stderr);
+}
+
+#[test]
+fn render_error_shows_message() {
+    let (sb, _) = sandbox();
+    sb.git_repo();
+    // 不缓存 git 结果，每次渲染都运行 git
+    let mut settings = codex_settings(json!([[{"id": "b", "type": "git-branch"}]]));
+    settings["gitCacheTtlSeconds"] = json!(0);
+    sb.settings(&settings);
+    let working = snapshot(&sb.work, "working");
+    let fake = sb.script("git", "echo 'fatal: something broke' >&2\nexit 128");
+    let mut server = Server::start(&sb);
+    for _ in 0..2 {
+        let lines = server.render(&working);
+        assert!(lines.len() == 1 && lines[0].contains("git rev-parse") && !lines[0].contains("something broke"), "{lines:?}");
+    }
+    // 恢复后正常显示，再出错时重新记录
+    fs::remove_file(&fake).unwrap();
+    let lines = server.render(&working);
+    assert!(lines.len() == 1 && lines[0].contains("main"), "{lines:?}");
+    sb.script("git", "exit 128");
+    assert!(server.render(&working)[0].contains("git rev-parse"));
+    let stderr = server.finish();
+    let log = log(&stderr);
+    assert!(log.len() == 2 && log.iter().all(|line| line.starts_with("状态栏渲染失败 git rev-parse")), "{log:?}");
+}
+
+#[test]
+fn custom_command_receives_status_json() {
+    let (sb, _) = sandbox();
+    let capture = sb.root.join("stdin.json");
+    let command = format!("cat > '{}'; printf ok", capture.display());
+    sb.settings(&codex_settings(json!([[{"id": "c", "type": "custom-command", "commandPath": command}]])));
+    let snapshot = with(snapshot(&sb.work, "working"), "/thread/usage/cost", json!({"total_cost_usd": 0.5}));
+    let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot)]));
+    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
+    assert_eq!(lines(&responses[0]), ["ok"]);
+    let received: Value = serde_json::from_str(&fs::read_to_string(&capture).unwrap()).unwrap();
+    let work = sb.work.to_str().unwrap();
+    let expected = json!({
+        "session_id": THREAD,
+        "cwd": work,
+        "model": {"id": "gpt-5.4", "display_name": "GPT-5.4"},
+        "workspace": {"current_dir": work},
+        "version": "0.177.4",
+        "effort": {"level": "high"},
+        "cost": {"total_cost_usd": 0.5},
+        "context_window": {"context_window_size": 258_400, "total_input_tokens": 1200, "total_output_tokens": 34,
+                           "current_usage": 64_600, "used_percentage": 25, "remaining_percentage": 75},
+        "codex": snapshot,
+    });
+    assert_eq!(received, expected);
 }
 
 // ---------- 平均速率 ----------
@@ -911,6 +785,7 @@ fn pull_request_not_queried_without_network() {
 fn average_rate_follows_rollout() {
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("sessions/2026/12/15/rollout-t1.jsonl");
     fs::create_dir_all(rollout.parent().unwrap()).unwrap();
     // 上一轮的消息不读取：从最后一轮的偏移开始
@@ -941,28 +816,28 @@ fn average_rate_follows_rollout() {
     let mut server = Server::start(&sb);
     let mut rate = |thread: &str, state: &str| speed(server.render(&rate_snapshot(&sb, thread, state)));
     // (30 + 42) × 1000 / (1500 + 2000)
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("20.6 tok/s avg"));
-    assert_eq!(rate("t2", "ready").as_deref(), Some("40.0 tok/s avg"));
+    assert_eq!(rate(THREAD, "ready").as_deref(), Some("20.6"));
+    assert_eq!(rate("t2", "ready").as_deref(), Some("40.0"));
     // 同一 id 的消息以最后一次为准
     append(&rollout, &message("a", 60, 1000, 2500));
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("29.1 tok/s avg"));
+    assert_eq!(rate(THREAD, "ready").as_deref(), Some("29.1"));
     // 写到一半的记录等写完再计入
     let line = message("c", 35, 20000, 21000);
     let (head, tail) = line.split_at(line.len() / 2);
     append(&rollout, head);
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("29.1 tok/s avg"));
+    assert_eq!(rate(THREAD, "ready").as_deref(), Some("29.1"));
     append(&rollout, tail);
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("30.4 tok/s avg"));
-    // 进行中显示状态文字，回到 ready 后读取新的一轮
+    assert_eq!(rate(THREAD, "ready").as_deref(), Some("30.4"));
+    // 生成中没有实时样本时没有速率，回到 ready 后读取新的一轮
     append(&rollout, &(started("two") + &completed(THREAD, "two", "AgentMessage", "d", "10", "0", "2000")));
-    for (state, label) in [("thinking", "Thinking"), ("waiting", "Waiting"), ("working", "Working")] {
-        assert_eq!(rate(THREAD, state).as_deref(), Some(label));
+    for state in ["thinking", "waiting", "working"] {
+        assert_eq!(rate(THREAD, state), None, "{state}");
     }
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("5.0 tok/s avg"));
+    assert_eq!(rate(THREAD, "ready").as_deref(), Some("5.0"));
     // 计时缺失的消息让平均值不可用，但不是读取错误
     append(&rollout, &completed(THREAD, "two", "AgentMessage", "e", "null", "0", "2000"));
     assert_eq!(rate(THREAD, "ready").as_deref(), Some("计时不可用"));
-    assert_eq!(rate("t2", "ready").as_deref(), Some("40.0 tok/s avg"));
+    assert_eq!(rate("t2", "ready").as_deref(), Some("40.0"));
     // 数据库查询完即关闭，rollout 读完即关闭
     let open = open_files(server.pid());
     assert!(!open.iter().any(|path| path.starts_with(&home)), "{open:?}");
@@ -1043,13 +918,10 @@ fn average_rate_edge_cases() {
             log: Is(format!("{format}rollout 偏移 10000 超过文件长度 {}", valid.len())),
         },
         case("只有轮次开始", head.clone(), None, Quiet),
-        case("正常", valid.clone(), Some("20.0 tok/s avg"), Quiet),
-        // {:.1f} 按二进制精确值舍入：0.25 取偶，0.35 实际略小于中点
-        case("0.25 取偶", head.clone() + &message("m", 1, 0, 4000), Some("0.2 tok/s avg"), Quiet),
-        case("0.35 向下", head.clone() + &message("m", 7, 0, 20000), Some("0.3 tok/s avg"), Quiet),
-        case("末尾只有空白", valid.clone() + "\n \n\t\n", Some("20.0 tok/s avg"), Quiet),
-        case("末尾记录不完整", valid.clone() + &message("n", 90, 0, 1000)[..60], Some("20.0 tok/s avg"), Quiet),
-        case("恰好 1 秒计入", head.clone() + &message("m", 10, 0, 1000), Some("10.0 tok/s avg"), Quiet),
+        case("正常", valid.clone(), Some("20.0"), Quiet),
+        case("末尾只有空白", valid.clone() + "\n \n\t\n", Some("20.0"), Quiet),
+        case("末尾记录不完整", valid.clone() + &message("n", 90, 0, 1000)[..60], Some("20.0"), Quiet),
+        case("恰好 1 秒计入", head.clone() + &message("m", 10, 0, 1000), Some("10.0"), Quiet),
         case("不足 1 秒不计入", head.clone() + &message("m", 10, 0, 999), None, Quiet),
         case("计时缺失", head.clone() + &completed(THREAD, "one", "AgentMessage", "m", "null", "0", "2000"), Some("计时不可用"), Quiet),
         case(
@@ -1072,7 +944,7 @@ fn average_rate_edge_cases() {
             head.clone()
                 + &record("response_item", &format!(r#"{{"type":"function_call_output","output":"{big}"}}"#))
                 + &message("m", 30, 0, 1500).replace(r#""text":"hi""#, &format!(r#""text":"{big}\né\"""#)),
-            Some("20.0 tok/s avg"),
+            Some("20.0"),
             Quiet,
         ),
         case("非 JSON 行", head.clone() + "noise\n", Some("计时不可用"), Starts(format)),
@@ -1117,6 +989,7 @@ fn average_rate_edge_cases() {
     ];
     for case in cases {
         let (sb, home) = sandbox();
+        speed_settings(&sb);
         let rollout = home.join("rollout.jsonl");
         if let Some(text) = &case.rollout {
             fs::write(&rollout, text).unwrap();
@@ -1130,7 +1003,7 @@ fn average_rate_edge_cases() {
         }
         let (responses, out) = serve(&sb, &input(&[read_request(1, &rate_snapshot(&sb, THREAD, "ready"))]));
         assert_eq!(out.code(), 0, "{}", case.name);
-        assert_eq!(speed(texts(&tree(&responses[0]))).as_deref(), case.speed, "{}", case.name);
+        assert_eq!(speed(lines(&responses[0])).as_deref(), case.speed, "{}", case.name);
         // 只读打开，不会创建数据库文件
         assert_eq!(home.join("state_5.sqlite").exists(), case.registered.is_some(), "{}", case.name);
         let log = log(&out.stderr);
@@ -1146,6 +1019,7 @@ fn average_rate_edge_cases() {
 fn average_read_errors_pause_until_state_changes() {
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("rollout.jsonl");
     fs::write(&rollout, started("one") + "noise\n").unwrap();
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
@@ -1156,8 +1030,8 @@ fn average_read_errors_pause_until_state_changes() {
     fs::write(&rollout, started("one") + &message("m", 30, 0, 1500)).unwrap();
     assert_eq!(rate("ready").as_deref(), Some("计时不可用"));
     // 状态变化时清除错误并立即重试
-    assert_eq!(rate("working").as_deref(), Some("Working"));
-    assert_eq!(rate("ready").as_deref(), Some("20.0 tok/s avg"));
+    assert_eq!(rate("working"), None);
+    assert_eq!(rate("ready").as_deref(), Some("20.0"));
     let stderr = server.finish();
     let log = log(&stderr);
     assert!(log.len() == 1 && log[0].starts_with("读取 Codex 计时失败 记录格式错误 "), "{log:?}");
@@ -1167,6 +1041,7 @@ fn average_read_errors_pause_until_state_changes() {
 fn unregistered_thread_lookup_pauses_until_state_changes() {
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("rollout.jsonl");
     let mut server = Server::start(&sb);
     let mut rate = |state: &str| speed(server.render(&rate_snapshot(&sb, THREAD, state)));
@@ -1175,8 +1050,8 @@ fn unregistered_thread_lookup_pauses_until_state_changes() {
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
     // 没有记录时暂停查询 SQLite
     assert_eq!(rate("ready"), None);
-    assert_eq!(rate("working").as_deref(), Some("Working"));
-    assert_eq!(rate("ready").as_deref(), Some("20.0 tok/s avg"));
+    assert_eq!(rate("working"), None);
+    assert_eq!(rate("ready").as_deref(), Some("20.0"));
     assert_eq!(log(&server.finish()), Vec::<&str>::new());
 }
 
@@ -1184,27 +1059,28 @@ fn unregistered_thread_lookup_pauses_until_state_changes() {
 fn average_rate_follows_rewrites_and_moves() {
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("rollout.jsonl");
     let data = |turn: &str, tokens: i64| started(turn) + &completed(THREAD, turn, "AgentMessage", "m", &tokens.to_string(), "0", "1500");
     fs::write(&rollout, data("one", 30)).unwrap();
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
     let mut server = Server::start(&sb);
     let mut rate = || speed(server.render(&rate_snapshot(&sb, THREAD, "ready")));
-    assert_eq!(rate().as_deref(), Some("20.0 tok/s avg"));
+    assert_eq!(rate().as_deref(), Some("20.0"));
     // 文件被改写时从头重新定位到最后一轮
     fs::write(&rollout, data("two", 600)).unwrap();
     register(&home, THREAD, &rollout, &[("two", Some(0))]);
-    assert_eq!(rate().as_deref(), Some("400.0 tok/s avg"));
+    assert_eq!(rate().as_deref(), Some("400.0"));
     // 等长改写：改动位于已读区间的末尾，由首尾指纹发现
     fs::write(&rollout, data("two", 750)).unwrap();
-    assert_eq!(rate().as_deref(), Some("500.0 tok/s avg"));
+    assert_eq!(rate().as_deref(), Some("500.0"));
     // 旧文件消失时立即重新查询路径
     fs::remove_file(&rollout).unwrap();
     let moved = home.join("archived/rollout.jsonl");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::write(&moved, data("three", 90)).unwrap();
     register(&home, THREAD, &moved, &[("three", Some(0))]);
-    assert_eq!(rate().as_deref(), Some("60.0 tok/s avg"));
+    assert_eq!(rate().as_deref(), Some("60.0"));
     assert_eq!(log(&server.finish()), Vec::<&str>::new());
 }
 
@@ -1212,6 +1088,7 @@ fn average_rate_follows_rewrites_and_moves() {
 fn locked_database_times_out() {
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("rollout.jsonl");
     fs::write(&rollout, started("one") + &message("m", 30, 0, 1500)).unwrap();
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
@@ -1225,8 +1102,8 @@ fn locked_database_times_out() {
     assert!(elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(3), "{elapsed:?}");
     // 解锁后状态变化即重试
     lock.execute_batch("COMMIT").unwrap();
-    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "working"))).as_deref(), Some("Working"));
-    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "ready"))).as_deref(), Some("20.0 tok/s avg"));
+    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "working"))), None);
+    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "ready"))).as_deref(), Some("20.0"));
     assert_eq!(log(&server.finish()), ["读取 Codex 计时失败 SQLite database is locked"]);
 }
 
@@ -1235,6 +1112,7 @@ fn sessions_beyond_twelve_are_evicted() {
     // 会话未登记时暂停查询 10 秒；被淘汰后重建的条目会立即重新查询，以此观察是否被淘汰
     let (sb, home) = sandbox();
     databases(&home);
+    speed_settings(&sb);
     let rollout = home.join("rollout.jsonl");
     let mut server = Server::start(&sb);
     let mut rate = |thread: &str| speed(server.render(&rate_snapshot(&sb, thread, "ready")));
@@ -1249,26 +1127,27 @@ fn sessions_beyond_twelve_are_evicted() {
     for i in 1..=12 {
         assert_eq!(rate(&format!("other-{i}")), None);
     }
-    assert_eq!(rate(THREAD).as_deref(), Some("20.0 tok/s avg"));
+    assert_eq!(rate(THREAD).as_deref(), Some("20.0"));
     assert_eq!(log(&server.finish()), Vec::<&str>::new());
 }
 
 // ---------- 没有 Daemon ----------
 
 #[test]
-fn refused_daemon_socket_keeps_state_text() {
+fn refused_daemon_socket_shows_no_rate() {
     let (sb, home) = sandbox();
+    speed_settings(&sb);
     let socket = home.join(SOCKET);
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    // socket 文件存在但没有进程监听：连接被拒绝
+    // socket 文件存在但没有进程监听：连接被拒绝，不算错误
     drop(UnixListener::bind(&socket).unwrap());
     let mut server = Server::start(&sb);
     let pid = server.pid();
-    let working = snapshot(&sb.work, "working", json!(["model-with-reasoning"]));
-    assert_eq!(server.render(&working), ["Working", "GPT-5.4 high"]);
+    let working = snapshot(&sb.work, "working");
+    assert_eq!(speed(server.render(&working)), None);
     wait_observer_exit(pid);
-    for (state, label) in [("working", "Working"), ("thinking", "Thinking"), ("waiting", "Waiting")] {
-        assert_eq!(server.render(&with(working.clone(), "/thread/agent/state", json!(state))), [label, "GPT-5.4 high"]);
+    for state in ["working", "thinking", "waiting"] {
+        assert_eq!(speed(server.render(&with(working.clone(), "/thread/agent/state", json!(state)))), None, "{state}");
     }
     let stderr = server.finish();
     assert_eq!(stderr, format!("{NO_DAEMON}\n"));
@@ -1282,6 +1161,7 @@ fn daemon_connection_errors_show_live_rate_unavailable() {
     {
         let (sb, home) = sandbox();
         databases(&home);
+        speed_settings(&sb);
         let socket = home.join(SOCKET);
         fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
@@ -1293,16 +1173,16 @@ fn daemon_connection_errors_show_live_rate_unavailable() {
         }
         let mut server = Server::start(&sb);
         let pid = server.pid();
-        let base = snapshot(&sb.work, "working", json!(["model-with-reasoning"]));
-        let first = server.render(&base);
-        assert!(first[0] == "Working" || first[0] == "实时速率不可用", "{name}: {first:?}");
+        let base = snapshot(&sb.work, "working");
+        let first = speed(server.render(&base));
+        assert!(first.is_none() || first.as_deref() == Some("实时速率不可用"), "{name}: {first:?}");
         wait_observer_exit(pid);
         for state in ["working", "thinking", "waiting"] {
-            let texts = server.render(&with(base.clone(), "/thread/agent/state", json!(state)));
-            assert_eq!(texts, ["实时速率不可用", "GPT-5.4 high"], "{name} {state}");
+            let rate = speed(server.render(&with(base.clone(), "/thread/agent/state", json!(state))));
+            assert_eq!(rate.as_deref(), Some("实时速率不可用"), "{name} {state}");
         }
-        // ready 时不显示实时速率，改用平均值（会话未登记：不显示）
-        assert_eq!(server.render(&with(base.clone(), "/thread/agent/state", json!("ready"))), ["GPT-5.4 high"], "{name}");
+        // ready 时不用实时速率，改用平均值（会话未登记：没有速率）
+        assert_eq!(speed(server.render(&with(base.clone(), "/thread/agent/state", json!("ready")))), None, "{name}");
         let stderr = server.finish();
         let log = log(&stderr);
         assert!(log.len() == 1 && log[0].starts_with(expected), "{name}: {log:?}");

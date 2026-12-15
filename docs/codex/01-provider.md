@@ -1,60 +1,141 @@
-# Codex 状态栏移植规格
+# Codex 状态栏规格
 
-Codex 状态栏由 `statusline codex` 子命令提供，源码在 `src/codex/` 与 `src/tokenizer/`。行为等同已删除的 Python 版 `provider.py` 与 `live_rate.py`（见提交 07700bd），文中括号里的名称指 Python 版的对应函数。本文只写与 Python 版不同的地方和容易出错的细节。
+Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `src/codex/` 与 `src/tokenizer/`。它是 Codex 的 stdio MCP 状态栏服务：校验 Codex 传来的状态快照，转换为与 Claude Code 相同的统一数据，用 Claude Code 侧的配置、widget 和渲染引擎生成 ANSI 行，再转换为 Codex 的 UI 树。显示内容由 ccstatusline 配置的 `codex.lines` 决定（见 README）。Codex 侧自己提供的数据只有实时速率和本轮平均速率。
+
+快照与 UI 树的权威规格是 codex-cli 内置 create-statusline 技能中的 `statusline.d.ts` 与 `SKILL.md`（本文按 0.177.4 编写）。
 
 ## 进程结构
 
-- 不再有共享服务。每个状态栏进程自己维护观察端并分词。`rate_service.py`、`codex_paths.py` 中的服务、锁、socket、日志全部删除。
+- 每个工作目录一个状态栏进程，没有共享服务。每个进程自己维护观察端并分词。
 - o200k_base 词表在编译时由 `build.rs` 转换为紧凑表，嵌入可执行文件的只读段。多个进程共享同一份页缓存，不占私有内存，不需要释放逻辑。
 - 每个会话一个条目（`Session`），包含平均值状态（`TurnRate`）和观察端（`Observer`），合并为一个最多 12 项的 LRU。被淘汰的观察端线程在租约到期后自行退出。
-- 观察端每个连接一个线程，gh 查询也在后台线程运行，栈大小都是 256 KiB（`THREAD_STACK`，经 `spawn` 创建）。
-- 源码结构：`mod.rs` 是 stdio 循环、进程状态（`State`）、去重日志（`Log`）、小容量 LRU 与 `AgentState`；`mcp.rs` 是 JSON-RPC 分发和 -32602 的字段校验；`status.rs` 只组装状态树，每项一个函数，速率、PR 等文字格式都在这里决定；数据来源只返回数据：`git.rs`（`RepoCache` 缓存仓库信息与 PR 查询，PR 为 `PrInfo`）、`average.rs`（`Average`，记录格式在 `average/rollout.rs`）、`live/`（`Live`）；`py.rs` 是 Python 值语义（真值、int/float 运算、`str()` 与 `repr(float)`）。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
+- 观察端每个连接一个线程，栈大小 256 KiB（`THREAD_STACK`，经 `spawn` 创建）。git、PR 等数据由 git 组 widget 读取，使用磁盘缓存（`gitCacheTtlSeconds`）与 git-review 缓存，Codex 侧不再单独查询。
+- 源码结构：`mod.rs` 是参数、stdio 循环、进程状态（`State`）、去重日志（`Log`）、小容量 LRU 与 `AgentState`；`mcp.rs` 是 JSON-RPC 分发和 -32602 的消息格式；`snapshot.rs` 校验快照并转换为 `StatusJson` 与 `Codex`；`status.rs` 计算速率、渲染并生成 UI 树；`config.rs` 缓存配置；`tree.rs` 把 ANSI 行转换为 UI 树；速率的数据来源只返回数据：`average.rs`（`Average`，记录格式在 `average/rollout.rs`）、`live/`（`Live`）。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
 
-## MCP 协议（provider.py 的 `handle`、`dispatch`、`serve`）
+## 启动参数
+
+- 只接受 `--config <路径>`。缺少路径时报 `--config 需要配置文件路径`，其他参数报用法，退出码 1。路径可以不是 UTF-8；相对路径按启动时的工作目录、按字面规范化（与 Claude Code 模式相同）。
+- 没有 `--config` 时使用 `$HOME/.config/ccstatusline/settings.json`。
+- 启动时先确定 CODEX_HOME（未设置时为 `$HOME/.codex`），再确定主目录（`HOME`，未设置时取 /etc/passwd）。配置和 widget 缓存（`$HOME/.cache/statusline`）都在主目录下，所以设置了 CODEX_HOME 时也校验 `HOME`。
+
+## MCP 协议
 
 - 逐行读取 stdin，每行一个 JSON-RPC 请求，响应写一行并立即 flush。
-- 错误码与 Python 版一致：解析失败 -32700、不是对象或 method 不是字符串 -32600（id 为 null）、无 id 是通知不回复、未知方法 -32601、参数错误 -32602（消息以 `状态栏参数无效 ` 开头，后接缺失或类型错误的字段路径）、意外错误 -32603（用 `catch_unwind` 捕获 panic，进程继续服务）。
+- 错误码：解析失败 -32700、不是对象或 method 不是字符串 -32600（id 为 null）、无 id 是通知不回复、未知方法 -32601、参数错误 -32602、意外错误 -32603（用 `catch_unwind` 捕获 panic，进程继续服务）。
 - `params` 缺省为 `{}`；存在但不是对象时返回 -32602。
-- `resources/read` 的 `contents[0].text` 是状态树的 JSON 字符串。Python 版用 `json.dumps` 默认转义非 ASCII，Rust 版输出 UTF-8 原文，对象键按字母排序，语义相同。
-- -32602 的消息为 `状态栏参数无效 缺少 <路径>`、`状态栏参数无效 <路径> 类型错误`、`未知工具`、`未知资源` 或 `params 必须是对象`，路径相对状态快照，如 `thread.workspace.cwd`。
+- -32602 的消息为 `状态栏参数无效 缺少 <路径>`、`状态栏参数无效 <路径> 类型错误`、`未知工具`、`未知资源` 或 `params 必须是对象`。快照中的路径相对快照根，数组元素写下标，如 `thread.workspace.cwd`、`account.rate_limits[0].primary_limit.used_percent`；快照本身不是对象时路径为 `state`。
+- `resources/read` 的 `contents[0].text` 是 UI 树的 JSON 字符串（UTF-8 原文，对象键按字母排序）。
 
-## 状态树（provider.py 的 `statusline`）
+## 快照校验
 
-- 照搬字段读取与 KeyError 的归属：`agent.state`、`app.cli_version` 以及平均值、实时速率相关错误归入 `计时不可用`；其余必需字段缺失返回 -32602。
-- `Context {round(100 - pct)}% left`：Python `round` 是四舍六入五成双，用 `f64::round_ties_even`。
-- `{x:.1f}` 用 Rust `{:.1}`，两者都对二进制精确值正确舍入，实现时用单元测试核对 `1.25`、`0.05` 等边界。
-- Git 仓库信息按分钟缓存，PR 按 5 分钟缓存，均包含失败结果。仓库信息每个工作目录只占一项，分钟变化时原地重新查询。后台调用 gh 时显式传入发起查询时读取的分支名，与缓存键一致。子进程超时后 kill 并 wait。gh 输出缺少 `state`、`number` 或 `url` 时按 `PR 查询失败` 记录并缓存。
-- `statusline_items` 不含 `project-name`、`git-branch`、`pull-request-number` 时不运行 git；不含后两项时不读取 HEAD。
-- 渲染不等待 gh（与 Python 版不同）：每个工作目录与分支在每个 5 分钟周期发起一次后台查询（线程栈 256 KiB），渲染显示最近一次完成的结果，首次查询完成前不显示 PR。查询失败时显示 `PR 不可用`，保留到下个周期；查询成功后清除 `PR 查询失败` 的去重状态，之后再失败会重新记录。git `rev-parse`（1 秒超时，每分钟最多一次）、HEAD 读取、SQLite 查询与 rollout 增量读取都是本地操作，仍在请求中同步执行。
+`resources/read` 的 `params._meta["com.openai/codex-statusline-state"]` 按 `statusline.d.ts` 的 `StatuslineState` 校验，按 account、app、config、thread 的顺序逐字段检查，第一个问题返回 -32602。
+
+- 必需字段缺失报 `缺少`，类型不符报 `类型错误`。`key?: T` 可以缺省，存在时必须是 T（null 也是类型错误）；`key: T | null` 可以缺省或为 null。
+- 数字字段只接受 JSON 数字，字符串字段只接受 JSON 字符串。字符串字面量联合（`RunState`、`DisplayMode`、`StatuslineItemId` 等）只校验是字符串，新版 Codex 增加的取值照常接受。未知字段忽略。
+- `Permissions` 先校验 `display_name`、`type` 与可选的 `profile_id`；`type` 为 `managed` 时还要求 `file_system.type` 与 `network`，为 `external` 时要求 `network`，其他取值不再要求变体字段。
+
+| 对象 | 必需字段 | 可选字段 |
+| --- | --- | --- |
+| 根 | `account`、`app`、`config`、`thread` | |
+| `account` | `rate_limits`（数组） | `workspace` |
+| `account.rate_limits[i]` | `limit_id` | `limit_name`、`primary_limit`、`secondary_limit`（可为 null） |
+| 限额窗口 | `used_percent` | `window_minutes`、`resets_at`（可为 null） |
+| `account.workspace` | `headline` | |
+| `app` | `cli_version`、`display_mode` | |
+| `config` | `statusline_items`（字符串数组） | `profile` |
+| `thread` | `id`、`agent.state`、`model`、`workspace.cwd`、`usage` | `name`（可为 null）、`approval`、`permissions` |
+| `thread.model` | `display_name`、`provider` | `access_program`、`id`、`reasoning_level`、`service_tier`、`service_tier_display_name` |
+| `thread.usage` | `context` | `total`、`cost` |
+| `thread.usage.context` | | `context_window_size`、`used_tokens`、`used_percentage` |
+| `thread.usage.total` | `total_input_tokens`、`cache_read_input_tokens`、`cache_write_input_tokens`、`other_input_tokens`、`output_tokens` | |
+| `thread.usage.cost` | | `total_cost_usd`、`total_credits` |
+| `thread.approval` | `policy`、`reviewer` | |
+
+`config.statusline_items`（Codex `/statusline` 中选择的显示项）只校验，不影响显示。
+
+## 统一数据
+
+快照转换为 Claude stdin 结构的 JSON，经 `claude::status::parse_status` 得到 `StatusJson`。custom-command 收到的是它的规范化 JSON，原始快照原样放在顶层 `codex` 键。
+
+| `StatusJson` 字段 | 快照来源 |
+| --- | --- |
+| `session_id` | `thread.id` |
+| `cwd`、`workspace.current_dir` | `thread.workspace.cwd` |
+| `model` | `{id: thread.model.id, display_name: thread.model.display_name}`，没有 id 时只有 `display_name` |
+| `version` | `app.cli_version` |
+| `effort.level` | `thread.model.reasoning_level`，没有时不设 `effort` |
+| `cost.total_cost_usd` | `thread.usage.cost.total_cost_usd`，没有时不设 `cost` |
+| `context_window.context_window_size` | `thread.usage.context.context_window_size` |
+| `context_window.used_percentage`、`remaining_percentage` | `thread.usage.context.used_percentage` 与 100 减去它 |
+| `context_window.total_input_tokens`、`total_output_tokens` | `thread.usage.total` 的 `total_input_tokens`、`output_tokens` |
+| `context_window.current_usage` | `thread.usage.context.used_tokens`（数字形式，context widget 把它当作当前上下文长度） |
+| `transcript_path` | 不设：Codex rollout 不是 Claude transcript 格式 |
+
+`StatusJson` 没有对应字段的数据放在 `context::Codex` 中，渲染时 `RenderContext.source` 为 `Source::Codex`：
+
+| `Codex` 字段 | 来源 |
+| --- | --- |
+| `run_state` | `thread.agent.state` 原文 |
+| `rate` | 见下节 |
+| `thread_name` | `thread.name` |
+| `service_tier` | `thread.model.service_tier_display_name` |
+| `permissions` | `thread.permissions.display_name` |
+| `tokens` | `thread.usage.total`：全部输入、缓存读、缓存写、输出 |
+| `limits` | `account.rate_limits` 中所有非 null 的 `primary_limit`、`secondary_limit`，按快照顺序，带所属的 `limit_id` |
+
+## 速率
+
+每次读取都按 `thread.id` 取会话条目，先续租观察端（`Observer::sample`），再更新平均值状态（`TurnRate::update`）。`working`、`thinking`、`waiting` 为生成中。
+
+| 情况 | `Codex.rate` |
+| --- | --- |
+| 观察端有样本 | 实时速率（`live: true`） |
+| 观察端连接中断或无法启动 | `Err("实时速率不可用")` |
+| 生成中但样本不足 | `Ok(None)` |
+| 不在生成，读取会话记录出错 | `Err("计时不可用")`，错误写去重日志 `读取 Codex 计时失败 <原因>` |
+| 不在生成，本轮没有计入的消息 | `Ok(None)` |
+| 不在生成，有消息缺少计时 | `Err("计时不可用")` |
+| 不在生成，本轮平均值 | 平均速率（`live: false`） |
+
+速率的显示格式由 `output-speed` widget 决定。
+
+## 配置与渲染
+
+- 配置用 `claude::settings::load_settings` 读取，再由 `Settings::into_codex` 把 `lines` 换成 `codex.lines`（没有时为内置的 Codex 默认行）。其他设置（颜色级别、powerline、分隔符、覆盖色等）两边共用。
+- 配置按文件元数据缓存：设备号、inode、大小和修改时间（纳秒）都不变时沿用上次的解析结果，不重新读取文件；读取元数据失败（包括文件不存在）时按失败原因缓存。先取元数据再读取，两者之间文件发生变化时下次读取会重新加载。配置无效时 stderr 的报错只在文件变化后出现一次。
+- 每次读取：`RenderContext::new(&data, &settings, None, sys::now_ms(), paths::cache_dir())`，`source` 设为 `Source::Codex`，经 `render::render_lines` 得到 ANSI 行。Codex 不提供 footer 宽度，所以不探测终端宽度。
+- 配置无效时与 Claude Code 一样在第一行前加 `⚠ invalid config | `（`claude::with_config_badge`），然后由 `tree::ui_tree` 转换为 UI 树。
+- 渲染返回 `RenderError`（如 git 意外失败）或 UI 树超出 Codex 的限制时不返回错误响应，状态栏显示 `tree::error_tree` 的红色说明，同时写去重日志 `状态栏渲染失败 <说明>`；恢复正常后再出现时重新记录。
 
 ## 平均值（`TurnRate`）
 
-- SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。查询语句与 Python 版相同。
+- 用 `state_5.sqlite` 的 `SELECT rollout_path FROM threads WHERE id=?` 找到 rollout，用 `thread_history_1.sqlite` 中最后一轮的 `rollout_byte_offset` 定位到最后一轮。SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
-- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset，其他解析错误显示 `计时不可用`。读到末尾只剩空白时 offset 直接移到 `size`。
+- 末尾不完整的记录（EOF 错误）停止读取，不前移 offset，其他解析错误按读取出错处理。读到末尾只剩空白时 offset 直接移到 `size`。
 - ready 状态下每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。每次增量读取前校验文件身份、大小、变更时间和已读前缀首尾指纹。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
-- 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误（显示 `计时不可用`），不重复解析同一条坏记录；状态变化时清除错误并立即重试。
-- 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理，显示 `计时不可用`。Python 版对其中个别情况抛出 TypeError 或 AttributeError，返回 -32602。
-- `consume` 的判断顺序与 Python 版逐行相同，包括 `content_token_count` 为 0、缺失、计时缺失、时长不足 1000 ms 的分支，消息按 item id 保持插入顺序。
+- 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误，不重复解析同一条坏记录；状态变化时清除错误并立即重试。
+- 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理。
+- 只计入当前会话、当前轮次的 `AgentMessage`：`content_token_count` 为 0 的消息跳过；计时缺失或结束早于开始的消息让平均值变为缺少计时；时长不足 1000 ms 的消息多为整段一次到达，不计入。消息按 item id 保持插入顺序，同一 id 以最后一次为准。
 
 ## 实时速率（`Window`、`Observer`）
 
 - 时间用进程内单调时钟的秒数（f64），所有函数接受 `now` 参数以便测试。
-- `Window` 的 trim、add、sample 与 Python 版相同：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不显示。
-- 观察端协议与 Python 版 `Observer.listen` 逐条相同：`codex-tui` 身份与快照版本号、`optOutNotificationMethods` 列表、只读 `thread/read` 确认后再 `thread/resume`、`turn/completed` 只清窗口、租约 6 秒、RPC 超时 3 秒、resume 失败在 active 期间每 0.25 秒重试（含首次最多发送 4 次）、只有 initialize 失败是致命错误、永不回复服务端请求、`note` 去重。
+- `Window`：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不出速率。
+- 观察端协议：以 `codex-tui` 身份和快照的 `app.cli_version` 初始化，带 `optOutNotificationMethods` 列表；先只读 `thread/read` 确认会话，再 `thread/resume` 订阅；`turn/completed` 只清窗口；租约 6 秒、RPC 超时 3 秒；resume 失败在 active 期间每 0.25 秒重试（含首次最多发送 4 次）；只有 initialize 失败是致命错误；永不回复服务端请求；日志去重。
 - WebSocket 用 tungstenite 走 `UnixStream`，URL `ws://localhost/`，握手超时 2 秒，最大消息与帧 16 MiB，读缓冲 8 KiB。读超时通过 `set_read_timeout` 实现，`WouldBlock`/`TimedOut` 视为本次等待结束，tungstenite 会保留未读完的帧。退出时发送 close 并最多等 0.5 秒。
-- 握手后每次写入限时 2 秒。App Server 停止读取而不断开时写入超时，按连接中断处理（`App Server 写入超时`）：显示 `实时速率不可用`，5 秒后重建连接。读取时自动回复的 pong 写入超时由 tungstenite 留待下次，不阻塞读取。
-- 资源不足无法创建观察端线程时同样显示 `实时速率不可用`，记录 `无法创建观察端线程 <原因>`（去重），5 秒后重试，不影响状态栏其他内容。
+- 握手后每次写入限时 2 秒。App Server 停止读取而不断开时写入超时，按连接中断处理（`App Server 写入超时`）：速率为 `实时速率不可用`，5 秒后重建连接。读取时自动回复的 pong 写入超时由 tungstenite 留待下次，不阻塞读取。
+- 资源不足无法创建观察端线程时同样为 `实时速率不可用`，记录 `无法创建观察端线程 <原因>`（去重），5 秒后重试，不影响状态栏其他内容。
 - 连接不存在或被拒绝时不算错误，5 秒后重试并记录 `未连接共享 App Server`。
 - 消息先按原文（`RawValue`）取出 `id`、`method`、`params`、`result`、`error`，再只解析用到的字段，不为整条消息建立 `Value`。字段类型不符按格式错误断开连接。
-- 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；initialize 失败写出错误码。
+- 连接中断的日志只写错误类别（`IO <kind>`、`WebSocket <错误>`、`App Server RPC 超时`、`格式错误 <固定说明>`），不写服务端数据；RPC 失败写出错误码的 JSON 原文。
 - 去重日志只有一种实现（`Log`）：状态栏的各类问题与每个观察端各用一份。观察端的那份放在与线程共享的状态中，跨连接沿用。
 - 源码结构：`live/window.rs` 是速率窗口，`live/session.rs` 是观察端线程在一条连接上的协议状态机（订阅、重试、超时都是 `Session` 的字段，请求类型是 `Rpc`），`live/protocol.rs` 是消息与错误类型，`live/mod.rs` 管理观察端线程的启动，并把窗口分词后作为 `Live` 交给状态栏。
 
 ## 测试
 
-- 单元测试在各模块的 `tests` 子模块中，覆盖 Python 单元测试的场景。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon（`live/session/fake_daemon.rs`）回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
-- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。状态栏客户端 `scripts/codex_client.py` 与 `scripts/measure_memory.py` 共用，每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
+- 单元测试在各模块的 `tests` 子模块中：快照的必需与可选字段、转换出的 `StatusJson` 与 `Codex`、速率的各种状态、配置缓存、参数解析。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon（`live/session/fake_daemon.rs`）回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
+- `tests/codex_mcp.rs` 在沙箱 HOME 中运行可执行文件：MCP 协议、参数与 CODEX_HOME、快照校验、默认行、`codex.lines`、`--config`、配置变化后重新读取、无效配置徽标、渲染错误、custom-command 收到的 JSON，以及平均速率与没有 Daemon 时的速率。只比较 UI 树中每行的可见文字。
+- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），用 `--config` 指向测试自己的配置，通过状态栏输出、进程线程数和 stderr 黑盒验证观察端；真实 TUI 用例检查默认行、`codex.lines`、powerline 和配置错误徽标，配置在 TUI 运行中改写。状态栏客户端 `scripts/codex_client.py` 与 `scripts/measure_memory.py` 共用，每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
 
 ## 分词器
 

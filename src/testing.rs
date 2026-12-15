@@ -1,7 +1,6 @@
-// 全仓单元测试共用的支持代码：临时目录、可执行脚本与串行锁、等待子进程、TZ 锁。
+// 全仓单元测试共用的支持代码：临时目录、等待子进程、TZ 锁。
 
 use std::ops::Deref;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -54,28 +53,10 @@ impl Drop for TempDir {
     }
 }
 
-/// 写入可执行的 sh 脚本。运行它的测试要先取得 [`serial`]
-pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
-fn lock(mutex: &'static Mutex<()>) -> MutexGuard<'static, ()> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// 写脚本的同时并行测试 fork 出的子进程会短暂持有写入句柄，exec 报 ETXTBSY。运行新写入的可执行文件的测试依次运行
-pub fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    lock(&LOCK)
-}
-
 /// 用到指定时区（会临时修改 TZ）或本地时区（经 localtime_r 读 TZ）的用例都先取得这把锁
 pub fn tz_lock() -> MutexGuard<'static, ()> {
     static TZ_LOCK: Mutex<()> = Mutex::new(());
-    lock(&TZ_LOCK)
+    TZ_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 进程仍在运行（不存在或已成僵尸都算结束）

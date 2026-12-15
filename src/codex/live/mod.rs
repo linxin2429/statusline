@@ -9,8 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-use serde_json::Value;
-
 use super::{Log, THREAD_STACK, now, spawn};
 use protocol::Error;
 pub(super) use window::MIN_SAMPLE;
@@ -139,7 +137,7 @@ impl Observer {
     }
 
     // 续租并按需启动观察端线程。busy 表示会话正在生成，只有这时才读取速率窗口。
-    pub(super) fn sample(&mut self, socket: &Path, busy: bool, version: &Value, now: f64) -> Live {
+    pub(super) fn sample(&mut self, socket: &Path, busy: bool, version: &str, now: f64) -> Live {
         let shared = &self.shared;
         shared.deadline.set(now + shared.timing.lease);
         let alive = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
@@ -160,8 +158,8 @@ impl Observer {
 
     // 启动观察端线程。线程 panic 时信息已由默认 hook 写入 stderr。资源不足无法创建线程时与连接失败一样，
     // 显示「实时速率不可用」并在重连间隔后重试。
-    fn start(&mut self, stack: usize, socket: &Path, working: bool, version: &Value) {
-        let (shared, socket, version) = (self.shared.clone(), socket.to_owned(), version.clone());
+    fn start(&mut self, stack: usize, socket: &Path, working: bool, version: &str) {
+        let (shared, socket, version) = (self.shared.clone(), socket.to_owned(), version.to_owned());
         match spawn("observer", stack, move || session::run(&shared, &socket, working, &version)) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
@@ -187,34 +185,34 @@ mod tests {
         idle(&observer);
         observer.shared.window().add(100.0, " hel");
         observer.shared.window().add(101.4, "lo");
-        let version = serde_json::json!("1");
+        let version = "1";
         // " hello" 是 1 个 token，样本 1.5 秒。
-        assert_eq!(observer.sample(Path::new("/none"), true, &version, 101.5), Live::Rate(1.0 / 1.5));
-        assert_eq!(observer.sample(Path::new("/none"), false, &version, 101.5), Live::Idle);
+        assert_eq!(observer.sample(Path::new("/none"), true, version, 101.5), Live::Rate(1.0 / 1.5));
+        assert_eq!(observer.sample(Path::new("/none"), false, version, 101.5), Live::Idle);
     }
 
     #[test]
     fn sample_states() {
         let mut observer = Observer::new("a".into());
         idle(&observer);
-        let version = serde_json::json!("1");
-        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Idle);
+        let version = "1";
+        assert_eq!(observer.sample(Path::new("/none"), true, version, now()), Live::Idle);
         observer.shared.error.store(true, Ordering::Relaxed);
-        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Unavailable);
-        assert_eq!(observer.sample(Path::new("/none"), false, &version, now()), Live::Idle);
+        assert_eq!(observer.sample(Path::new("/none"), true, version, now()), Live::Unavailable);
+        assert_eq!(observer.sample(Path::new("/none"), false, version, now()), Live::Idle);
         assert!(observer.worker.is_none());
     }
 
     #[test]
     fn worker_started_after_retry_delay() {
         let mut observer = Observer::new("a".into());
-        let version = serde_json::json!("1.2");
+        let version = "1.2";
         observer.shared.retry_at.set(now() + 60.0);
-        observer.sample(Path::new("/not-present"), true, &version, now());
+        observer.sample(Path::new("/not-present"), true, version, now());
         assert!(observer.worker.is_none());
         observer.shared.retry_at.set(0.0);
         let start = now();
-        observer.sample(Path::new("/not-present"), true, &version, start);
+        observer.sample(Path::new("/not-present"), true, version, start);
         assert!((observer.shared.deadline.get() - start - TIMING.lease).abs() < 1e-9);
         observer.worker.take().unwrap().join().unwrap();
         assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
@@ -224,18 +222,18 @@ mod tests {
     #[test]
     fn spawn_failure_shows_unavailable() {
         let mut observer = Observer::new("a".into());
-        let version = serde_json::json!("1");
+        let version = "1";
         // 超出地址空间的栈无法分配，模拟资源不足。
         for _ in 0..2 {
             observer.shared.retry_at.set(0.0);
-            observer.start(1 << 47, Path::new("/none"), true, &version);
+            observer.start(1 << 47, Path::new("/none"), true, version);
         }
         assert!(observer.worker.is_none());
         assert!(observer.shared.retry_at.get() > now());
         let notes = observer.shared.notes();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].starts_with("无法创建观察端线程 "), "{notes:?}");
-        assert_eq!(observer.sample(Path::new("/none"), true, &version, now()), Live::Unavailable);
+        assert_eq!(observer.sample(Path::new("/none"), true, version, now()), Live::Unavailable);
         assert!(observer.worker.is_none());
     }
 }

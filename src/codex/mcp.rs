@@ -12,6 +12,7 @@ const TOOL_NAME: &str = "token_rate";
 const STATE_KEY: &str = "com.openai/codex-statusline-state";
 
 // -32602 的消息正文：缺失或类型错误的字段路径。
+#[derive(Debug)]
 pub(super) struct Invalid(pub String);
 
 pub(super) fn missing(path: &str) -> Invalid {
@@ -121,7 +122,7 @@ mod tests {
     }
 
     fn state() -> State {
-        State::new(PathBuf::from("/nonexistent"))
+        State::new(PathBuf::from("/nonexistent"), PathBuf::from("/nonexistent/settings.json"))
     }
 
     #[test]
@@ -180,6 +181,12 @@ mod tests {
         }
         let response = handle(&mut state, br#"{"id": 7, "method": "initialize", "params": {}}"#).unwrap();
         assert_eq!(response["error"]["message"], "状态栏参数无效 缺少 protocolVersion");
+        // 快照校验失败：消息带字段路径
+        let mut snapshot = crate::codex::snapshot::example();
+        snapshot["thread"]["workspace"] = json!({});
+        let request = json!({"id": 8, "method": "resources/read", "params": {"uri": URI, "_meta": {STATE_KEY: snapshot}}});
+        let response = call(&mut state, &request).unwrap();
+        assert_eq!(response["error"], json!({"code": -32602, "message": "状态栏参数无效 缺少 thread.workspace.cwd"}));
     }
 
     #[test]
@@ -187,9 +194,7 @@ mod tests {
         let mut state = state();
         // 容量为 0 的 LRU 插入时越界 panic，模拟渲染中的意外错误。
         state.sessions = super::super::Lru::new(0);
-        let snapshot = json!({"app": {"cli_version": "1"}, "config": {"statusline_items": []},
-            "thread": {"id": "a", "agent": {"state": "ready"}, "workspace": {"cwd": "/"},
-                       "model": {"display_name": "GPT"}, "usage": {"context": {}}}});
+        let snapshot = crate::codex::snapshot::example();
         let request = json!({"id": 1, "method": "resources/read",
                              "params": {"uri": URI, "_meta": {STATE_KEY: snapshot}}});
         let hook = std::panic::take_hook();
