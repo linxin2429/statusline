@@ -99,6 +99,49 @@ static COLOR_MAP: [NamedColor; 32] = [
     nc("bgBrightWhite", 107, 231, (0xee, 0xee, 0xec)),
 ];
 
+/// SGR 30–37（40–47）第 `index` 个标准色的名字：black、red … white
+pub fn standard_color_name(index: u8) -> &'static str {
+    assert!(index < 8, "标准色序号 {index} 超出 0–7");
+    COLOR_MAP[index as usize].name
+}
+
+/// xterm 256 色调色板中第 `index` 个颜色（0–15 为 xterm 默认的 16 色）
+pub fn xterm_rgb(index: u8) -> Rgb {
+    const BASIC: [(u8, u8, u8); 16] = [
+        (0x00, 0x00, 0x00),
+        (0xcd, 0x00, 0x00),
+        (0x00, 0xcd, 0x00),
+        (0xcd, 0xcd, 0x00),
+        (0x00, 0x00, 0xee),
+        (0xcd, 0x00, 0xcd),
+        (0x00, 0xcd, 0xcd),
+        (0xe5, 0xe5, 0xe5),
+        (0x7f, 0x7f, 0x7f),
+        (0xff, 0x00, 0x00),
+        (0x00, 0xff, 0x00),
+        (0xff, 0xff, 0x00),
+        (0x5c, 0x5c, 0xff),
+        (0xff, 0x00, 0xff),
+        (0x00, 0xff, 0xff),
+        (0xff, 0xff, 0xff),
+    ];
+    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+    match index {
+        0..=15 => {
+            let (r, g, b) = BASIC[index as usize];
+            Rgb { r, g, b }
+        }
+        16..=231 => {
+            let i = (index - 16) as usize;
+            Rgb { r: CUBE[i / 36], g: CUBE[i / 6 % 6], b: CUBE[i % 6] }
+        }
+        232..=255 => {
+            let v = 8 + 10 * (index - 232);
+            Rgb { r: v, g: v, b: v }
+        }
+    }
+}
+
 /// colors.ts `bgToFg`
 pub fn bg_to_fg(name: Option<&str>) -> Option<String> {
     let name = name.filter(|n| !n.is_empty())?;
@@ -752,5 +795,20 @@ mod tests {
         assert_eq!(bg_to_fg(Some("bgRed")).as_deref(), Some("red"));
         assert_eq!(bg_to_fg(Some("hex:112233")).as_deref(), Some("hex:112233"));
         assert_eq!(bg_to_fg(Some("")), None);
+    }
+
+    #[test]
+    fn xterm_palette() {
+        let rgb = |r, g, b| Rgb { r, g, b };
+        assert_eq!(standard_color_name(0), "black");
+        assert_eq!(standard_color_name(7), "white");
+        assert_eq!(xterm_rgb(1), rgb(0xcd, 0, 0));
+        assert_eq!(xterm_rgb(12), rgb(0x5c, 0x5c, 0xff));
+        assert_eq!(xterm_rgb(16), rgb(0, 0, 0));
+        assert_eq!(xterm_rgb(30), rgb(0, 0x87, 0x87));
+        assert_eq!(xterm_rgb(196), rgb(0xff, 0, 0));
+        assert_eq!(xterm_rgb(231), rgb(0xff, 0xff, 0xff));
+        assert_eq!(xterm_rgb(232), rgb(8, 8, 8));
+        assert_eq!(xterm_rgb(255), rgb(0xee, 0xee, 0xee));
     }
 }

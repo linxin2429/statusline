@@ -1,6 +1,8 @@
 // usage 组：session/weekly/weekly-sonnet/weekly-opus-usage、extra-usage-*、reset-timer、weekly-reset-timer、block-timer，
 // 以及用量数据：stdin rate_limits 优先，缺少 widget 需要的字段时读用量 API（缓存与锁与原版共用，
 // 请求经系统 curl）。功能参考 docs/ccstatusline/06。
+// Codex 模式的用量数据只来自 `codex.limits`（5 小时与每周窗口），不读 Claude 凭据、不请求用量 API、不扫描 5 小时块；
+// 缺少数据时不显示（没有“加载中”）。
 //
 // 四个限额窗口由 [`WINDOWS`] 表描述（各数据源中的键与窗口时长），取数、合并、缓存读写都按表循环。
 
@@ -178,6 +180,9 @@ pub struct State {
 /// 用量数据；没有任何来源时为 None（widget 按空数据处理）
 fn usage_data<'c>(ctx: &'c RenderContext) -> Result<Option<&'c UsageData>, RenderError> {
     lazy(&ctx.widgets.usage.data, || {
+        if let Some(codex) = ctx.codex() {
+            return data::from_codex_limits(&codex.limits).map(Some);
+        }
         let rate_limits = ctx.data.rate_limits.as_ref().and_then(Option::as_ref);
         let record = data::resolve(rate_limits, ctx.settings, |required| {
             let token = fetch::read_token(&paths::claude_config_dir().join(".credentials.json"));
@@ -327,7 +332,7 @@ fn extra_usage(kind: Kind, item: &Item, data: &UsageData) -> Result<Option<Strin
 }
 
 /// reset-timer 与 weekly-reset-timer
-fn reset_timer(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<String, RenderError> {
+fn reset_timer(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<Option<String>, RenderError> {
     let weekly = kind == Kind::WeeklyResetTimer;
     let (label, bar_label) = if weekly { ("周重置: ", "周重置 ") } else { ("重置: ", "重置 ") };
     let (window, reset_at) = if weekly {
@@ -337,15 +342,19 @@ fn reset_timer(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -
     };
     let Some(window) = window else {
         if let Some(e) = data.error {
-            return Ok(error_message(e).to_string());
+            return Ok(Some(error_message(e).to_string()));
         }
-        return Ok(raw_or_labeled(item, label, if item.raw_value() { "[Loading]" } else { "[加载中]" }));
+        // Codex 的限额随快照一起到达，没有窗口就是没有数据
+        if ctx.codex().is_some() {
+            return Ok(None);
+        }
+        return Ok(Some(raw_or_labeled(item, label, if item.raw_value() { "[Loading]" } else { "[加载中]" })));
     };
     let mode = display_mode(item);
     if matches!(mode, Display::Progress | Display::ProgressShort) {
         let percent = if item.metadata_flag("invert") { window.remaining_percent } else { window.elapsed_percent };
         let width = if mode == Display::Progress { 32 } else { 16 };
-        return Ok(raw_or_labeled(item, bar_label, &format!("[{}] {}", floored_bar(percent, width), pct(percent))));
+        return Ok(Some(raw_or_labeled(item, bar_label, &format!("[{}] {}", floored_bar(percent, width), pct(percent)))));
     }
     let compact = item.metadata_flag("compact");
     // 窗口来自 5 小时块回退时没有重置时刻，退回剩余时长
@@ -360,21 +369,25 @@ fn reset_timer(kind: Kind, item: &Item, ctx: &RenderContext, data: &UsageData) -
             item.metadata_flag("hour12"),
             weekly && item.metadata_flag("weekday"),
         );
-        return Ok(raw_or_labeled(item, label, &text));
+        return Ok(Some(raw_or_labeled(item, label, &text)));
     }
     let use_days = !(weekly && item.metadata_flag("hours"));
-    Ok(raw_or_labeled(item, label, &format_usage_duration(window.remaining_ms, compact, use_days)))
+    Ok(Some(raw_or_labeled(item, label, &format_usage_duration(window.remaining_ms, compact, use_days))))
 }
 
-/// block-timer：当前 5 小时窗口已过去的时长或比例
-fn block_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<String, RenderError> {
+/// block-timer：当前 5 小时窗口已过去的时长或比例。Codex 模式没有 5 小时窗口时不显示
+fn block_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<Option<String>, RenderError> {
     let bar_width = match display_mode(item) {
         Display::Progress => Some(32),
         Display::ProgressShort => Some(16),
         Display::Time | Display::Slider | Display::SliderOnly => None,
     };
     let compact = item.metadata_flag("compact");
-    Ok(match (session_window(ctx, data)?, bar_width) {
+    let window = session_window(ctx, data)?;
+    if window.is_none() && ctx.codex().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(match (window, bar_width) {
         (None, Some(width)) => raw_or_labeled(item, "时段 ", &format!("[{}] 0.0%", "░".repeat(width))),
         (None, None) => raw_or_labeled(item, "时段: ", if compact { "0时" } else { "0时 0分" }),
         (Some(w), Some(width)) => {
@@ -382,7 +395,7 @@ fn block_timer(item: &Item, ctx: &RenderContext, data: &UsageData) -> Result<Str
             raw_or_labeled(item, "时段 ", &format!("[{}] {}", floored_bar(percent, width), pct(percent)))
         }
         (Some(w), None) => raw_or_labeled(item, "时段: ", &format_usage_duration(w.elapsed_ms, compact, true)),
-    })
+    }))
 }
 
 pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
@@ -394,14 +407,15 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
             usage_percent(kind.usage_window().expect("用量百分比 widget 有对应窗口"), item, ctx, data)
         }
         ExtraUsageUtilization | ExtraUsageRemaining | ExtraUsageUsed => extra_usage(kind, item, data),
-        ResetTimer | WeeklyResetTimer => reset_timer(kind, item, ctx, data).map(Some),
-        BlockTimer => block_timer(item, ctx, data).map(Some),
+        ResetTimer | WeeklyResetTimer => reset_timer(kind, item, ctx, data),
+        BlockTimer => block_timer(item, ctx, data),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::context::CodexLimit;
     use crate::claude::widgets::testing::{Fixture, NOW_MS, item};
     use crate::claude::widgets::transcript::BlockMetrics;
 
@@ -619,6 +633,76 @@ mod tests {
         let d = usage_data(&ctx).unwrap().unwrap();
         assert_eq!(d.window(WindowKind::Session), &Window { usage: Some(12.5), reset_at: Some(4_102_444_800_000) });
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"weekly-reset-timer"}"#), &ctx).unwrap(), "周重置: 7天");
+    }
+
+    fn codex_limit(minutes: f64, used_percent: f64, resets_at_ms: Option<i64>) -> CodexLimit {
+        CodexLimit {
+            limit_id: "codex".into(),
+            window_minutes: Some(minutes),
+            used_percent,
+            resets_at: resets_at_ms.map(|ms| (ms / 1000) as f64),
+        }
+    }
+
+    #[test]
+    fn codex_limits_windows() {
+        let mut c = crate::claude::widgets::testing::codex();
+        c.limits = vec![
+            codex_limit(60.0, 90.0, None),
+            codex_limit(300.0, 42.5, Some(NOW_MS + 2 * HOUR + 30 * 60_000)),
+            codex_limit(10080.0, 120.0, Some(NOW_MS + 76 * HOUR + 5 * 60_000 + 30_000)),
+            // 同一时长的后续窗口不使用
+            codex_limit(300.0, 1.0, None),
+        ];
+        // stdin 的 rate_limits 在 Codex 模式不使用
+        let f = Fixture::new(r#"{"rate_limits":{"five_hour":{"used_percentage":7,"resets_at":4102444800}}}"#);
+        let ctx = f.codex_ctx(&c);
+        let r = |json: &str| crate::claude::widgets::render(&item(json), &ctx).unwrap();
+        assert_eq!(r(r#"{"type":"session-usage"}"#), "会话: 42.5%");
+        assert_eq!(r(r#"{"type":"weekly-usage","rawValue":true}"#), "100.0%");
+        assert_eq!(r(r#"{"type":"reset-timer"}"#), "重置: 2时 30分");
+        assert_eq!(r(r#"{"type":"weekly-reset-timer"}"#), "周重置: 3天 4时 5分");
+        assert_eq!(r(r#"{"type":"block-timer"}"#), "时段: 2时 30分");
+        assert_eq!(r(r#"{"type":"session-usage","metadata":{"display":"slider","cursor":"true"}}"#), "会话: ▓▓▓▓░│░░░░ 42.5%");
+        for ty in ["weekly-sonnet-usage", "weekly-opus-usage", "extra-usage-utilization", "extra-usage-remaining", "extra-usage-used"] {
+            assert_eq!(r(&format!(r#"{{"type":"{ty}"}}"#)), "", "{ty}");
+        }
+        // 5 小时窗口没有重置时刻：不回退到 Claude 的 5 小时块
+        c.limits = vec![codex_limit(300.0, 5.0, None)];
+        let ctx = f.codex_ctx(&c);
+        let r = |json: &str| crate::claude::widgets::render(&item(json), &ctx).unwrap();
+        assert_eq!(r(r#"{"type":"session-usage"}"#), "会话: 5.0%");
+        assert_eq!(r(r#"{"type":"reset-timer"}"#), "");
+        assert_eq!(r(r#"{"type":"block-timer"}"#), "");
+        assert_eq!(ctx.widgets.transcript.block.get(), Some(&None));
+    }
+
+    #[test]
+    fn codex_without_limits() {
+        // 配置了需要用量 API 的 widget：Codex 模式直接用快照数据，不读凭据、不请求
+        let f = Fixture::with_settings("{}", r#"{"lines":[[{"id":"1","type":"session-usage"},{"id":"2","type":"extra-usage-used"}]]}"#);
+        let c = crate::claude::widgets::testing::codex();
+        let ctx = f.codex_ctx(&c);
+        for ty in ["session-usage", "weekly-usage", "reset-timer", "weekly-reset-timer", "block-timer", "extra-usage-used"] {
+            assert_eq!(crate::claude::widgets::render(&item(&format!(r#"{{"type":"{ty}"}}"#)), &ctx).unwrap(), "", "{ty}");
+        }
+        assert_eq!(ctx.widgets.usage.data.get(), Some(&Some(UsageData::default())));
+        assert_eq!(ctx.widgets.transcript.block.get(), Some(&None));
+        // 同样的情况在 Claude 模式显示“加载中”与 0 时长
+        let f = Fixture::new("{}");
+        let ctx = f.ctx();
+        ctx.widgets.usage.data.set(None).unwrap();
+        ctx.widgets.transcript.block.set(None).unwrap();
+        assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"block-timer"}"#), &ctx).unwrap(), "时段: 0时 0分");
+    }
+
+    #[test]
+    fn codex_reset_out_of_range_aborts_render() {
+        let mut c = crate::claude::widgets::testing::codex();
+        c.limits = vec![CodexLimit { resets_at: Some(1e20), ..codex_limit(10080.0, 1.0, None) }];
+        let f = Fixture::new("{}");
+        let err = crate::claude::widgets::render(&item(r#"{"type":"weekly-usage"}"#), &f.codex_ctx(&c)).unwrap_err();
+        assert_eq!(err.0, "Codex 限额 codex 的 resets_at 超出时间范围: 100000000000000000000");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // powerline 模式：merge 标记与 autoAlign 列宽的预处理、元素（padding、merge、主题、前景覆盖）、flex 分段与端帽、
 // 逐元素输出与整行截断。渲染每行时报告用掉的分隔符、主题色与端帽序号。
 
-use super::{Line, LineIndices, RenderedLine, effective_terminal_width, fit_to_width, padding_sides, spread_flex};
+use super::{FLEX_PLACEHOLDER, Line, LineIndices, RenderedLine, effective_terminal_width, fit_to_width, padding_sides, spread_flex};
 use crate::claude::ansi;
 use crate::claude::colors::{self, ColorLevel, Colors, FgOverride, Overrides, Style};
 use crate::claude::context::RenderContext;
@@ -104,11 +104,15 @@ pub(super) fn render<'a>(
     }
     let (mut text, separator_slots) = write_powerline(ctx.colors, overrides, config, indices, &elements, &segments);
     if segments.total_flex > 0 {
-        // 宽度未知或不为正时每个 flex 换成一个空格
         let parts: Vec<&str> = text.split(FLEX_SENTINEL).collect();
-        text = match terminal_width.filter(|w| *w > 0) {
-            Some(w) => spread_flex(&parts, w),
-            None => parts.join(" "),
+        text = if ctx.codex().is_some() {
+            parts.join(FLEX_PLACEHOLDER)
+        } else {
+            // 宽度未知或不为正时每个 flex 换成一个空格
+            match terminal_width.filter(|w| *w > 0) {
+                Some(w) => spread_flex(&parts, w),
+                None => parts.join(" "),
+            }
         };
     }
     let used = LineIndices {

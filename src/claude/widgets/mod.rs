@@ -113,7 +113,7 @@ pub fn render(item: &Item, ctx: &RenderContext) -> WidgetResult {
 /// widget 单元测试的固定输入：stdin JSON 与配置 JSON 解析后的数据，构造 RenderContext
 #[cfg(test)]
 pub mod testing {
-    use crate::claude::context::RenderContext;
+    use crate::claude::context::{Codex, RenderContext, Source};
     use crate::claude::settings::{self, Item, Settings};
     use crate::claude::status::{self, StatusJson};
     use crate::testing::TempDir;
@@ -146,6 +146,26 @@ pub mod testing {
         pub fn ctx(&self) -> RenderContext<'_> {
             RenderContext::new(&self.data, &self.settings, self.terminal_width, NOW_MS, self.cache_dir.to_path_buf())
         }
+
+        /// Codex 模式的渲染上下文
+        pub fn codex_ctx<'a>(&'a self, codex: &'a Codex) -> RenderContext<'a> {
+            let mut ctx = self.ctx();
+            ctx.source = Source::Codex(codex);
+            ctx
+        }
+    }
+
+    /// Codex 模式的数据：运行状态 ready，其余为空
+    pub fn codex() -> Codex {
+        Codex {
+            run_state: "ready".into(),
+            rate: Ok(None),
+            thread_name: None,
+            service_tier: None,
+            permissions: None,
+            tokens: None,
+            limits: Vec::new(),
+        }
     }
 
     /// 从 JSON 构造一个 item（`id` 可省略）
@@ -161,10 +181,34 @@ pub mod testing {
 mod tests {
     use super::*;
 
+    /// Codex 默认行在 Codex 数据上的完整渲染（工作目录不在 git 仓库中，分支与 PR 不显示）
+    #[test]
+    fn codex_default_line_renders() {
+        use crate::claude::context::{CodexRate, CodexTokens};
+        let dir = crate::testing::TempDir::new("codex-default");
+        let stdin = serde_json::json!({
+            "session_id": "t1",
+            "cwd": dir.to_path_buf(),
+            "model": {"id": "gpt-5.5", "display_name": "GPT-5.5"},
+            "effort": {"level": "high"},
+            "context_window": {"context_window_size": 272000, "used_percentage": 25, "current_usage": 68000},
+        });
+        let mut f = testing::Fixture::new(&stdin.to_string());
+        f.settings = std::mem::take(&mut f.settings).into_codex();
+        let mut c = testing::codex();
+        c.run_state = "working".into();
+        c.service_tier = Some("Fast".into());
+        c.rate = Ok(Some(CodexRate { tokens_per_sec: 40.0, live: true }));
+        c.tokens = Some(CodexTokens { total_input: 100_000.0, cache_read_input: 80_000.0, cache_write_input: 0.0, output: 5000.0 });
+        let lines = crate::claude::render::render_lines(&f.codex_ctx(&c)).unwrap();
+        let text: Vec<_> = lines.iter().map(|l| crate::claude::ansi::visible_text(l).into_owned()).collect();
+        assert_eq!(text, ["GPT-5.5 Fast high · 剩余: 75.0% · 合计: 25.0k · working · ~40.0 t/s"]);
+    }
+
     /// 注册表：每个类型解析到的 widget 与默认色不变
     #[test]
     fn registry_types_and_colors() {
-        const TABLE: [(&str, &str); 86] = [
+        const TABLE: [(&str, &str); 87] = [
             ("model", "cyan"),
             ("output-style", "cyan"),
             ("git-branch", "magenta"),
@@ -251,6 +295,7 @@ mod tests {
             ("remote-control-status", "blue"),
             ("compaction-counter", "yellow"),
             ("cache-timer", "brightCyan"),
+            ("run-state", "brightCyan"),
         ];
         let mut seen = Vec::new();
         for (ty, color) in TABLE {
