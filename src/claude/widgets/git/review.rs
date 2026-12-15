@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 /// 缓存超过 30 秒视为过期
@@ -324,7 +324,7 @@ fn open_log(dir: &Path) -> io::Result<fs::File> {
 
 /// 刷新子进程入口，`args` 是标志之后的参数：`<cwd> <metadata|checks> <branch:名字|head:短sha>`。
 /// 返回退出码：成功 0，刷新失败 1；参数格式不对时与原版一样什么也不做、退出码 0。失败原因写在 stderr（即刷新日志）
-pub fn refresh_from_cli(args: &[String]) -> i32 {
+pub(crate) fn refresh_from_cli(args: &[String]) -> ExitCode {
     let parsed = match args {
         [cwd, mode, reference, ..]
             if !cwd.is_empty()
@@ -337,7 +337,7 @@ pub fn refresh_from_cli(args: &[String]) -> i32 {
     };
     let Some((cwd, include_checks, reference)) = parsed else {
         eprintln!("statusline: PR 刷新参数无效: {args:?}");
-        return 0;
+        return ExitCode::SUCCESS;
     };
     let path = cache_path(cwd, reference);
     // 刷新不读写 git 的持久缓存，每个 git 命令都现查
@@ -350,9 +350,9 @@ pub fn refresh_from_cli(args: &[String]) -> i32 {
     }
     if let Err(e) = result {
         eprintln!("statusline: 刷新 PR 失败: {e}");
-        return 1;
+        return ExitCode::FAILURE;
     }
-    0
+    ExitCode::SUCCESS
 }
 
 /// `ssh -G -- <host>` 中的 hostname（SSH 别名解析），失败时用原主机名。
@@ -725,9 +725,9 @@ mod tests {
     #[test]
     fn cli_args_malformed() {
         // 参数不对时什么也不做（不查询、不写缓存），退出码 0 与原版一致
-        assert_eq!(refresh_from_cli(&[]), 0);
-        assert_eq!(refresh_from_cli(&["/x".into(), "bogus".into(), "branch:main".into()]), 0);
-        assert_eq!(refresh_from_cli(&["/x".into(), "checks".into(), "/l".into()]), 0);
-        assert_eq!(refresh_from_cli(&["".into(), "checks".into(), "branch:main".into()]), 0);
+        assert_eq!(refresh_from_cli(&[]), ExitCode::SUCCESS);
+        assert_eq!(refresh_from_cli(&["/x".into(), "bogus".into(), "branch:main".into()]), ExitCode::SUCCESS);
+        assert_eq!(refresh_from_cli(&["/x".into(), "checks".into(), "/l".into()]), ExitCode::SUCCESS);
+        assert_eq!(refresh_from_cli(&["".into(), "checks".into(), "branch:main".into()]), ExitCode::SUCCESS);
     }
 }

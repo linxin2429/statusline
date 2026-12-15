@@ -124,7 +124,9 @@ Claude Code 写入**一行紧凑 JSON 加 `\n`**，然后关闭 stdin。2.1.346 
 5. stdin 不是 TTY 时：读入全部 stdin（UTF-8）。
    - 内容为空或 `trim()` 后为空：stderr 输出 `No input received`，退出码 1。
    - 否则依次执行 `JSON.parse`、`StatusJSONSchema.safeParse` 和渲染。
-6. stdin 是 TTY：启动 TUI，不在范围内。
+6. stdin 是 TTY：启动 TUI，不在范围内。Rust 实现在 stderr 提示配置文件路径，退出码 1。
+
+Rust 实现的参数检查顺序与此相同，差异见 01 号规格第 1 节。
 
 错误路径（stdout 都为空，除非渲染途中出错）：
 
@@ -351,5 +353,4 @@ Rust 等价实现建议：保持相同的优先级和遍历深度，但不启动
 - 单次运行是否有更长的超时（13 s 以上）未测。
 - 由于没有 mock 工具调用，未实测在会话中 `cd` 之后 `cwd` 与进程工作目录是否同步变化。
 - 隐藏 vim 指示的设置键名未确认（与渲染无关）。
-- stdin 是 TTY 时原版进入 TUI；Rust 版不实现 TUI，这种情况下的行为（例如报错退出）需要另行决定。
 - 渲染异常导致“部分 stdout 加退出码 1”的路径依赖 JS 的具体异常点，Rust 实现通常不会出现；如果要求字节一致，需要逐个 widget 核对哪些输入会让原版抛异常。

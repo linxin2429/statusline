@@ -132,6 +132,26 @@ class ClaudeTests(unittest.TestCase):
         self.assertIn('PR 刷新参数无效', result.stderr)
         self.assertFalse((self.home / '.cache/ccstatusline').exists())
 
+    def test_entry_arguments(self):
+        def run(*args, home=self.env['HOME']):
+            return subprocess.run([BINARY, *args], env={**self.env, 'HOME': home}, input='', capture_output=True,
+                                  text=True, timeout=8)
+        # --version 不需要主目录；其他模式在主目录无效时报错
+        version = run('--config', '--version', home='relative')
+        self.assertEqual(version.returncode, 0)
+        self.assertRegex(version.stdout, r'^\d+\.\d+\.\d+\n$')
+        hook = run('--hook', home='relative')
+        self.assertEqual(hook.returncode, 1)
+        self.assertIn('主目录', hook.stderr)
+        # --config 缺少路径时，hook 模式同样报错，且不触碰主目录
+        for args in [('--config',), ('--hook', '--config')]:
+            result = run(*args)
+            self.assertEqual((result.returncode, result.stdout), (1, ''))
+            self.assertIn('--config', result.stderr)
+        self.assertFalse((self.home / '.cache').exists())
+        invalid = run('--config', self.config)
+        self.assertEqual((invalid.returncode, invalid.stderr), (1, 'statusline: stdin 没有输入\n'))
+
     def test_review_metadata_survives_denied_checks(self):
         self.git('init', '-b', 'main')
         self.git('remote', 'add', 'origin', 'https://github.com/org/repo.git')

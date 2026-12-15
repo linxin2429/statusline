@@ -19,7 +19,9 @@
    - `StatusJSONSchema.safeParse` 失败：stderr `Invalid status JSON format: <zod message>`，退出码 1。
    - 通过后调用 `renderMultipleLines(data)`。其中抛出的任何异常同样落到 `Error parsing JSON: ...`，退出码 1（已经 `console.log` 的行仍保留在 stdout）。已知可触发的例子：`rate_limits.*.resets_at` 超出 Date 范围（如 `1e20`）时 `toISOString()` 抛 `RangeError`。
    - 以上失败都发生在加载配置之前，配置文件不会被创建或改写。
-6. stdin 是 TTY：TUI（不在范围内）。
+6. stdin 是 TTY：TUI（不在范围内）。Rust 实现在 stderr 提示配置文件路径，退出码 1。
+
+Rust 实现（`src/claude/mod.rs` 的 `parse_args`）按同样的顺序检查参数，另外：任一参数不是有效的 UTF-8 时报错，退出码 1；`--version` 不需要主目录，其余模式在 `HOME` 无效时报错，退出码 1；hook 模式不把 `--config` 的路径解析为绝对路径。
 
 stderr 文字不要求逐字节一致；stdout 与退出码必须一致。Claude Code 只读 stdout。
 

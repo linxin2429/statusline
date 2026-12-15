@@ -1,10 +1,10 @@
 // ccstatusline 配置（settings.json，v3 格式）：校验、默认值与旧版本迁移。迁移只在内存中进行，从不写回文件。
 
+use super::json_check::{Check, Obj, Path, array_of, boolean, fail, finite_number, object, string};
 use super::widgets::{Widget, misc};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
-use std::path::Path;
 
 pub const CURRENT_VERSION: f64 = 3.0;
 
@@ -244,215 +244,225 @@ impl Settings {
 
 // ---------- 校验 ----------
 
-type Check<T> = Result<T, String>;
-
-fn as_object<'a>(v: &'a Value, path: &str) -> Check<&'a Map<String, Value>> {
-    v.as_object().ok_or_else(|| format!("{path}: expected object"))
+fn owned_string(v: &Value, p: &Path) -> Check<String> {
+    string(v, p).map(str::to_string)
 }
 
-fn as_str<'a>(v: &'a Value, path: &str) -> Check<&'a str> {
-    v.as_str().ok_or_else(|| format!("{path}: expected string"))
+fn some_string(v: &Value, p: &Path) -> Check<Option<String>> {
+    owned_string(v, p).map(Some)
 }
 
-fn as_string(v: &Value, path: &str) -> Check<String> {
-    as_str(v, path).map(str::to_string)
+/// 键存在时校验并写入 `slot`，缺省时保留 `slot` 中的默认值
+fn set<'a, T>(o: &Obj<'a>, key: &str, f: impl FnOnce(&'a Value, &Path) -> Check<T>, slot: &mut T) -> Check<()> {
+    if let Some(value) = o.opt(key, f)? {
+        *slot = value;
+    }
+    Ok(())
 }
 
-fn as_bool(v: &Value, path: &str) -> Check<bool> {
-    v.as_bool().ok_or_else(|| format!("{path}: expected boolean"))
+/// 取值只能是 `true`/`false` 或一个特定字符串的选项（dim、merge）
+fn bool_or<T>(v: &Value, p: &Path, from_bool: fn(bool) -> T, literal: &str, value: T) -> Check<T> {
+    match v {
+        Value::Bool(b) => Ok(from_bool(*b)),
+        Value::String(s) if s == literal => Ok(value),
+        _ => Err(fail(p, "invalid")),
+    }
 }
 
-fn as_number(v: &Value, path: &str) -> Check<f64> {
-    v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| format!("{path}: expected number"))
-}
-
-fn opt<'a, T>(obj: &'a Map<String, Value>, key: &str, f: impl FnOnce(&'a Value, &str) -> Check<T>) -> Check<Option<T>> {
-    obj.get(key).map(|v| f(v, key)).transpose()
-}
-
-fn parse_item(v: &Value) -> Check<Item> {
-    let o = as_object(v, "item")?;
+fn parse_item(v: &Value, p: &Path) -> Check<Item> {
+    let o = Obj::new(v, *p)?;
     // id 是 schema 的必填字符串，渲染不使用
-    as_str(o.get("id").ok_or("item.id: required")?, "id")?;
-    let kind = ItemKind::parse(as_str(o.get("type").ok_or("item.type: required")?, "type")?);
-    let dim = opt(o, "dim", |v, p| match v {
-        Value::Bool(b) => Ok(Dim::Bool(*b)),
-        Value::String(s) if s == "parens" => Ok(Dim::Parens),
-        _ => Err(format!("{p}: invalid")),
+    o.req("id", string)?;
+    let kind = ItemKind::parse(o.req("type", string)?);
+    let dim = o.opt("dim", |v, p| bool_or(v, p, Dim::Bool, "parens", Dim::Parens))?;
+    let merge = o.opt("merge", |v, p| bool_or(v, p, Merge::Bool, "no-padding", Merge::NoPadding))?;
+    let metadata = o.opt("metadata", |v, p| {
+        object(v, p)?.iter().map(|(k, x)| Ok((k.clone(), owned_string(x, &Path::Key(p, k))?))).collect::<Check<Vec<_>>>()
     })?;
-    let merge = opt(o, "merge", |v, p| match v {
-        Value::Bool(b) => Ok(Merge::Bool(*b)),
-        Value::String(s) if s == "no-padding" => Ok(Merge::NoPadding),
-        _ => Err(format!("{p}: invalid")),
-    })?;
-    let metadata =
-        opt(o, "metadata", |v, p| as_object(v, p)?.iter().map(|(k, v)| Ok((k.clone(), as_string(v, k)?))).collect::<Check<Vec<_>>>())?;
     // hide 只存在于 schema，渲染不使用，但类型错误同样让配置无效
-    opt(o, "hide", as_bool)?;
+    o.opt("hide", boolean)?;
     Ok(Item {
         kind,
-        color: opt(o, "color", as_string)?,
-        background_color: opt(o, "backgroundColor", as_string)?,
-        bold: opt(o, "bold", as_bool)?,
+        color: o.opt("color", owned_string)?,
+        background_color: o.opt("backgroundColor", owned_string)?,
+        bold: o.opt("bold", boolean)?,
         dim,
-        character: opt(o, "character", as_string)?,
-        raw_value: opt(o, "rawValue", as_bool)?,
-        custom_text: opt(o, "customText", as_string)?,
-        custom_symbol: opt(o, "customSymbol", as_string)?,
-        command_path: opt(o, "commandPath", as_string)?,
-        max_width: opt(o, "maxWidth", as_number)?,
-        preserve_colors: opt(o, "preserveColors", as_bool)?,
-        timeout: opt(o, "timeout", as_number)?,
+        character: o.opt("character", owned_string)?,
+        raw_value: o.opt("rawValue", boolean)?,
+        custom_text: o.opt("customText", owned_string)?,
+        custom_symbol: o.opt("customSymbol", owned_string)?,
+        command_path: o.opt("commandPath", owned_string)?,
+        max_width: o.opt("maxWidth", finite_number)?,
+        preserve_colors: o.opt("preserveColors", boolean)?,
+        timeout: o.opt("timeout", finite_number)?,
         merge,
-        exclude_from_auto_align: opt(o, "excludeFromAutoAlign", as_bool)?,
+        exclude_from_auto_align: o.opt("excludeFromAutoAlign", boolean)?,
         metadata,
     })
 }
 
-fn parse_lines(v: &Value, p: &str) -> Check<Vec<Vec<Item>>> {
-    let lines = v.as_array().ok_or_else(|| format!("{p}: expected array"))?;
-    lines.iter().map(|line| line.as_array().ok_or_else(|| format!("{p}: expected array"))?.iter().map(parse_item).collect()).collect()
+fn parse_lines(v: &Value, p: &Path) -> Check<Vec<Vec<Item>>> {
+    array_of(v, p, |line, p| array_of(line, p, parse_item))
 }
 
-fn parse_flex_mode(v: &Value, p: &str) -> Check<FlexMode> {
+fn parse_flex_mode(v: &Value, p: &Path) -> Check<FlexMode> {
     match v.as_str() {
         Some("full") => Ok(FlexMode::Full),
         Some("full-minus-40") => Ok(FlexMode::FullMinus40),
         Some("full-until-compact") => Ok(FlexMode::FullUntilCompact),
-        _ => Err(format!("{p}: invalid enum")),
+        _ => Err(fail(p, "invalid enum")),
     }
 }
 
-fn parse_color_level(v: &Value, p: &str) -> Check<u8> {
+fn parse_padding_side(v: &Value, p: &Path) -> Check<PaddingSide> {
+    match v.as_str() {
+        Some("both") => Ok(PaddingSide::Both),
+        Some("left") => Ok(PaddingSide::Left),
+        Some("right") => Ok(PaddingSide::Right),
+        _ => Err(fail(p, "invalid enum")),
+    }
+}
+
+fn parse_color_level(v: &Value, p: &Path) -> Check<u8> {
     match v.as_f64() {
         Some(n) if n == 0.0 || n == 1.0 || n == 2.0 || n == 3.0 => Ok(n as u8),
-        _ => Err(format!("{p}: invalid literal")),
+        _ => Err(fail(p, "invalid literal")),
     }
 }
 
-fn ranged(v: &Value, p: &str, min: f64, max: f64) -> Check<f64> {
-    let n = as_number(v, p)?;
-    if n < min || n > max { Err(format!("{p}: out of range")) } else { Ok(n) }
+fn ranged(v: &Value, p: &Path, min: f64, max: f64) -> Check<f64> {
+    let n = finite_number(v, p)?;
+    if n < min || n > max { Err(fail(p, "out of range")) } else { Ok(n) }
 }
 
-fn string_array(v: &Value, p: &str) -> Check<Vec<String>> {
-    v.as_array().ok_or_else(|| format!("{p}: expected array"))?.iter().map(|x| as_string(x, p)).collect()
+fn string_array(v: &Value, p: &Path) -> Check<Vec<String>> {
+    array_of(v, p, owned_string)
 }
 
-fn parse_powerline(v: &Value, p: &str) -> Check<PowerlineConfig> {
-    let o = as_object(v, p)?;
-    let d = PowerlineConfig::default();
-    Ok(PowerlineConfig {
-        enabled: opt(o, "enabled", as_bool)?.unwrap_or(d.enabled),
-        separators: opt(o, "separators", string_array)?.unwrap_or(d.separators),
-        separator_invert_background: opt(o, "separatorInvertBackground", |v, p| {
-            v.as_array().ok_or_else(|| format!("{p}: expected array"))?.iter().map(|x| as_bool(x, p)).collect()
-        })?
-        .unwrap_or(d.separator_invert_background),
-        start_caps: opt(o, "startCaps", string_array)?.unwrap_or_default(),
-        end_caps: opt(o, "endCaps", string_array)?.unwrap_or_default(),
-        theme: opt(o, "theme", as_string)?,
-        auto_align: opt(o, "autoAlign", as_bool)?.unwrap_or(false),
-        continue_theme_across_lines: opt(o, "continueThemeAcrossLines", as_bool)?.unwrap_or(false),
-    })
+fn parse_powerline(v: &Value, p: &Path) -> Check<PowerlineConfig> {
+    let o = Obj::new(v, *p)?;
+    let mut c = PowerlineConfig::default();
+    set(&o, "enabled", boolean, &mut c.enabled)?;
+    set(&o, "separators", string_array, &mut c.separators)?;
+    set(&o, "separatorInvertBackground", |v, p| array_of(v, p, boolean), &mut c.separator_invert_background)?;
+    set(&o, "startCaps", string_array, &mut c.start_caps)?;
+    set(&o, "endCaps", string_array, &mut c.end_caps)?;
+    set(&o, "theme", some_string, &mut c.theme)?;
+    set(&o, "autoAlign", boolean, &mut c.auto_align)?;
+    set(&o, "continueThemeAcrossLines", boolean, &mut c.continue_theme_across_lines)?;
+    Ok(c)
+}
+
+fn valid_if(ok: bool, p: &Path) -> Check<()> {
+    if ok { Ok(()) } else { Err(fail(p, "invalid")) }
 }
 
 /// `updatemessage` 与 `installation` 只被原版的 TUI/安装器使用，这里只校验形状（不合法时整份配置无效）
-fn check_unused_fields(o: &Map<String, Value>) -> Check<()> {
-    opt(o, "updatemessage", |v, p| {
-        let u = as_object(v, p)?;
-        for (key, check) in
-            [("message", Value::is_string as fn(&Value) -> bool), ("remaining", |v: &Value| v.as_f64().is_some_and(f64::is_finite))]
-        {
-            if let Some(x) = u.get(key)
-                && !x.is_null()
-                && !check(x)
-            {
-                return Err(format!("{p}.{key}: invalid"));
-            }
-        }
+fn check_unused_fields(o: &Obj) -> Check<()> {
+    o.opt("updatemessage", |v, p| {
+        let u = Obj::new(v, *p)?;
+        u.opt("message", |x, p| valid_if(x.is_null() || x.is_string(), p))?;
+        u.opt("remaining", |x, p| valid_if(x.is_null() || x.as_f64().is_some_and(f64::is_finite), p))?;
         Ok(())
     })?;
-    opt(o, "installation", |v, p| {
-        let inst = as_object(v, p)?;
-        let pm = inst.get("packageManager").map(|v| v.as_str().ok_or_else(|| format!("{p}.packageManager: invalid")));
-        match inst.get("method").and_then(Value::as_str) {
-            Some("auto-update") => match pm.transpose()? {
-                Some("npm" | "bun") => Ok(()),
-                _ => Err(format!("{p}.packageManager: invalid")),
-            },
-            Some("pinned") => opt(inst, "installedVersion", as_string).map(drop),
-            Some("self-managed" | "unknown") => match pm.transpose()? {
-                None | Some("npm" | "bun" | "unknown") => Ok(()),
-                _ => Err(format!("{p}.packageManager: invalid")),
-            },
-            _ => Err(format!("{p}.method: invalid")),
+    o.opt("installation", |v, p| {
+        let inst = Obj::new(v, *p)?;
+        // 各安装方式的 schema 不同：pinned 不含 packageManager，所以只在需要时校验它
+        let package_manager = || inst.opt("packageManager", |x, p| x.as_str().ok_or_else(|| fail(p, "invalid")));
+        let package_manager_in = |allowed: &[Option<&str>]| {
+            let pm = package_manager()?;
+            valid_if(allowed.contains(&pm), &Path::Key(p, "packageManager"))
+        };
+        match inst.map.get("method").and_then(Value::as_str) {
+            Some("auto-update") => package_manager_in(&[Some("npm"), Some("bun")]),
+            Some("pinned") => inst.opt("installedVersion", string).map(drop),
+            Some("self-managed" | "unknown") => package_manager_in(&[None, Some("npm"), Some("bun"), Some("unknown")]),
+            _ => Err(fail(&Path::Key(p, "method"), "invalid")),
         }
     })?;
     Ok(())
 }
 
-/// v3 schema 校验并填默认值
+/// v3 schema 校验，缺省的键取 `Settings::default()` 中的值
 pub fn parse_settings(v: &Value) -> Check<Settings> {
-    let o = as_object(v, "settings")?;
-    let d = Settings::default();
-    let lines = match o.get("lines") {
-        None => d.lines,
-        Some(v) => {
-            let lines = parse_lines(v, "lines")?;
-            if lines.is_empty() {
-                return Err("lines: too small".into());
-            }
-            lines
-        }
+    let o = Obj::new(v, Path::Root("settings"))?;
+    let mut s = Settings::default();
+    let non_empty_lines = |v, p: &Path| {
+        let lines = parse_lines(v, p)?;
+        if lines.is_empty() { Err(fail(p, "too small")) } else { Ok(lines) }
     };
-    opt(o, "version", as_number)?;
-    check_unused_fields(o)?;
-    let mut settings = Settings {
-        lines,
-        flex_mode: opt(o, "flexMode", parse_flex_mode)?.unwrap_or(d.flex_mode),
-        compact_threshold: opt(o, "compactThreshold", |v, p| ranged(v, p, 1.0, 99.0))?.unwrap_or(d.compact_threshold),
-        color_level: opt(o, "colorLevel", parse_color_level)?.unwrap_or(d.color_level),
-        default_separator: opt(o, "defaultSeparator", as_string)?,
-        default_padding: opt(o, "defaultPadding", as_string)?,
-        default_padding_side: opt(o, "defaultPaddingSide", |v, p| match v.as_str() {
-            Some("both") => Ok(PaddingSide::Both),
-            Some("left") => Ok(PaddingSide::Left),
-            Some("right") => Ok(PaddingSide::Right),
-            _ => Err(format!("{p}: invalid enum")),
-        })?
-        .unwrap_or(PaddingSide::Both),
-        inherit_separator_colors: opt(o, "inheritSeparatorColors", as_bool)?.unwrap_or(false),
-        override_background_color: opt(o, "overrideBackgroundColor", as_string)?,
-        override_foreground_color: opt(o, "overrideForegroundColor", as_string)?,
-        global_bold: opt(o, "globalBold", as_bool)?.unwrap_or(false),
-        git_cache_ttl_seconds: opt(o, "gitCacheTtlSeconds", |v, p| ranged(v, p, 0.0, 60.0))?.unwrap_or(d.git_cache_ttl_seconds),
-        minimalist_mode: opt(o, "minimalistMode", as_bool)?.unwrap_or(false),
-        powerline: opt(o, "powerline", parse_powerline)?.unwrap_or_default(),
-    };
+    set(&o, "lines", non_empty_lines, &mut s.lines)?;
+    o.opt("version", finite_number)?;
+    check_unused_fields(&o)?;
+    set(&o, "flexMode", parse_flex_mode, &mut s.flex_mode)?;
+    set(&o, "compactThreshold", |v, p| ranged(v, p, 1.0, 99.0), &mut s.compact_threshold)?;
+    set(&o, "colorLevel", parse_color_level, &mut s.color_level)?;
+    set(&o, "defaultSeparator", some_string, &mut s.default_separator)?;
+    set(&o, "defaultPadding", some_string, &mut s.default_padding)?;
+    set(&o, "defaultPaddingSide", parse_padding_side, &mut s.default_padding_side)?;
+    set(&o, "inheritSeparatorColors", boolean, &mut s.inherit_separator_colors)?;
+    set(&o, "overrideBackgroundColor", some_string, &mut s.override_background_color)?;
+    set(&o, "overrideForegroundColor", some_string, &mut s.override_foreground_color)?;
+    set(&o, "globalBold", boolean, &mut s.global_bold)?;
+    set(&o, "gitCacheTtlSeconds", |v, p| ranged(v, p, 0.0, 60.0), &mut s.git_cache_ttl_seconds)?;
+    set(&o, "minimalistMode", boolean, &mut s.minimalist_mode)?;
+    set(&o, "powerline", parse_powerline, &mut s.powerline)?;
     // minimalistMode：所有 widget 只输出值
-    if settings.minimalist_mode {
-        settings.lines.iter_mut().flatten().for_each(|item| item.raw_value = Some(true));
+    if s.minimalist_mode {
+        s.lines.iter_mut().flatten().for_each(|item| item.raw_value = Some(true));
     }
-    Ok(settings)
+    Ok(s)
+}
+
+/// v1 格式中 `lines` 以外字段的类型
+#[derive(Clone, Copy)]
+enum V1Type {
+    FlexMode,
+    Number,
+    ColorLevel,
+    Str,
+    Bool,
+}
+
+/// v1 的标量字段：校验 v1 配置与 v1 → v2 迁移共用
+const V1_FIELDS: [(&str, V1Type); 9] = [
+    ("flexMode", V1Type::FlexMode),
+    ("compactThreshold", V1Type::Number),
+    ("colorLevel", V1Type::ColorLevel),
+    ("defaultSeparator", V1Type::Str),
+    ("defaultPadding", V1Type::Str),
+    ("inheritSeparatorColors", V1Type::Bool),
+    ("overrideBackgroundColor", V1Type::Str),
+    ("overrideForegroundColor", V1Type::Str),
+    ("globalBold", V1Type::Bool),
+];
+
+impl V1Type {
+    /// v1 schema 校验
+    fn check(self, v: &Value, p: &Path) -> Check<()> {
+        match self {
+            V1Type::FlexMode => parse_flex_mode(v, p).map(drop),
+            V1Type::Number => finite_number(v, p).map(drop),
+            V1Type::ColorLevel => parse_color_level(v, p).map(drop),
+            V1Type::Str => string(v, p).map(drop),
+            V1Type::Bool => boolean(v, p).map(drop),
+        }
+    }
+
+    /// 迁移时是否复制：只看 JSON 类型
+    fn copies(self, v: &Value) -> bool {
+        match self {
+            V1Type::FlexMode | V1Type::Str => v.is_string(),
+            V1Type::Number | V1Type::ColorLevel => v.is_number(),
+            V1Type::Bool => v.is_boolean(),
+        }
+    }
 }
 
 /// 没有 `version` 键的配置是否符合 v1 格式
-fn is_valid_v1(o: &Map<String, Value>) -> bool {
-    let check = || -> Check<()> {
-        opt(o, "lines", parse_lines)?;
-        opt(o, "flexMode", parse_flex_mode)?;
-        opt(o, "compactThreshold", as_number)?;
-        opt(o, "colorLevel", parse_color_level)?;
-        for key in ["defaultSeparator", "defaultPadding", "overrideBackgroundColor", "overrideForegroundColor"] {
-            opt(o, key, as_string)?;
-        }
-        for key in ["inheritSeparatorColors", "globalBold"] {
-            opt(o, key, as_bool)?;
-        }
-        Ok(())
-    };
-    check().is_ok()
+fn is_valid_v1(map: &Map<String, Value>) -> bool {
+    let o = Obj { map, path: Path::Root("settings") };
+    o.opt("lines", parse_lines).is_ok() && V1_FIELDS.iter().all(|&(key, t)| o.opt(key, |v, p| t.check(v, p)).is_ok())
 }
 
 // ---------- 迁移（作用于原始对象） ----------
@@ -490,20 +500,8 @@ fn migrate_v1_to_v2(data: &Map<String, Value>) -> Map<String, Value> {
             .collect();
         migrated.insert("lines".into(), Value::Array(processed));
     }
-    type IsType = fn(&Value) -> bool;
-    let rules: [(&str, IsType); 9] = [
-        ("flexMode", Value::is_string),
-        ("compactThreshold", Value::is_number),
-        ("colorLevel", Value::is_number),
-        ("defaultSeparator", Value::is_string),
-        ("defaultPadding", Value::is_string),
-        ("inheritSeparatorColors", Value::is_boolean),
-        ("overrideBackgroundColor", Value::is_string),
-        ("overrideForegroundColor", Value::is_string),
-        ("globalBold", Value::is_boolean),
-    ];
-    for (key, is_type) in rules {
-        if let Some(v) = data.get(key).filter(|v| is_type(v)) {
+    for (key, t) in V1_FIELDS {
+        if let Some(v) = data.get(key).filter(|v| t.copies(v)) {
             migrated.insert(key.into(), v.clone());
         }
     }
@@ -544,7 +542,7 @@ pub struct Loaded {
 }
 
 /// 读取配置文件。文件不存在时使用默认配置（不写文件、不算错误）
-pub fn load_settings(path: &Path) -> Loaded {
+pub fn load_settings(path: &std::path::Path) -> Loaded {
     let fail = |error: LoadError, msg: String| {
         eprintln!("statusline: {}: {msg}，使用默认配置", path.display());
         Loaded { settings: Settings::default(), error: Some(error) }
@@ -607,6 +605,31 @@ mod tests {
         assert!(parse(r#"{"updatemessage":{"message":null,"remaining":null}}"#).is_ok());
         assert!(parse(r#"{"updatemessage":{"remaining":"x"}}"#).is_err());
         assert!(parse(r#"{"unknown":1}"#).is_ok());
+    }
+
+    #[test]
+    fn errors_carry_full_paths() {
+        let err = |t| parse(t).unwrap_err();
+        assert_eq!(err("[]"), "settings: expected object");
+        assert_eq!(
+            err(r#"{"lines":[[],[{"id":"a","type":"x"},{"id":"b","type":"x"},{"id":"c","type":"x","color":1}]]}"#),
+            "lines[1][2].color: expected string"
+        );
+        assert_eq!(err(r#"{"lines":[[{"id":"a"}]]}"#), "lines[0][0].type: required");
+        assert_eq!(err(r#"{"lines":[[],5]}"#), "lines[1]: expected array");
+        assert_eq!(err(r#"{"lines":[]}"#), "lines: too small");
+        assert_eq!(err(r#"{"lines":[[{"id":"a","type":"x","metadata":{"k":1}}]]}"#), "lines[0][0].metadata.k: expected string");
+        assert_eq!(err(r#"{"lines":[[{"id":"a","type":"x","dim":"x"}]]}"#), "lines[0][0].dim: invalid");
+        assert_eq!(
+            err(r#"{"powerline":{"separatorInvertBackground":[true,1]}}"#),
+            "powerline.separatorInvertBackground[1]: expected boolean"
+        );
+        assert_eq!(err(r#"{"colorLevel":4}"#), "colorLevel: invalid literal");
+        assert_eq!(err(r#"{"gitCacheTtlSeconds":61}"#), "gitCacheTtlSeconds: out of range");
+        assert_eq!(err(r#"{"installation":{"method":"auto-update"}}"#), "installation.packageManager: invalid");
+        assert_eq!(err(r#"{"updatemessage":{"remaining":"x"}}"#), "updatemessage.remaining: invalid");
+        // pinned 的 schema 不含 packageManager，类型不对也不影响
+        assert!(parse(r#"{"installation":{"method":"pinned","packageManager":1}}"#).is_ok());
     }
 
     #[test]
