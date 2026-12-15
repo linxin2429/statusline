@@ -78,22 +78,20 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 ## 测试
 
 ```sh
-# 单元测试（含与 tiktoken 0.12.0 的逐 token 对照）与静态检查
+# 单元测试（含与 tiktoken 0.12.0 的逐 token 对照）、端到端测试与静态检查
 # fast 配置与 release 优化级别相同，但关闭 LTO、启用增量编译，改代码后几秒即可重新编译
 cargo test --profile fast
+cargo test --profile fast --test claude_git    # 只运行一个功能区
 cargo clippy --profile fast --all-targets
 cargo fmt --check
 
-# Claude Code 隔离回归测试，使用临时仓库与模拟命令
+# Codex 实时速率：隔离环境中的端到端测试，需要 PATH 中的 codex，真实 TUI 用例需要 tmux
 cargo build --release
-python3 -B -m unittest -v regression_test
-
-# Codex：隔离环境中的端到端测试，需要 PATH 中的 codex，真实 TUI 用例需要 tmux
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -EsB -m unittest -v integration_test
 ```
 
-回归测试和集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
+端到端测试在 `tests/` 下按功能区划分（`claude_*.rs`、`codex_mcp.rs`），运行刚编译出的程序。每个用例使用独立的临时 HOME 和工作目录，git 使用真实命令，gh、glab、jj、curl、ssh 用脚本伪造，不访问网络，也不读取本机的 Claude 和 Codex 数据。依赖真实 codex 的实时速率由 `integration_test.py` 覆盖，它默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
 
 `scripts/tokenizer_fixture.py` 用 tiktoken 重新生成 `tests/tokenizer/` 下的分词对照数据。
 
