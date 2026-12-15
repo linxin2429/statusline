@@ -59,7 +59,7 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 旧版本配置只在内存中迁移，不写回文件。
 
 - Git 和 transcript 缓存放在 `~/.cache/statusline/`。远程 URL 仅在渲染时解析，不写入磁盘缓存。访问旧 Git 缓存时会重写该文件。Git 查询或活动块扫描失败会向 stderr 报告错误并非零退出。
-- PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR，查询失败时显示不可用。查询结果和失败状态均保留 30 秒。
+- PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR，查询失败时显示不可用，失败原因记在 `~/.cache/statusline/git-review.log`。查询结果和失败状态均保留 30 秒。
 - 用量优先使用 stdin 中的 `rate_limits`。读取用量缓存前必须验证当前凭据的指纹，无凭据时不会显示其他账户的缓存数据。
 
 使用 `skills` widget 时，在同一个 `settings.json` 中加入 hook：

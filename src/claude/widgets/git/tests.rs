@@ -1,6 +1,7 @@
 // git 组 widget 测试：在临时目录中建真实仓库（不读写持久缓存，持久缓存的测试见 repo.rs），PR 数据直接注入 State。
 
-use super::review::{Checks, ReviewData, ReviewStatus};
+use super::repo::{Repo, RepoOptions};
+use super::review::{Checks, Provider, ReviewData, ReviewStatus};
 use crate::claude::widgets::testing::{Fixture, item};
 use crate::testing::TempDir;
 use std::process::Command;
@@ -48,7 +49,8 @@ fn settings_with(types: &[&str]) -> String {
 }
 
 fn r(ctx: &crate::claude::context::RenderContext, json: &str) -> String {
-    ctx.widgets.git.repo.get_or_init(|| super::repo::Repo::new(ctx, false));
+    let cwd = super::resolve_cwd(ctx.data).map(str::to_string);
+    ctx.widgets.git.repo.get_or_init(|| Repo::open(cwd, RepoOptions { cache_dir: None, ..RepoOptions::from_ctx(ctx) }));
     crate::claude::widgets::render(&item(json), ctx).unwrap()
 }
 
@@ -283,14 +285,14 @@ fn origin_upstream_and_fork() {
     assert_eq!(r(&ctx, r#"{"type":"git-is-fork"}"#), "isFork: false");
 }
 
-fn pr(provider: Option<&str>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> ReviewStatus {
+fn pr(provider: Option<Provider>, url: &str, state: &str, decision: &str, title: &str, checks: Option<Checks>) -> ReviewStatus {
     ReviewStatus::Ready(Some(ReviewData {
         number: 42.0,
         url: url.into(),
         title: title.into(),
         state: state.into(),
         review_decision: decision.into(),
-        provider: provider.map(str::to_string),
+        provider,
         checks,
     }))
 }
@@ -303,7 +305,8 @@ fn review_and_ci() {
     let checks = Checks { state: "failing".into(), failing: 1.0, pending: 2.0, success: 3.0 };
 
     let ctx = f.ctx();
-    ctx.widgets.git.review.set(pr(Some("gh"), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
+    // provider 优先于 origin 主机（gitlab）
+    ctx.widgets.git.review.set(pr(Some(Provider::Gh), "https://h/pull/42", "OPEN", "", "Fix login", Some(checks))).unwrap();
     assert_eq!(r(&ctx, r#"{"type":"git-review"}"#), format!("{} OPEN Fix login", link("PR #42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","rawValue":true}"#), format!("{} OPEN Fix login", link("#42")));
     assert_eq!(r(&ctx, r#"{"type":"git-review","metadata":{"hideStatus":"true","hideTitle":"true"}}"#), link("PR #42"));

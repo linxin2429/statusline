@@ -1,4 +1,4 @@
-// transcript 组：input/output/total-speed、session-clock、compaction-counter、cache-timer、block-timer，
+// transcript 组：input/output/total-speed、session-clock、compaction-counter、cache-timer，
 // 以及 transcript 统计（token、会话时长、速度、压缩次数、5 小时块）。功能参考 docs/ccstatusline/05。
 //
 // 主 transcript 一次流式扫描同时得到 token、首末时间戳、速度、压缩次数和子代理引用，扫描状态按文件增量缓存
@@ -14,8 +14,7 @@ use crate::claude::fmt;
 use crate::claude::paths;
 use crate::claude::settings::Item;
 use crate::claude::widgets::Widget;
-use crate::claude::widgets::common::{Display, display_mode, floored_bar, raw_or_labeled, slot_symbol, with_symbol};
-use crate::claude::widgets::usage::{UsageData, usage_data};
+use crate::claude::widgets::common::{raw_or_labeled, slot_symbol, with_symbol};
 use scan::{MainState, SpeedState, SubagentState};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -23,13 +22,14 @@ use std::fs::{self, File};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+pub use blocks::BLOCK_MS;
+
 kinds! {
     pub enum Kind {
         InputSpeed = "input-speed", "cyan";
         OutputSpeed = "output-speed", "cyan";
         TotalSpeed = "total-speed", "cyan";
         SessionClock = "session-clock", "yellow";
-        BlockTimer = "block-timer", "yellow";
         CompactionCounter = "compaction-counter", "yellow";
         CacheTimer = "cache-timer", "brightCyan";
     }
@@ -120,7 +120,6 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
         Kind::SessionClock => Some(session_clock(item, ctx)),
         Kind::CompactionCounter => compaction_counter(item, ctx),
         Kind::CacheTimer => cache_timer(item, ctx),
-        Kind::BlockTimer => Some(block_timer(item, ctx)?),
     })
 }
 
@@ -428,60 +427,6 @@ fn cache_timer(item: &Item, ctx: &RenderContext) -> Option<String> {
     Some(raw_or_labeled(item, LABEL, &text))
 }
 
-// ---------- 时段计时器 ----------
-
-/// usage-windows.ts `buildUsageWindow` 的结果
-struct UsageWindow {
-    elapsed_ms: f64,
-    elapsed_percent: f64,
-}
-
-fn build_window(reset_at_ms: i64, now: i64) -> UsageWindow {
-    let duration = blocks::BLOCK_MS as f64;
-    let elapsed = ((now - (reset_at_ms - blocks::BLOCK_MS)) as f64).clamp(0.0, duration);
-    UsageWindow { elapsed_ms: elapsed, elapsed_percent: elapsed / duration * 100.0 }
-}
-
-/// `resolveUsageWindowWithFallback`：用量数据中的 5 小时重置时间优先，其次是推算的 5 小时块
-fn five_hour_window(ctx: &RenderContext, usage: Option<&UsageData>) -> Result<Option<UsageWindow>, RenderError> {
-    if let Some(reset) = usage.and_then(|u| u.session_reset_at) {
-        return Ok(Some(build_window(reset, ctx.now_ms)));
-    }
-    Ok(block_metrics(ctx)?.map(|b| build_window(b.start_ms + blocks::BLOCK_MS, ctx.now_ms)))
-}
-
-/// usage-windows.ts `formatUsageDuration(ms, compact)`（按天拆分）
-fn format_usage_duration(ms: f64, compact: bool) -> String {
-    let ms = ms.max(0.0);
-    let total_hours = (ms / 3_600_000.0).floor() as i64;
-    let m = (ms % 3_600_000.0 / 60_000.0).floor() as i64;
-    let parts: Vec<String> = [(total_hours / 24, "天"), (total_hours % 24, "时"), (m, "分")]
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, unit)| format!("{n}{unit}"))
-        .collect();
-    if parts.is_empty() { "0分".into() } else { parts.join(if compact { "" } else { " " }) }
-}
-
-fn block_timer(item: &Item, ctx: &RenderContext) -> Result<String, RenderError> {
-    let bar_width = match display_mode(item) {
-        Display::Progress => Some(32),
-        Display::ProgressShort => Some(16),
-        Display::Time | Display::Slider | Display::SliderOnly => None,
-    };
-    let compact = item.metadata_flag("compact");
-    let window = five_hour_window(ctx, usage_data(ctx)?)?;
-    Ok(match (window, bar_width) {
-        (None, Some(width)) => raw_or_labeled(item, "时段 ", &format!("[{}] 0.0%", "░".repeat(width))),
-        (None, None) => raw_or_labeled(item, "时段: ", if compact { "0时" } else { "0时 0分" }),
-        (Some(w), Some(width)) => {
-            let percent = if item.metadata_flag("invert") { 100.0 - w.elapsed_percent } else { w.elapsed_percent };
-            raw_or_labeled(item, "时段 ", &format!("[{}] {}%", floored_bar(percent, width), fmt::to_fixed(percent, 1)))
-        }
-        (Some(w), None) => raw_or_labeled(item, "时段: ", &format_usage_duration(w.elapsed_ms, compact)),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,48 +648,6 @@ mod tests {
 "#;
         assert_eq!(timer(Some(none), r#"{"type":"cache-timer"}"#), "缓存: 无数据");
         assert_eq!(timer(Some(""), r#"{"type":"cache-timer","rawValue":true}"#), "n/a");
-    }
-
-    #[test]
-    fn block_timer_modes() {
-        let timer = |reset_at: Option<i64>, block: Option<i64>, json: &str| {
-            let f = Fixture::new("{}");
-            let ctx = f.ctx();
-            ctx.widgets.usage.data.set(reset_at.map(|r| UsageData { session_reset_at: Some(r), ..Default::default() })).unwrap();
-            ctx.widgets.transcript.block.set(block.map(|s| BlockMetrics { start_ms: s, last_activity_ms: NOW_MS })).unwrap();
-            render_one(&ctx, json)
-        };
-        // 重置时间已过去：已用时间钳制为 5 小时
-        let past = Some(1_700_000_000_000);
-        assert_eq!(timer(past, None, r#"{"type":"block-timer"}"#), "时段: 5时");
-        assert_eq!(
-            timer(past, None, r#"{"type":"block-timer","metadata":{"display":"progress"}}"#),
-            format!("时段 [{}] 100.0%", "█".repeat(32))
-        );
-        assert_eq!(
-            timer(past, None, r#"{"type":"block-timer","metadata":{"display":"progress-short","invert":"true"}}"#),
-            format!("时段 [{}] 0.0%", "░".repeat(16))
-        );
-        assert_eq!(timer(past, None, r#"{"type":"block-timer","rawValue":true,"metadata":{"compact":"true"}}"#), "5时");
-        // 重置时间在 5 小时以后：已用 0
-        let future = Some(NOW_MS + 6 * 3_600_000);
-        assert_eq!(timer(future, None, r#"{"type":"block-timer","metadata":{"display":"slider","compact":"true"}}"#), "时段: 0分");
-        // 没有用量数据时用 5 小时块：块开始于 90.5 分钟前
-        let start = Some(NOW_MS - 5_430_000);
-        assert_eq!(timer(None, start, r#"{"type":"block-timer"}"#), "时段: 1时 30分");
-        assert_eq!(timer(None, start, r#"{"type":"block-timer","metadata":{"compact":"true"}}"#), "时段: 1时30分");
-        assert_eq!(
-            timer(None, start, r#"{"type":"block-timer","metadata":{"display":"progress-short"}}"#),
-            format!("时段 [{}{}] 30.2%", "█".repeat(4), "░".repeat(12))
-        );
-        // 都没有
-        assert_eq!(timer(None, None, r#"{"type":"block-timer"}"#), "时段: 0时 0分");
-        assert_eq!(timer(None, None, r#"{"type":"block-timer","metadata":{"compact":"true"}}"#), "时段: 0时");
-        assert_eq!(
-            timer(None, None, r#"{"type":"block-timer","rawValue":true,"metadata":{"display":"progress"}}"#),
-            format!("[{}] 0.0%", "░".repeat(32))
-        );
-        assert_eq!(format_usage_duration(90_061_000.0, false), "1天 1时 1分");
     }
 
     #[test]

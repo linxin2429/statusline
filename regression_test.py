@@ -118,6 +118,19 @@ class ClaudeTests(unittest.TestCase):
                 self.assertIn(['无', '不可用', '#8'][count - 1], result.stdout)
             self.assertEqual(len(calls.read_text().splitlines()), count)
             self.assertTrue(calls.read_text().strip().endswith('-- main'))
+        # 刷新子进程的 stderr 是日志文件：只有 502 那次失败，“没有 PR”不算失败
+        log = self.home / '.cache/statusline/git-review.log'
+        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertEqual(log.read_text().count('刷新 PR 失败'), 1, log.read_text())
+        self.assertIn('gh: exit status: 1', log.read_text())
+
+    def test_review_refresh_logs_malformed_args(self):
+        # 退出码与原版一样为 0，原因写到 stderr（后台运行时即刷新日志）
+        result = subprocess.run([BINARY, '--internal-refresh-git-review-cache', self.work, 'bogus', 'branch:main'],
+                                env=self.env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('PR 刷新参数无效', result.stderr)
+        self.assertFalse((self.home / '.cache/ccstatusline').exists())
 
     def test_review_metadata_survives_denied_checks(self):
         self.git('init', '-b', 'main')
