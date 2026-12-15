@@ -96,7 +96,7 @@ graph TD
 - [x] 合入 main 的端到端测试：`blocks.rs` 冲突保留 main 的带路径错误信息并改用 `cache::mtime_ms`；按新行为更新 5 处 stderr 断言；stdin 校验路径恢复 `status.` 前缀（`json_check::Path::NamedRoot`）；`regression_test.py` 中由重构新增的刷新日志检查迁入 `tests/claude_git.rs`
 - [x] 完整验证：fmt、clippy 0 警告；单测 296 项、端到端 292 项通过；golden 对照 PASS=480 DEVIATION=30 VOLATILE=9 无 FAIL；Codex 集成测试 9 项通过
 - [x] 内存实测：Codex 每进程 RSS 空闲 4.5 MB、生成中峰值 5.1 MB、130 秒后 5.2 MB，私有 0.2–0.4 MB；Claude 单次渲染峰值 4.6–4.7 MB，均与基线持平
-- [ ] 并入 `main` 并重新构建 release
+- [x] 并入 `main` 并重新构建 release
 
 ## 风险
 
