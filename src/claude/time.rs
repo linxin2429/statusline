@@ -1,6 +1,8 @@
 // 时间：ISO 8601 解析、日期分量、toISOString，以及本地/指定时区的偏移（经 glibc 读系统 tzdb）。
 // 时间点统一用 Unix 毫秒（i64）。
 
+use std::path::PathBuf;
+
 /// 日期时间分量（月份 1 起）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DateParts {
@@ -38,6 +40,11 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// UTC 某日 0 点的毫秒值（月份 1 起；日超出当月天数时顺延，与 `Date.UTC` 相同）
+pub fn utc_ms(year: i64, month: u32, day: u32) -> i64 {
+    days_from_civil(year, month as i64, day as i64) * 86_400_000
+}
+
 /// 把毫秒值（UTC，或已加上时区偏移的本地值）拆成分量
 pub fn parts(ms: i64) -> DateParts {
     let days = ms.div_euclid(86_400_000);
@@ -62,37 +69,70 @@ pub fn to_iso(ms: i64) -> String {
     format!("{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", p.month, p.day, p.hour, p.minute, p.second, p.millisecond)
 }
 
-/// 本地时区（`zone` 为 None 时用进程的 TZ / /etc/localtime）或 IANA 时区在某一 UTC 时刻的偏移（毫秒）。
-/// 时区不存在时返回 None。指定时区时临时设置 TZ，Claude Code 模式是单线程的。
-pub fn zone_offset_ms(zone: Option<&str>, utc_ms: i64) -> Option<i64> {
-    let secs = utc_ms.div_euclid(1000) as libc::time_t;
-    let read = || {
-        // SAFETY: tm 由 localtime_r 填写；secs 是有效的 time_t
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&secs, &mut tm).is_null() {
-                return None;
-            }
-            Some(tm.tm_gmtoff * 1000)
-        }
-    };
-    let Some(zone) = zone else {
-        return read();
-    };
-    if zone == "UTC" || zone == "Etc/UTC" {
-        return Some(0);
+/// 系统 tzdb 目录：`TZDIR`，否则 `/usr/share/zoneinfo`（glibc 按同样的规则查找 `TZ=:<名字>`）
+pub fn tzdir() -> PathBuf {
+    PathBuf::from(std::env::var("TZDIR").unwrap_or_else(|_| "/usr/share/zoneinfo".to_string()))
+}
+
+/// tzdb 中确实存在的 TZif 时区文件（相对 tzdb 目录的实际路径），只能由 [`find_zone_file`] 构造，
+/// 所以传给 TZ 的名字都经过校验
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedZone(String);
+
+impl ResolvedZone {
+    pub fn name(&self) -> &str {
+        &self.0
     }
-    let tzdir = std::env::var("TZDIR").unwrap_or_else(|_| "/usr/share/zoneinfo".to_string());
-    if zone.is_empty() || zone.starts_with('/') || zone.contains("..") || !std::path::Path::new(&format!("{tzdir}/{zone}")).is_file() {
+}
+
+/// 在 tzdb 目录中按不区分大小写的方式查找时区文件；不存在、不是 TZif 文件或名字含 `.`、`..`、空段时为 None
+pub fn find_zone_file(name: &str) -> Option<ResolvedZone> {
+    if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
         return None;
     }
+    let dir = tzdir();
+    let mut actual = PathBuf::new();
+    for comp in name.split('/') {
+        let exact = dir.join(&actual).join(comp);
+        if exact.exists() {
+            actual.push(comp);
+            continue;
+        }
+        let entries = std::fs::read_dir(dir.join(&actual)).ok()?;
+        let found =
+            entries.filter_map(Result::ok).map(|e| e.file_name()).find(|n| n.to_str().is_some_and(|n| n.eq_ignore_ascii_case(comp)))?;
+        actual.push(found);
+    }
+    let rel = actual.to_str()?.to_string();
+    // 只接受 TZif 文件（排除 zone.tab、tzdata.zi 等数据文件）
+    let mut magic = [0u8; 4];
+    let mut f = std::fs::File::open(dir.join(&rel)).ok()?;
+    std::io::Read::read_exact(&mut f, &mut magic).ok()?;
+    (&magic == b"TZif").then_some(ResolvedZone(rel))
+}
+
+/// 进程时区（TZ / /etc/localtime）在某一 UTC 时刻的偏移（毫秒）
+pub fn local_offset_ms(utc_ms: i64) -> Option<i64> {
+    let secs = utc_ms.div_euclid(1000) as libc::time_t;
+    // SAFETY: tm 由 localtime_r 填写；secs 是有效的 time_t
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&secs, &mut tm).is_null() {
+            return None;
+        }
+        Some(tm.tm_gmtoff * 1000)
+    }
+}
+
+/// 指定时区在某一 UTC 时刻的偏移（毫秒）。临时设置 TZ，Claude Code 模式是单线程的
+pub fn named_offset_ms(zone: &ResolvedZone, utc_ms: i64) -> Option<i64> {
     let saved = std::env::var_os("TZ");
     // SAFETY: Claude Code 模式只有主线程，修改 TZ 后立即恢复
     unsafe {
-        std::env::set_var("TZ", format!(":{zone}"));
+        std::env::set_var("TZ", format!(":{}", zone.0));
         tzset();
     }
-    let result = read();
+    let result = local_offset_ms(utc_ms);
     unsafe {
         match saved {
             Some(v) => std::env::set_var("TZ", v),
@@ -109,8 +149,8 @@ unsafe extern "C" {
 
 /// 本地时间的毫秒值换成 UTC
 fn local_to_utc(local_ms: i64) -> Option<i64> {
-    let guess = zone_offset_ms(None, local_ms)?;
-    let offset = zone_offset_ms(None, local_ms - guess)?;
+    let guess = local_offset_ms(local_ms)?;
+    let offset = local_offset_ms(local_ms - guess)?;
     Some(local_ms - offset)
 }
 
@@ -238,14 +278,30 @@ mod tests {
     }
 
     #[test]
+    fn utc_ms_matches_parse_iso() {
+        for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2026, 12, 14), (1969, 12, 31), (9999, 12, 31), (0, 1, 1), (2026, 2, 31)] {
+            assert_eq!(Some(utc_ms(y, m, d)), parse_iso(&format!("{y:04}-{m:02}-{d:02}")), "{y}-{m}-{d}");
+        }
+        // parse_iso 只接受 4 位年份，utc_ms 不受此限
+        assert_eq!(utc_ms(10000, 1, 1), 253_402_300_800_000);
+    }
+
+    #[test]
     fn named_zone_offset() {
         let _guard = crate::testing::tz_lock();
         // 2025-01-15 与 2025-07-15 的纽约偏移（系统 tzdb 存在时）
-        if std::path::Path::new("/usr/share/zoneinfo/America/New_York").is_file() {
-            assert_eq!(zone_offset_ms(Some("America/New_York"), 1_736_942_400_000), Some(-5 * 3_600_000));
-            assert_eq!(zone_offset_ms(Some("America/New_York"), 1_752_580_800_000), Some(-4 * 3_600_000));
+        if let Some(ny) = find_zone_file("america/new_york") {
+            assert_eq!(ny.name(), "America/New_York");
+            assert_eq!(named_offset_ms(&ny, 1_736_942_400_000), Some(-5 * 3_600_000));
+            assert_eq!(named_offset_ms(&ny, 1_752_580_800_000), Some(-4 * 3_600_000));
         }
-        assert_eq!(zone_offset_ms(Some("No/Such_Zone"), 0), None);
-        assert_eq!(zone_offset_ms(Some("UTC"), 0), Some(0));
+        if let Some(utc) = find_zone_file("UTC") {
+            assert_eq!(named_offset_ms(&utc, 0), Some(0));
+        }
+        assert_eq!(find_zone_file("No/Such_Zone"), None);
+        assert_eq!(find_zone_file("../etc/passwd"), None);
+        assert_eq!(find_zone_file("/etc/localtime"), None);
+        // 不是 TZif 的数据文件
+        assert_eq!(find_zone_file("zone.tab"), None);
     }
 }

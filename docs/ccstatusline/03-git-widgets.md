@@ -517,7 +517,11 @@ return cached2 === "miss" ? null : cached2.data;
 2. 建锁 `createRefreshLock`：确保缓存目录存在（失败则放弃）；锁文件 `<cachePath>.lock`；最多两次：`open(lock, "wx")`（`O_CREAT|O_EXCL`）成功即关闭并返回；失败则 `stat` 锁文件，`Date.now() - mtimeMs <= 30000` 时放弃（他人正在刷新），否则删除锁再试；`stat`/删除出错则放弃。
 3. `spawn(process.execPath, [scriptPath, "--internal-refresh-git-review-cache", cwd, includeChecks ? "checks" : "metadata", lockPath], { detached: true, stdio: "ignore" })`，`unref()`，不等待。spawn 同步抛错时删除锁。子进程继承父进程环境和当前目录。
 
-Rust 实现对应为：以自身可执行文件启动 `<exe> --internal-refresh-git-review-cache <cwd> <checks|metadata> <lockPath>`，新会话（`setsid`）、stdin/stdout/stderr 指向 `/dev/null`，不等待。
+Rust 实现对应为：以自身可执行文件启动 `<exe> --internal-refresh-git-review-cache <cwd> <checks|metadata> <branch:分支名|head:短 sha>`，新会话（`setsid`）、stdin/stdout 指向 `/dev/null`，不等待。stderr 是父进程打开的 `~/.cache/statusline/git-review.log`（0600，追加写；打开时已超过 64 KiB 则先清空），不继承 Claude Code 的 stderr 管道；打开日志或启动失败时删除锁。子进程的行为：
+
+- 参数格式不对时与原版一样什么也不做、退出码 0，只在日志里记一行原因。
+- 刷新失败（所有候选 CLI 都失败时记最后一个失败原因，如 `gh: exit status: 1` 或超时；“没有 PR”不算失败）、写缓存失败、detached HEAD 在查询期间变化时写日志，退出码 1。
+- git 调用（`remote get-url -- origin`、确认 HEAD 未变的 `branch --show-current` / `rev-parse --short HEAD`）与渲染共用同一套仓库访问：`GIT_OPTIONAL_LOCKS=0`、`LC_ALL=C`、5 秒超时，不读写 git 持久缓存。
 
 子进程入口（`main()` 最先检查，位于 `--version`、`--config` 处理之前）：
 

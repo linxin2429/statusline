@@ -4,15 +4,15 @@
 // 缓存、锁的读写失败按原版降级处理（视为未命中，写日志后忽略），请求失败映射为对应的用量错误并写日志。
 // 本程序的进程之间用缓存目录的 flock 串行化“检查锁并占用”，原版进程不参与这一互斥。
 
-use super::UsageError;
 use super::data::{Field, Record};
+use super::{Extra, UsageError, WINDOWS, Window, WindowKind};
 use crate::claude::cache;
 use crate::claude::paths;
 use crate::claude::status::number_value;
 use crate::sys;
 use serde_json::{Map, Value};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -80,17 +80,6 @@ fn parse_object(raw: &[u8]) -> Option<Map<String, Value>> {
     }
 }
 
-fn usage_error(name: &str) -> Option<UsageError> {
-    Some(match name {
-        "no-credentials" => UsageError::NoCredentials,
-        "timeout" => UsageError::Timeout,
-        "rate-limited" => UsageError::RateLimited,
-        "api-error" => UsageError::ApiError,
-        "parse-error" => UsageError::ParseError,
-        _ => return None,
-    })
-}
-
 // ---------- 凭据 ----------
 
 /// `.credentials.json` 中的 `claudeAiOauth.accessToken`；文件不存在、格式不符或为空串时为 None
@@ -113,84 +102,88 @@ pub fn token_hash(token: &str) -> String {
 
 // ---------- 缓存文件 ----------
 
-/// `parseCachedUsageData`：13 个字段可为 null，类型不符时整个文件无效；error 只保留已知取值
-pub fn parse_cached(raw: &[u8]) -> Option<Record> {
-    let o = parse_object(raw)?;
-    let r = (|| -> Shape<Record> {
-        Ok(Record {
-            session_usage: opt_num(&o, "sessionUsage")?,
-            session_reset_at: opt_str(&o, "sessionResetAt")?,
-            weekly_usage: opt_num(&o, "weeklyUsage")?,
-            weekly_reset_at: opt_str(&o, "weeklyResetAt")?,
-            weekly_sonnet_usage: opt_num(&o, "weeklySonnetUsage")?,
-            weekly_sonnet_reset_at: opt_str(&o, "weeklySonnetResetAt")?,
-            weekly_opus_usage: opt_num(&o, "weeklyOpusUsage")?,
-            weekly_opus_reset_at: opt_str(&o, "weeklyOpusResetAt")?,
-            extra_usage_enabled: opt_bool(&o, "extraUsageEnabled")?,
-            extra_usage_limit: opt_num(&o, "extraUsageLimit")?,
-            extra_usage_used: opt_num(&o, "extraUsageUsed")?,
-            extra_usage_utilization: opt_num(&o, "extraUsageUtilization")?,
-            extra_usage_currency: opt_str(&o, "extraUsageCurrency")?,
-            error: opt_str(&o, "error")?.as_deref().and_then(usage_error),
-        })
-    })();
-    r.ok()
+/// 缓存文件中超额字段的键，按写入顺序：(enabled, limit, used, utilization, currency)
+const EXTRA_KEYS: [&str; 5] = ["extraUsageEnabled", "extraUsageLimit", "extraUsageUsed", "extraUsageUtilization", "extraUsageCurrency"];
+
+/// 磁盘上的用量缓存：数据、所属凭据的指纹与修改时间（Unix 秒，向下取整）
+#[derive(Debug, PartialEq)]
+struct CachedUsage {
+    record: Record,
+    token_hash: Option<String>,
+    mtime_s: i64,
 }
 
-/// 缓存的 tokenHash；不是字符串时视为没有
-fn cached_token_hash(raw: &[u8]) -> Option<String> {
-    match parse_object(raw)?.remove("tokenHash")? {
-        Value::String(s) => Some(s),
-        _ => None,
+impl CachedUsage {
+    /// 读取并解析一次；文件不存在、无法读取或内容无效时为 None（与原版一样按未命中处理）
+    fn load(store: &Store) -> Option<CachedUsage> {
+        let mut file = fs::File::open(&store.cache_file).ok()?;
+        let mtime_s = cache::mtime_ms(&file.metadata().ok()?).div_euclid(1000);
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw).ok()?;
+        Self::parse(&raw, mtime_s)
+    }
+
+    /// `parseCachedUsageData`：13 个字段可为 null，类型不符时整个文件无效；error 只保留已知取值。
+    /// tokenHash 不是字符串时视为没有
+    fn parse(raw: &[u8], mtime_s: i64) -> Option<CachedUsage> {
+        let o = parse_object(raw)?;
+        let record = (|| -> Shape<Record> {
+            let mut windows: [Window<String>; 4] = Default::default();
+            for (w, spec) in windows.iter_mut().zip(&WINDOWS) {
+                *w = Window { usage: opt_num(&o, spec.cache_keys.0)?, reset_at: opt_str(&o, spec.cache_keys.1)? };
+            }
+            let [enabled, limit, used, utilization, currency] = EXTRA_KEYS;
+            let extra = Extra {
+                enabled: opt_bool(&o, enabled)?,
+                limit: opt_num(&o, limit)?,
+                used: opt_num(&o, used)?,
+                utilization: opt_num(&o, utilization)?,
+                currency: opt_str(&o, currency)?,
+            };
+            Ok(Record { windows, extra, error: opt_str(&o, "error")?.as_deref().and_then(UsageError::from_name) })
+        })()
+        .ok()?;
+        let token_hash = o.get("tokenHash").and_then(Value::as_str).map(str::to_string);
+        Some(CachedUsage { record, token_hash, mtime_s })
+    }
+
+    /// 可以直接使用：属于当前凭据、没有 error 且满足需求
+    fn usable(&self, current_hash: &str, required: &[Field]) -> bool {
+        self.token_hash.as_deref() == Some(current_hash) && self.record.error.is_none() && self.record.satisfies_all(required)
     }
 }
 
-fn token_hash_matches(raw: &[u8], current: &str) -> bool {
-    cached_token_hash(raw).as_deref() == Some(current)
-}
-
-/// 写入缓存的 JSON：按原版字段顺序，省略缺失字段，最后是 tokenHash
+/// 写入缓存的 JSON：按原版字段顺序（逐个窗口的用量、重置时刻，然后是超额字段），省略缺失字段，最后是 tokenHash
 fn serialize_cache(r: &Record, token_hash: &str) -> String {
+    let mut body: Vec<String> = Vec::new();
+    let mut put = |key: &str, v: Option<Value>| {
+        if let Some(v) = v {
+            body.push(format!("\"{key}\":{v}"));
+        }
+    };
     let num = |v: Option<f64>| v.map(number_value);
     let string = |v: &Option<String>| v.clone().map(Value::String);
-    let entries: [(&str, Option<Value>); 14] = [
-        ("sessionUsage", num(r.session_usage)),
-        ("sessionResetAt", string(&r.session_reset_at)),
-        ("weeklyUsage", num(r.weekly_usage)),
-        ("weeklyResetAt", string(&r.weekly_reset_at)),
-        ("weeklySonnetUsage", num(r.weekly_sonnet_usage)),
-        ("weeklySonnetResetAt", string(&r.weekly_sonnet_reset_at)),
-        ("weeklyOpusUsage", num(r.weekly_opus_usage)),
-        ("weeklyOpusResetAt", string(&r.weekly_opus_reset_at)),
-        ("extraUsageEnabled", r.extra_usage_enabled.map(Value::Bool)),
-        ("extraUsageLimit", num(r.extra_usage_limit)),
-        ("extraUsageUsed", num(r.extra_usage_used)),
-        ("extraUsageUtilization", num(r.extra_usage_utilization)),
-        ("extraUsageCurrency", string(&r.extra_usage_currency)),
-        ("tokenHash", Some(Value::String(token_hash.to_string()))),
-    ];
-    let body: Vec<String> = entries.into_iter().filter_map(|(k, v)| v.map(|v| format!("\"{k}\":{v}"))).collect();
+    for (w, spec) in r.windows.iter().zip(&WINDOWS) {
+        put(spec.cache_keys.0, num(w.usage));
+        put(spec.cache_keys.1, string(&w.reset_at));
+    }
+    let e = &r.extra;
+    let [enabled, limit, used, utilization, currency] = EXTRA_KEYS;
+    put(enabled, e.enabled.map(Value::Bool));
+    put(limit, num(e.limit));
+    put(used, num(e.used));
+    put(utilization, num(e.utilization));
+    put(currency, string(&e.currency));
+    put("tokenHash", Some(Value::String(token_hash.to_string())));
     format!("{{{}}}", body.join(","))
-}
-
-/// 文件修改时间（Unix 秒，向下取整）
-fn mtime_seconds(path: &Path) -> Option<i64> {
-    fs::metadata(path).ok().map(|m| cache::mtime_ms(&m).div_euclid(1000))
 }
 
 // ---------- 锁文件 ----------
 
-fn lock_error_name(e: UsageError) -> &'static str {
-    match e {
-        UsageError::RateLimited => "rate-limited",
-        UsageError::ParseError => "parse-error",
-        _ => "timeout",
-    }
-}
-
 /// 写锁失败时与原版一样不影响结果，只写日志：锁只用于减少并发请求
 fn write_lock(store: &Store, blocked_until: i64, error: UsageError) {
-    let body = format!("{{\"blockedUntil\":{blocked_until},\"error\":\"{}\"}}", lock_error_name(error));
+    debug_assert!(error.lockable(), "{error:?} 不能记录在锁中");
+    let body = format!("{{\"blockedUntil\":{blocked_until},\"error\":\"{}\"}}", error.name());
     cache::store_bytes(&store.lock_file, body.as_bytes());
 }
 
@@ -223,12 +216,7 @@ fn read_active_lock(store: &Store, now: i64) -> Option<UsageError> {
             let blocked_until = o.get("blockedUntil")?.as_f64()?;
             let error = match o.get("error") {
                 None => UsageError::Timeout,
-                Some(Value::String(s)) => match s.as_str() {
-                    "timeout" => UsageError::Timeout,
-                    "rate-limited" => UsageError::RateLimited,
-                    "parse-error" => UsageError::ParseError,
-                    _ => return None,
-                },
+                Some(Value::String(s)) => UsageError::from_name(s).filter(|e| e.lockable())?,
                 Some(_) => return None,
             };
             Some((blocked_until, error))
@@ -237,17 +225,16 @@ fn read_active_lock(store: &Store, now: i64) -> Option<UsageError> {
             return (blocked_until > now as f64).then_some(error);
         }
     }
-    let mtime = mtime_seconds(&store.lock_file)?;
+    let mtime = fs::metadata(&store.lock_file).ok().map(|m| cache::mtime_ms(&m).div_euclid(1000))?;
     (mtime + LOCK_MAX_AGE > now).then_some(UsageError::Timeout)
 }
 
 // ---------- 取数流程 ----------
 
-/// 不看新鲜度读取缓存：指纹一致、没有 error 且满足需求时返回缓存，否则返回该错误
+/// 不看新鲜度读取缓存（其他会话可能刚刷新过，所以重新读取）：可用时返回缓存，否则返回该错误
 fn stale_or_error(store: &Store, error: UsageError, current_hash: &str, required: &[Field]) -> Record {
-    let stale = fs::read(&store.cache_file).ok().filter(|raw| token_hash_matches(raw, current_hash)).and_then(|raw| parse_cached(&raw));
-    match stale {
-        Some(r) if r.error.is_none() && r.satisfies_all(required) => r,
+    match CachedUsage::load(store) {
+        Some(c) if c.usable(current_hash, required) => c.record,
         _ => Record::error(error),
     }
 }
@@ -258,15 +245,11 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
         return Record::error(UsageError::NoCredentials);
     };
     let current_hash = &token_hash(token);
-    if let Some(mtime) = mtime_seconds(&store.cache_file)
-        && now - mtime < CACHE_MAX_AGE
-        && let Ok(raw) = fs::read(&store.cache_file)
-        && let Some(r) = parse_cached(&raw)
-        && r.error.is_none()
-        && token_hash_matches(&raw, current_hash)
-        && r.satisfies_all(required)
+    if let Some(c) = CachedUsage::load(store)
+        && now - c.mtime_s < CACHE_MAX_AGE
+        && c.usable(current_hash, required)
     {
-        return r;
+        return c.record;
     }
     if let Some(error) = acquire_lock(store, now) {
         return stale_or_error(store, error, current_hash, required);
@@ -282,7 +265,7 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
         Response::Error => return stale_or_error(store, UsageError::ApiError, current_hash, required),
     };
     let data = match parse_api_response(body.as_bytes()) {
-        Some(d) if d.session_usage.is_some() || d.weekly_usage.is_some() => d,
+        Some(d) if d.window(WindowKind::Session).usage.is_some() || d.window(WindowKind::Weekly).usage.is_some() => d,
         _ => {
             write_lock(store, now + LOCK_MAX_AGE, UsageError::ParseError);
             return stale_or_error(store, UsageError::ParseError, current_hash, required);
@@ -300,11 +283,11 @@ pub fn fetch_usage(store: &Store, token: Option<&str>, now: i64, required: &[Fie
 }
 
 /// 用量 API 的一个窗口：null 表示该窗口用量为 0，缺失表示未知
-fn bucket(o: &Map<String, Value>, key: &str) -> Shape<(Option<f64>, Option<String>)> {
+fn bucket(o: &Map<String, Value>, key: &str) -> Shape<Window<String>> {
     match o.get(key) {
-        None => Ok((None, None)),
-        Some(Value::Null) => Ok((Some(0.0), None)),
-        Some(Value::Object(b)) => Ok((opt_num(b, "utilization")?, opt_str(b, "resets_at")?)),
+        None => Ok(Window::default()),
+        Some(Value::Null) => Ok(Window { usage: Some(0.0), reset_at: None }),
+        Some(Value::Object(b)) => Ok(Window { usage: opt_num(b, "utilization")?, reset_at: opt_str(b, "resets_at")? }),
         Some(_) => Err(()),
     }
 }
@@ -313,32 +296,24 @@ fn bucket(o: &Map<String, Value>, key: &str) -> Shape<(Option<f64>, Option<Strin
 pub fn parse_api_response(body: &[u8]) -> Option<Record> {
     let o = parse_object(body)?;
     let r = (|| -> Shape<Record> {
-        let (session_usage, session_reset_at) = bucket(&o, "five_hour")?;
-        let (weekly_usage, weekly_reset_at) = bucket(&o, "seven_day")?;
-        let (weekly_sonnet_usage, weekly_sonnet_reset_at) = bucket(&o, "seven_day_sonnet")?;
-        let (weekly_opus_usage, weekly_opus_reset_at) = bucket(&o, "seven_day_opus")?;
+        let mut windows: [Window<String>; 4] = Default::default();
+        for (w, spec) in windows.iter_mut().zip(&WINDOWS) {
+            *w = bucket(&o, spec.source_key)?;
+        }
         let empty = Map::new();
         let extra = match o.get("extra_usage") {
             None | Some(Value::Null) => &empty,
             Some(Value::Object(e)) => e,
             Some(_) => return Err(()),
         };
-        Ok(Record {
-            session_usage,
-            session_reset_at,
-            weekly_usage,
-            weekly_reset_at,
-            weekly_sonnet_usage,
-            weekly_sonnet_reset_at,
-            weekly_opus_usage,
-            weekly_opus_reset_at,
-            extra_usage_enabled: opt_bool(extra, "is_enabled")?,
-            extra_usage_limit: opt_num(extra, "monthly_limit")?,
-            extra_usage_used: opt_num(extra, "used_credits")?,
-            extra_usage_utilization: opt_num(extra, "utilization")?,
-            extra_usage_currency: opt_str(extra, "currency")?,
-            error: None,
-        })
+        let extra = Extra {
+            enabled: opt_bool(extra, "is_enabled")?,
+            limit: opt_num(extra, "monthly_limit")?,
+            used: opt_num(extra, "used_credits")?,
+            utilization: opt_num(extra, "utilization")?,
+            currency: opt_str(extra, "currency")?,
+        };
+        Ok(Record { windows, extra, error: None })
     })();
     r.ok()
 }
@@ -465,6 +440,7 @@ fn run_curl(config: &str, now_ms: i64) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use super::super::data::ExtraField;
     use super::*;
     use crate::testing::TempDir;
 
@@ -493,33 +469,52 @@ mod tests {
         assert_eq!(read_token(&dir.join("missing")), None);
     }
 
+    const SESSION: Field = Field::Usage(WindowKind::Session);
+    const EXTRA_USED: Field = Field::Extra(ExtraField::Used);
+
+    fn session(r: &Record) -> Option<f64> {
+        r.window(WindowKind::Session).usage
+    }
+
+    fn parse_cached(raw: &[u8]) -> Option<Record> {
+        CachedUsage::parse(raw, 0).map(|c| c.record)
+    }
+
     #[test]
     fn cache_parsing() {
         let r = parse_cached(br#"{"sessionUsage":10,"error":"timeout","extraUsageEnabled":null}"#).unwrap();
-        assert_eq!((r.session_usage, r.error, r.extra_usage_enabled), (Some(10.0), Some(UsageError::Timeout), None));
+        assert_eq!((r.window(WindowKind::Session).usage, r.error, r.extra.enabled), (Some(10.0), Some(UsageError::Timeout), None));
         assert_eq!(parse_cached(br#"{"error":"bogus"}"#).unwrap().error, None);
         assert_eq!(parse_cached(br#"{"sessionUsage":"10"}"#), None);
+        assert_eq!(parse_cached(br#"{"weeklyOpusResetAt":1}"#), None);
+        assert_eq!(parse_cached(br#"{"extraUsageCurrency":true}"#), None);
         assert_eq!(parse_cached(b"[1]"), None);
-        assert!(!token_hash_matches(b"{}", "ab"));
-        assert!(token_hash_matches(br#"{"tokenHash":"ab"}"#, "ab"));
+        assert_eq!(CachedUsage::parse(b"{}", 0).unwrap().token_hash, None);
+        assert_eq!(CachedUsage::parse(br#"{"tokenHash":1}"#, 0).unwrap().token_hash, None);
+        let c = CachedUsage::parse(br#"{"tokenHash":"ab","sessionUsage":1}"#, 0).unwrap();
+        assert!(c.usable("ab", &[Field::Usage(WindowKind::Session)]));
+        assert!(!c.usable("cd", &[Field::Usage(WindowKind::Session)]));
+        assert!(!c.usable("ab", &[Field::Usage(WindowKind::Weekly)]));
+        assert!(!CachedUsage::parse(br#"{"tokenHash":"ab","error":"timeout"}"#, 0).unwrap().usable("ab", &[]));
     }
 
     #[test]
     fn cache_serialization_round_trip() {
-        let r = Record {
-            session_usage: Some(37.0),
-            session_reset_at: Some("2026-12-14T15:00:00.512345+00:00".into()),
-            weekly_usage: Some(12.5),
-            extra_usage_enabled: Some(true),
-            extra_usage_currency: Some("EUR".into()),
-            ..Record::default()
-        };
+        let mut r = Record::default();
+        r.windows[0] = Window { usage: Some(37.0), reset_at: Some("2026-12-14T15:00:00.512345+00:00".into()) };
+        r.windows[1].usage = Some(12.5);
+        r.extra = Extra { enabled: Some(true), currency: Some("EUR".into()), ..Extra::default() };
         let s = serialize_cache(&r, "f107256e2eaaa3db");
         assert_eq!(
             s,
             r#"{"sessionUsage":37,"sessionResetAt":"2026-12-14T15:00:00.512345+00:00","weeklyUsage":12.5,"extraUsageEnabled":true,"extraUsageCurrency":"EUR","tokenHash":"f107256e2eaaa3db"}"#
         );
         assert_eq!(parse_cached(s.as_bytes()), Some(r));
+        // 全部字段：键顺序与原版写出的文件逐字节一致
+        let full = r#"{"sessionUsage":41.25,"sessionResetAt":"2026-12-14T15:00:00.512345+00:00","weeklyUsage":9,"weeklyResetAt":"2026-12-20T00:00:00Z","weeklySonnetUsage":0,"weeklySonnetResetAt":"s","weeklyOpusUsage":100,"weeklyOpusResetAt":"o","extraUsageEnabled":false,"extraUsageLimit":5000,"extraUsageUsed":12.5,"extraUsageUtilization":0.25,"extraUsageCurrency":"EUR","tokenHash":"f107256e2eaaa3db"}"#;
+        let parsed = CachedUsage::parse(full.as_bytes(), 0).unwrap();
+        assert_eq!(parsed.token_hash.as_deref(), Some("f107256e2eaaa3db"));
+        assert_eq!(serialize_cache(&parsed.record, "f107256e2eaaa3db"), full);
     }
 
     #[test]
@@ -529,12 +524,11 @@ mod tests {
                  "seven_day_opus":{"utilization":null},"extra_usage":{"is_enabled":true,"monthly_limit":5000,"currency":"EUR"},"x":1}"#,
         )
         .unwrap();
-        assert_eq!(r.session_usage, Some(37.0));
-        assert_eq!(r.weekly_usage, Some(0.0));
-        assert_eq!(r.weekly_reset_at, None);
-        assert_eq!(r.weekly_opus_usage, None);
-        assert_eq!(r.weekly_sonnet_usage, None);
-        assert_eq!((r.extra_usage_enabled, r.extra_usage_limit), (Some(true), Some(5000.0)));
+        assert_eq!(r.window(WindowKind::Session).usage, Some(37.0));
+        assert_eq!(r.window(WindowKind::Weekly), &Window { usage: Some(0.0), reset_at: None });
+        assert_eq!(r.window(WindowKind::WeeklyOpus).usage, None);
+        assert_eq!(r.window(WindowKind::WeeklySonnet).usage, None);
+        assert_eq!((r.extra.enabled, r.extra.limit), (Some(true), Some(5000.0)));
         assert_eq!(parse_api_response(br#"{"five_hour":{"utilization":"37"}}"#), None);
         assert_eq!(parse_api_response(b"[]"), None);
         assert_eq!(parse_api_response(b"not json"), None);
@@ -545,15 +539,15 @@ mod tests {
         let dir = TempDir::new("fresh");
         let store = Store::new(&dir);
         fs::write(&store.cache_file, serialize_cache(&parse_cached(FULL.as_bytes()).unwrap(), &token_hash("t"))).unwrap();
-        let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| unreachable!());
-        assert_eq!(r.session_usage, Some(41.25));
+        let r = fetch_usage(&store, Some("t"), now(), &[SESSION], |_| unreachable!());
+        assert_eq!(session(&r), Some(41.25));
         for age in [0, 86400] {
-            let r = fetch_usage(&store, None, now() + age, &[Field::SessionUsage], |_| unreachable!());
+            let r = fetch_usage(&store, None, now() + age, &[SESSION], |_| unreachable!());
             assert_eq!(r, Record::error(UsageError::NoCredentials));
         }
         // 有 token 但缓存没有指纹：不使用缓存，发出请求
         fs::write(&store.cache_file, FULL).unwrap();
-        let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| Response::Error);
+        let r = fetch_usage(&store, Some("t"), now(), &[SESSION], |_| Response::Error);
         assert_eq!(r, Record::error(UsageError::ApiError));
         // 请求失败后保留请求前写入的 timeout 锁
         assert_eq!(read_active_lock(&store, now()), Some(UsageError::Timeout));
@@ -567,11 +561,11 @@ mod tests {
         fs::write(&store.cache_file, FULL.replace('}', &format!(",\"tokenHash\":\"{hash}\"}}"))).unwrap();
         set_mtime(&store.cache_file, 1000);
         fs::write(&store.lock_file, format!(r#"{{"blockedUntil":{},"error":"rate-limited"}}"#, now() + 600)).unwrap();
-        let other = fetch_usage(&store, Some("other"), now(), &[Field::SessionUsage], |_| unreachable!());
+        let other = fetch_usage(&store, Some("other"), now(), &[SESSION], |_| unreachable!());
         assert_eq!(other, Record::error(UsageError::RateLimited));
-        let r = fetch_usage(&store, Some("t"), now(), &[Field::SessionUsage], |_| unreachable!());
-        assert_eq!(r.session_usage, Some(41.25));
-        let r = fetch_usage(&store, Some("t"), now(), &[Field::ExtraUsageUsed], |_| unreachable!());
+        let r = fetch_usage(&store, Some("t"), now(), &[SESSION], |_| unreachable!());
+        assert_eq!(session(&r), Some(41.25));
+        let r = fetch_usage(&store, Some("t"), now(), &[EXTRA_USED], |_| unreachable!());
         assert_eq!(r, Record::error(UsageError::RateLimited));
         // 旧格式锁按 mtime 计算
         fs::write(&store.lock_file, "locked").unwrap();
@@ -592,28 +586,25 @@ mod tests {
         let dir = TempDir::new("request");
         let store = Store::new(&dir);
         let n = now();
-        let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| Response::RateLimited(120));
+        let r = fetch_usage(&store, Some("t"), n, &[SESSION], |_| Response::RateLimited(120));
         assert_eq!(r, Record::error(UsageError::RateLimited));
         assert_eq!(fs::read_to_string(&store.lock_file).unwrap(), format!(r#"{{"blockedUntil":{},"error":"rate-limited"}}"#, n + 120));
         fs::remove_file(&store.lock_file).unwrap();
-        let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| {
-            Response::Success(r#"{"seven_day_opus":{"utilization":1}}"#.into())
-        });
+        let r = fetch_usage(&store, Some("t"), n, &[SESSION], |_| Response::Success(r#"{"seven_day_opus":{"utilization":1}}"#.into()));
         assert_eq!(r, Record::error(UsageError::ParseError));
         assert_eq!(read_active_lock(&store, n), Some(UsageError::ParseError));
         fs::remove_file(&store.lock_file).unwrap();
         let body = r#"{"five_hour":{"utilization":5,"resets_at":"2100-01-01T00:00:00Z"},"seven_day":{"utilization":6}}"#;
-        let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |token| {
+        let r = fetch_usage(&store, Some("t"), n, &[SESSION], |token| {
             assert_eq!(token, "t");
             Response::Success(body.into())
         });
-        assert_eq!((r.session_usage, r.weekly_usage), (Some(5.0), Some(6.0)));
+        assert_eq!((session(&r), r.window(WindowKind::Weekly).usage), (Some(5.0), Some(6.0)));
         assert!(!store.lock_file.exists());
-        let cached = fs::read(&store.cache_file).unwrap();
-        assert_eq!(cached_token_hash(&cached), Some(token_hash("t")));
+        assert_eq!(CachedUsage::load(&store).unwrap().token_hash, Some(token_hash("t")));
         // 成功但不满足需求时保留锁
-        let r = fetch_usage(&store, Some("u"), n, &[Field::ExtraUsageUsed], |_| Response::Success(body.into()));
-        assert_eq!(r.session_usage, Some(5.0));
+        let r = fetch_usage(&store, Some("u"), n, &[EXTRA_USED], |_| Response::Success(body.into()));
+        assert_eq!(session(&r), Some(5.0));
         assert!(store.lock_file.exists());
     }
 
@@ -623,7 +614,7 @@ mod tests {
         let store = Store::new(&dir);
         let n = now();
         assert_eq!(parse_retry_after("99999999999999999999999", n * 1000), Some(i64::MAX));
-        let r = fetch_usage(&store, Some("t"), n, &[Field::SessionUsage], |_| Response::RateLimited(i64::MAX));
+        let r = fetch_usage(&store, Some("t"), n, &[SESSION], |_| Response::RateLimited(i64::MAX));
         assert_eq!(r, Record::error(UsageError::RateLimited));
         assert_eq!(fs::read_to_string(&store.lock_file).unwrap(), format!(r#"{{"blockedUntil":{},"error":"rate-limited"}}"#, i64::MAX));
         assert_eq!(read_active_lock(&store, n + 1_000_000), Some(UsageError::RateLimited));

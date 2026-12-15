@@ -6,13 +6,13 @@ mod repo;
 mod review;
 
 use super::Widget;
-use super::common::{apply_max_width, raw_or_labeled, raw_or_symbol, root_dir_name, slot_symbol, symbol, unless_hidden};
+use super::common::{apply_max_width, raw_or_labeled, raw_or_symbol, resolve_cwd, root_dir_name, slot_symbol, symbol, unless_hidden};
 use crate::claude::context::{RenderContext, RenderError, lazy};
 use crate::claude::fmt;
 use crate::claude::hyperlink::{build_ide_file_url, encode_path_segments, render_osc8_link};
 use crate::claude::settings::Item;
-use repo::Repo;
-use review::{ReviewData, ReviewStatus};
+use repo::{Repo, RepoOptions};
+use review::{Provider, ReviewData, ReviewStatus};
 use std::cell::OnceCell;
 
 kinds! {
@@ -65,8 +65,21 @@ pub struct State {
     review: OnceCell<ReviewStatus>,
 }
 
+impl<'a> RepoOptions<'a> {
+    /// 渲染用：TTL 取 gitCacheTtlSeconds（夹到 0..=60 秒，非有限值为 5 秒），持久缓存放在 `ctx.cache_dir`
+    pub fn from_ctx(ctx: &'a RenderContext) -> Self {
+        let ttl = ctx.settings.git_cache_ttl_seconds;
+        RepoOptions {
+            ttl_ms: if ttl.is_finite() { ttl.clamp(0.0, 60.0) * 1000.0 } else { 5000.0 },
+            status_planned: ctx.settings.items().any(|i| matches!(i.widget(), Some(Widget::Git(k)) if k.needs_status())),
+            now_ms: ctx.now_ms,
+            cache_dir: Some(&ctx.cache_dir),
+        }
+    }
+}
+
 fn repo<'a>(ctx: &'a RenderContext) -> &'a Repo {
-    ctx.widgets.git.repo.get_or_init(|| Repo::new(ctx, true))
+    ctx.widgets.git.repo.get_or_init(|| Repo::open(resolve_cwd(ctx.data).map(str::to_string), RepoOptions::from_ctx(ctx)))
 }
 
 pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
@@ -167,7 +180,7 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
 /// git-review 后台刷新子进程的命令行标志：`statusline --internal-refresh-git-review-cache <cwd> <metadata|checks> <reference>`
 pub const REVIEW_REFRESH_FLAG: &str = "--internal-refresh-git-review-cache";
 
-/// 后台刷新子进程入口，`args` 是标志之后的参数。返回退出码（参数不全时什么也不做，返回 0）
+/// 后台刷新子进程入口，`args` 是标志之后的参数。返回退出码（参数格式不对时只写日志，返回 0）
 pub fn refresh_review_cache_from_cli(args: &[String]) -> i32 {
     review::refresh_from_cli(args)
 }
@@ -247,34 +260,26 @@ fn worktree_name(git_dir: &str) -> Option<String> {
 fn review_data<'a>(ctx: &'a RenderContext) -> Result<&'a ReviewStatus, RenderError> {
     lazy(&ctx.widgets.git.review, || {
         let repo = repo(ctx);
-        let cwd = super::common::resolve_cwd(ctx.data)
-            .map(str::to_string)
-            .unwrap_or_else(|| std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-        let reference = match repo.branch()? {
-            Some(branch) => format!("branch:{branch}"),
-            None => format!("head:{}", repo.short_sha()?.ok_or_else(|| RenderError::new("无法确定 Git HEAD"))?),
-        };
-        Ok(review::get_cached(&cwd, &reference, ctx.settings.has(Widget::Git(Kind::CiStatus)), ctx.now_ms).unwrap_or_else(|e| {
+        let reference = repo.review_ref()?;
+        let include_checks = ctx.settings.has(Widget::Git(Kind::CiStatus));
+        Ok(review::get_cached(&repo.cwd(), &reference, include_checks, ctx.now_ms, &ctx.cache_dir).unwrap_or_else(|e| {
             eprintln!("statusline: PR 查询失败: {e}");
             ReviewStatus::Unavailable
         }))
     })
 }
 
-/// PR（GitHub）还是 MR（GitLab）
+/// PR（GitHub）还是 MR（GitLab）：PR 数据记录的平台优先，旧缓存没有时看 URL，没有 PR 时看 origin 主机
 fn review_noun(pr: Option<&ReviewData>, repo: &Repo) -> Result<&'static str, RenderError> {
     let is_mr = match pr {
-        Some(p) => match p.provider.as_deref() {
-            Some("glab") => true,
-            Some("gh") => false,
-            _ => {
-                let url = p.url.to_lowercase();
-                url.contains("/-/merge_requests/") || url.contains("gitlab")
-            }
-        },
+        Some(ReviewData { provider: Some(p), .. }) => return Ok(p.noun()),
+        Some(p) => {
+            let url = p.url.to_lowercase();
+            url.contains("/-/merge_requests/") || url.contains("gitlab")
+        }
         None => repo.remote_info("origin")?.is_some_and(|o| o.host.to_lowercase().contains("gitlab")),
     };
-    Ok(if is_mr { "MR" } else { "PR" })
+    Ok(if is_mr { Provider::Glab.noun() } else { Provider::Gh.noun() })
 }
 
 fn review_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
