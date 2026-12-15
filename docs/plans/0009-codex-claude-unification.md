@@ -230,7 +230,7 @@ git 组与 jj 组只依赖工作目录（stdin `cwd`、`workspace.current_dir`�
 - [x] 合入集成分支。另做两处修改：Codex 模式下命名颜色保持 16 色，UI 树中成为 Codex 颜色名以跟随终端主题（`Colors::for_codex`）；后台刷新进程改为两次 fork，常驻进程不再累积僵尸进程
 - [x] 完整验证：fmt、clippy 0 警告；`cargo test --profile fast` 612 项通过（单元 321，端到端 291），比基线 588 多 24 项（删除 Python 兼容、`git.rs` 与写死显示项的测试，新增转换器、快照、配置、widget Codex 模式等测试）；golden 对照 PASS=480 DEVIATION=30 VOLATILE=9 无 FAIL；`integration_test.py` 9 项通过，真实 TUI 中默认行、颜色名、powerline 嵌套 row 背景、spacer、多行、配置错误徽标显示正确
 - [x] 内存实测（`scripts/measure_memory.py`）：Codex 每个状态栏进程 RSS 空闲 4.7 MB、生成中峰值 5.3 MB、130 秒后 5.4 MB，私有 0.3–0.8 MB，比 0010 的基线高约 0.2 MB；Claude Code 单次渲染冷缓存峰值 4.7 MB、热缓存 3.2–3.9 MB，与同条件下的 main 产物一致
-- [ ] 并入 `main` 并重新构建 release
+- [x] 并入 `main` 并重新构建 release
 
 ## 风险
 
