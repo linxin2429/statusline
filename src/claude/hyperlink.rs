@@ -1,6 +1,7 @@
 // OSC 8 超链接与 URL 编码。
 
 use super::ansi::{OSC8_PREFIX, ST};
+use super::fmt;
 
 fn push_without_control_chars(out: &mut String, value: &str) {
     out.extend(value.chars().filter(|c| !matches!(*c as u32, 0..=31 | 127..=159)));
@@ -57,7 +58,7 @@ pub fn build_ide_file_url(file_path: &str, mode: &str) -> String {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
-        if !host.is_empty() && !normalized.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        if !host.is_empty() && !normalized.contains(fmt::is_js_line_terminator) {
             return format!("{mode}://file//{host}{}", encode_path_segments(tail));
         }
     }
@@ -65,7 +66,7 @@ pub fn build_ide_file_url(file_path: &str, mode: &str) -> String {
     let b = normalized.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         let tail = &normalized[2..];
-        if tail.is_empty() || (tail.starts_with('/') && !tail.contains(['\n', '\r', '\u{2028}', '\u{2029}'])) {
+        if tail.is_empty() || (tail.starts_with('/') && !tail.contains(fmt::is_js_line_terminator)) {
             let tail = if tail.is_empty() { "/" } else { tail };
             return format!("{mode}://file/{}{}", &normalized[..2], encode_path_segments(tail));
         }
