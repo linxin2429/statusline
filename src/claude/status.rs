@@ -317,7 +317,7 @@ fn rate_limits(v: &Value, path: &Path) -> Parsed<RateLimits> {
 
 /// 校验 stdin JSON
 pub fn parse_status(v: &Value) -> Check<StatusJson> {
-    let mut b = ObjectBuilder::new(v, Path::Root("status"))?;
+    let mut b = ObjectBuilder::new(v, Path::NamedRoot("status"))?;
     let mut data = StatusJson {
         hook_event_name: b.opt("hook_event_name", string)?,
         session_id: b.opt("session_id", string)?,
@@ -369,14 +369,14 @@ mod tests {
     #[test]
     fn rejects_invalid() {
         let err = |text| parse(text).unwrap_err();
-        assert_eq!(err(r#"{"model":5}"#), "model: invalid union");
-        assert_eq!(err(r#"{"cost":null}"#), "cost: expected object");
-        assert_eq!(err(r#"{"cost":{"total_cost_usd":"abc"}}"#), "cost.total_cost_usd: expected number, received string");
+        assert_eq!(err(r#"{"model":5}"#), "status.model: invalid union");
+        assert_eq!(err(r#"{"cost":null}"#), "status.cost: expected object");
+        assert_eq!(err(r#"{"cost":{"total_cost_usd":"abc"}}"#), "status.cost.total_cost_usd: expected number, received string");
         assert_eq!(
             err(r#"{"context_window":{"current_usage":{"input_tokens":true}}}"#),
-            "context_window.current_usage.input_tokens: expected number"
+            "status.context_window.current_usage.input_tokens: expected number"
         );
-        assert_eq!(err(r#"{"rate_limits":{"five_hour":null}}"#), "rate_limits.five_hour: expected object");
+        assert_eq!(err(r#"{"rate_limits":{"five_hour":null}}"#), "status.rate_limits.five_hour: expected object");
         assert_eq!(err("[]"), "status: expected object");
         assert!(parse(r#"{"cost":{"total_cost_usd":"  "}}"#).is_err());
         // JS trim 去 U+FEFF、不去 U+0085

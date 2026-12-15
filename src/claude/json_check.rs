@@ -9,8 +9,10 @@ pub type Check<T> = Result<T, String>;
 /// 值在 JSON 文档中的位置
 #[derive(Clone, Copy)]
 pub enum Path<'a> {
-    /// 文档本身；名字只出现在根节点自身的错误里，子路径从第一层键开始
+    /// 文档本身；名字只出现在根节点自身的错误里，子路径从第一层键开始（配置：`lines[1][2].color`）
     Root(&'a str),
+    /// 文档本身；子路径也以名字开头（stdin：`status.cwd`）
+    NamedRoot(&'a str),
     Key(&'a Path<'a>, &'a str),
     Index(&'a Path<'a>, usize),
 }
@@ -18,7 +20,7 @@ pub enum Path<'a> {
 impl fmt::Display for Path<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Path::Root(name) => f.write_str(name),
+            Path::Root(name) | Path::NamedRoot(name) => f.write_str(name),
             Path::Key(Path::Root(_), key) => f.write_str(key),
             Path::Key(parent, key) => write!(f, "{parent}.{key}"),
             Path::Index(parent, i) => write!(f, "{parent}[{i}]"),
@@ -98,5 +100,7 @@ mod tests {
         assert_eq!(root.req("missing", boolean).unwrap_err(), "missing: required");
         assert_eq!(root.opt("absent", boolean), Ok(None));
         assert_eq!(Obj::new(&json!([]), Path::Root("settings")).err().unwrap(), "settings: expected object");
+        let status = Obj::new(&v, Path::NamedRoot("status")).unwrap();
+        assert_eq!(status.opt("n", finite_number).unwrap_err(), "status.n: expected number");
     }
 }

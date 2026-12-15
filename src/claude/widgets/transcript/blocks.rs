@@ -106,26 +106,31 @@ fn block_with_cache(config_dir: &Path, now: i64, cache_path: &Path) -> io::Resul
     Ok(block)
 }
 
+/// 错误信息带上出错的路径
+fn at(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
+    move |e| io::Error::new(e.kind(), format!("读取 {} 失败: {e}", path.display()))
+}
+
 /// `<dir>/**/*.jsonl`：跳过以 `.` 开头的目录和文件，跟随符号链接（已访问的目录不重复进入）。
 /// 枚举失败时不能根据部分文件推断活动块。
 fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<Jsonl>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in fs::read_dir(dir).map_err(at(dir))? {
+        let entry = entry.map_err(at(dir))?;
         let name = entry.file_name();
         let name = name.as_bytes();
         if name.starts_with(b".") {
             continue;
         }
         let path = entry.path();
-        let file_type = entry.file_type()?;
+        let file_type = entry.file_type().map_err(at(&path))?;
         let meta = if file_type.is_symlink() {
             match fs::metadata(&path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
+                Err(e) => return Err(at(&path)(e)),
             }
         } else if file_type.is_file() || file_type.is_dir() {
-            entry.metadata()?
+            entry.metadata().map_err(at(&path))?
         } else {
             continue;
         };
@@ -166,7 +171,7 @@ fn list_jsonl(config_dir: &Path) -> io::Result<Vec<Jsonl>> {
     let meta = match fs::metadata(&projects) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(files),
-        Err(e) => return Err(e),
+        Err(e) => return Err(at(&projects)(e)),
     };
     visited.insert((meta.dev(), meta.ino()));
     collect_jsonl(&projects, &mut visited, &mut files)?;
@@ -189,7 +194,7 @@ fn find_block(files: &mut [Jsonl], now: i64) -> io::Result<Option<BlockMetrics>>
         let cutoff = now - hours * 3_600_000;
         while files_read < files.len() && files[files_read].mtime >= cutoff {
             let path = &files[files_read].path;
-            file_timestamps(path, &mut timestamps).map_err(|e| io::Error::new(e.kind(), format!("读取 {} 失败: {e}", path.display())))?;
+            file_timestamps(path, &mut timestamps).map_err(at(path))?;
             files_read += 1;
         }
         if timestamps.is_empty() {
