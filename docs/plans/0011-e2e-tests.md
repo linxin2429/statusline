@@ -10,7 +10,9 @@
 - 每个用例一个沙箱（`tests/common/mod.rs` 的 `Sandbox`）：临时 HOME 与工作目录，清空环境后只设 HOME、PATH（伪造命令目录在前）、TZ=UTC、CCSTATUSLINE_WIDTH=120，并屏蔽系统级 git 配置。外部依赖全部可替换：git 用真实命令建临时仓库，gh、glab、jj、curl、ssh 用 sh 脚本伪造，不访问网络。
 - 按功能区拆成独立的测试 crate，一个文件编译失败不影响其他区域单独运行（`--test <名称>`）。
 - 期望值依据 `docs/ccstatusline/` 规格与代码确定，不照抄程序当前输出。本程序有意与原版不同的地方（见代码注释、`10-gaps.md`）按本程序的行为断言。确认是缺陷的场景先写成 `#[ignore = "bug: …"]` 的用例，修复后去掉 ignore。
-- `regression_test.py` 的 6 个用例迁入 Rust 端到端测试后删除该文件。
+- `regression_test.py` 的 6 个用例迁入 Rust 端到端测试后删除该文件（活动块扫描恢复的用例与 `claude_transcript.rs` 中已有用例重复，不再单独保留）。
+- 只为与 JS、Python 逐字节一致、且实际输入不会出现的差异（`1e21` 以上或 `1e-7` 以下的数字格式、超过 2^53 的整数、`1e400`、孤立代理项、JSON 键顺序、`__proto__`）不写用例，也不修改程序。
+- 发现并修复的缺陷：活动块扫描遇到不可读目录时错误信息不含路径；serde_json 解析小数时末位不精确（启用 `float_roundtrip`）。
 
 ## 功能区
 
@@ -34,7 +36,7 @@
 ## 进度
 
 - [x] 测试设施与冒烟用例
-- [ ] 各功能区用例
-- [ ] 汇总缺陷并修复
-- [ ] 迁移并删除 `regression_test.py`，更新 README
-- [ ] 完整验证、合并
+- [x] 各功能区用例：共 292 个（core 41、render 32、git 41、context 33、transcript 33、usage 31、misc 42、jj 12、codex 27），完整运行约 6 秒（jj 超时用例约 5 秒，各文件并行）
+- [x] 汇总缺陷并修复
+- [x] 迁移并删除 `regression_test.py`，更新 README
+- [x] 完整验证、合并：fast 与 release 下 553 项（含单元测试）通过，端到端各文件连续 3 次一致；clippy、fmt 通过；Codex 集成 9 项通过
