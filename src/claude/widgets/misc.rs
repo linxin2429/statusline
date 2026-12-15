@@ -1,6 +1,7 @@
 // misc 组：session-name、claude-session-id、claude-account-email、skills、vim-mode、sandbox-status、
-// remote-control-status、voice-status、free-memory、current-working-dir、link、custom-command。
+// remote-control-status、voice-status、free-memory、current-working-dir、link、custom-command、run-state。
 // 功能参考 docs/ccstatusline/07。读取外部文件失败时按原版降级为不显示。
+// Codex 模式：session-name、sandbox-status、run-state 取 `ctx.codex()`；依赖 Claude 文件的 widget 不读取、不显示。
 
 mod command;
 mod files;
@@ -31,6 +32,7 @@ kinds! {
         VimMode = "vim-mode", "green";
         VoiceStatus = "voice-status", "magenta";
         RemoteControlStatus = "remote-control-status", "blue";
+        RunState = "run-state", "brightCyan";
     }
 }
 
@@ -52,8 +54,18 @@ pub struct State {
 pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
     use Kind::*;
     let st = &ctx.widgets.misc;
+    let codex = ctx.codex();
     Ok(match kind {
-        SessionName => session_name(item, ctx)?,
+        // 数据来自 Claude 的 .claude.json、hook 记录、分层 settings 与 sessions 目录
+        ClaudeAccountEmail | Skills | VoiceStatus | RemoteControlStatus if codex.is_some() => None,
+        RunState => codex.map(|c| c.run_state.as_str()).filter(|s| !s.is_empty()).map(|s| common::raw_or_labeled(item, "状态: ", s)),
+        SessionName => match codex {
+            Some(c) => c.thread_name.as_deref().filter(|n| !n.is_empty()).map(|n| common::raw_or_labeled(item, "会话: ", n)),
+            None => session_name(item, ctx)?,
+        },
+        SandboxStatus if codex.is_some() => {
+            codex.and_then(|c| c.permissions.as_deref()).filter(|p| !p.is_empty()).map(|p| permissions_text(p, item))
+        }
         ClaudeSessionId => ctx.data.session_id().map(|id| common::raw_or_labeled(item, "会话 ID: ", id)),
         ClaudeAccountEmail => {
             let email = st.account_email.get_or_init(|| files::account_email(&paths::claude_json_path(), &ctx.cache_dir));
@@ -193,6 +205,12 @@ fn sandbox_text(enabled: bool, item: &Item) -> String {
         ("text", false) => format!("SB: {state}"),
         _ => format!("沙箱: {state}"),
     }
+}
+
+/// Codex 的权限模式（`thread.permissions.display_name`）：标签随 format，word 为「沙箱」，其余为「SB」
+fn permissions_text(permissions: &str, item: &Item) -> String {
+    let label = if pick_format(item, &["glyph", "text", "word"]) == "word" { "沙箱: " } else { "SB: " };
+    common::raw_or_labeled(item, label, permissions)
 }
 
 /// voice-status 与 remote-control-status 共用的 icon、icon-text、text、word 格式
@@ -380,6 +398,7 @@ fn link(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude::context::Codex;
     use crate::claude::widgets::testing::{Fixture, item};
 
     fn render_with(f: &Fixture, json: &str) -> String {
@@ -589,6 +608,64 @@ mod tests {
         assert_eq!(l(r#"{"type":"link","metadata":{"url":"not a url","text":"  "}}"#), "🔗 not a url");
         assert_eq!(l(r#"{"type":"link","metadata":{"url":"javascript:alert(1)","text":"JS"}}"#), "🔗 JS");
         assert_eq!(l(r#"{"type":"link","metadata":{"url":"file:///tmp/x"}}"#), "\x1b]8;;file:///tmp/x\x1b\\🔗 file:///tmp/x\x1b]8;;\x1b\\");
+    }
+
+    #[test]
+    fn codex_fields() {
+        let f = Fixture::new(r#"{"session_id":"t1","cwd":"/a/b","transcript_path":"/x/t.jsonl"}"#);
+        let mut c = crate::claude::widgets::testing::codex();
+        c.run_state = "working".into();
+        c.thread_name = Some("修复".into());
+        c.permissions = Some("Workspace write".into());
+        let ctx = f.codex_ctx(&c);
+        // 注入 Claude 数据源的结果：Codex 模式不使用
+        ctx.widgets.misc.session_title.set(Some("Claude 标题".into())).unwrap();
+        ctx.widgets.misc.settings_flags.set([Some(true), Some(true)]).unwrap();
+        let r = |json: &str| crate::claude::widgets::render(&item(json), &ctx).unwrap();
+        assert_eq!(r(r#"{"type":"run-state"}"#), "状态: working");
+        assert_eq!(r(r#"{"type":"run-state","rawValue":true}"#), "working");
+        assert_eq!(r(r#"{"type":"session-name"}"#), "会话: 修复");
+        assert_eq!(r(r#"{"type":"session-name","rawValue":true}"#), "修复");
+        assert_eq!(r(r#"{"type":"sandbox-status"}"#), "SB: Workspace write");
+        assert_eq!(r(r#"{"type":"sandbox-status","metadata":{"format":"word"}}"#), "沙箱: Workspace write");
+        assert_eq!(r(r#"{"type":"sandbox-status","rawValue":true,"metadata":{"format":"text"}}"#), "Workspace write");
+        assert_eq!(r(r#"{"type":"claude-session-id","rawValue":true}"#), "t1");
+        assert_eq!(r(r#"{"type":"current-working-dir"}"#), "cwd: /a/b");
+        let empty = Codex { run_state: String::new(), ..crate::claude::widgets::testing::codex() };
+        let ctx = f.codex_ctx(&empty);
+        let r = |json: &str| crate::claude::widgets::render(&item(json), &ctx).unwrap();
+        for ty in ["run-state", "session-name", "sandbox-status"] {
+            assert_eq!(r(&format!(r#"{{"type":"{ty}"}}"#)), "", "{ty}");
+        }
+        // Claude 模式没有运行状态
+        assert_eq!(render_with(&f, r#"{"type":"run-state"}"#), "");
+    }
+
+    #[test]
+    fn codex_skips_claude_files() {
+        let f = Fixture::new(r#"{"session_id":"t1"}"#);
+        let c = crate::claude::widgets::testing::codex();
+        let ctx = f.codex_ctx(&c);
+        // 即使数据已在缓存中，Codex 模式也不显示
+        ctx.widgets.misc.account_email.set(Some("a@b.c".into())).unwrap();
+        ctx.widgets.misc.settings_flags.set([Some(true), Some(true)]).unwrap();
+        ctx.widgets.misc.remote_control.set(Some(true)).unwrap();
+        ctx.widgets
+            .misc
+            .skills
+            .set(Some(SkillsMetrics { total_invocations: 1, unique_skills: vec!["a".into()], last_skill: None }))
+            .unwrap();
+        for ty in ["claude-account-email", "skills", "voice-status", "remote-control-status", "vim-mode"] {
+            assert_eq!(crate::claude::widgets::render(&item(&format!(r#"{{"type":"{ty}"}}"#)), &ctx).unwrap(), "", "{ty}");
+        }
+        // 数据未注入时也不读取文件（OnceCell 保持为空）
+        let ctx = f.codex_ctx(&c);
+        for ty in ["claude-account-email", "skills", "voice-status", "remote-control-status", "session-name", "sandbox-status"] {
+            assert_eq!(crate::claude::widgets::render(&item(&format!(r#"{{"type":"{ty}"}}"#)), &ctx).unwrap(), "", "{ty}");
+        }
+        let st = &ctx.widgets.misc;
+        assert!(st.account_email.get().is_none() && st.settings_flags.get().is_none() && st.remote_control.get().is_none());
+        assert!(st.skills.get().is_none() && st.session_title.get().is_none());
     }
 
     #[test]

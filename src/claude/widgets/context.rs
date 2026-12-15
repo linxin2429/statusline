@@ -1,6 +1,8 @@
 // context 组：tokens-*、cache-hit-rate/read/write、context-*、session-cost、model、output-style、
 // thinking-effort、version、terminal-width。token 统计由 transcript 组的 `token_metrics` 提供。
 // 功能参考 docs/ccstatusline/04。
+// Codex 模式：会话数据来自 stdin 结构的 StatusJson；没有逐条消息的上下文长度，也不按 Claude 模型名推断窗口大小；
+// cache-* 只有会话累计；model 附上 service tier；thinking-effort 只看 effort.level。
 
 mod effort;
 mod window;
@@ -81,10 +83,15 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
             .filter(|n| !n.is_empty())
             .map(|n| raw_or_labeled(item, "风格: ", n)),
         ThinkingEffort => {
-            let e = ctx.widgets.context.effort.get_or_init(|| effort::resolve(ctx.data, &ctx.cache_dir));
+            let e = ctx.widgets.context.effort.get_or_init(|| match ctx.codex() {
+                Some(_) => effort::resolve_codex(ctx.data),
+                None => effort::resolve(ctx.data, &ctx.cache_dir),
+            });
             Some(raw_or_labeled(item, "思考: ", &effort::format(e.as_ref())))
         }
         Version => ctx.data.version.as_deref().filter(|v| !v.is_empty()).map(|v| raw_or_labeled(item, "v", v)),
+        // Codex 不提供状态栏宽度
+        TerminalWidth if ctx.codex().is_some() => None,
         TerminalWidth => ctx.terminal_width.filter(|w| *w != 0).map(|w| raw_or_labeled(item, "终端: ", &w.to_string())),
     })
 }
@@ -99,8 +106,16 @@ fn used_percentage(ctx: &RenderContext) -> Option<f64> {
     if let Some(p) = metrics(ctx).used_percentage {
         return Some(p);
     }
-    let t = token_metrics(ctx)?;
-    Some(js_min(100.0, t.context_length / config(ctx).max_tokens * 100.0))
+    let length = transcript_context_length(ctx)?;
+    Some(js_min(100.0, length / config(ctx).max_tokens * 100.0))
+}
+
+/// transcript 中最近一条主链消息的上下文长度；Codex 没有逐条消息的记录，为 None
+fn transcript_context_length(ctx: &RenderContext) -> Option<f64> {
+    if ctx.codex().is_some() {
+        return None;
+    }
+    token_metrics(ctx).map(|t| t.context_length)
 }
 
 /// transcript 统计优先（有 transcript_path 时总有值），否则用 stdin context_window 的总量
@@ -129,10 +144,11 @@ fn with_percentage(tokens: f64, pct: Option<f64>) -> String {
     }
 }
 
-/// cache-hit-rate / cache-read / cache-write：metadata cacheScopeSession 取会话累计，否则取本轮
+/// cache-hit-rate / cache-read / cache-write：metadata cacheScopeSession 取会话累计，否则取本轮。
+/// Codex 快照只有会话累计，总是取会话累计
 fn cache(kind: Kind, item: &Item, ctx: &RenderContext) -> Option<String> {
     let hide = item.metadata_flag("hideWhenEmpty");
-    let tokens = if item.metadata_flag("cacheScopeSession") {
+    let tokens = if item.metadata_flag("cacheScopeSession") || ctx.codex().is_some() {
         token_metrics(ctx).map(|t| CacheTokens { read: t.cache_read_tokens, creation: t.cache_creation_tokens, input: t.input_tokens })
     } else {
         turn_cache_tokens(ctx.data)
@@ -160,10 +176,18 @@ fn cache(kind: Kind, item: &Item, ctx: &RenderContext) -> Option<String> {
 
 /// stdin 上下文长度，否则 transcript 中最近一条主链消息的上下文长度
 fn context_length(ctx: &RenderContext) -> Option<f64> {
-    metrics(ctx).context_length_tokens.or_else(|| token_metrics(ctx).map(|t| t.context_length))
+    metrics(ctx).context_length_tokens.or_else(|| transcript_context_length(ctx))
+}
+
+/// Codex 模式只用 stdin 的窗口大小：模型名推断、环境变量与 200000 默认值都针对 Claude 模型
+fn codex_without_window(ctx: &RenderContext) -> bool {
+    ctx.codex().is_some() && metrics(ctx).window_size.is_none()
 }
 
 fn context_window(item: &Item, ctx: &RenderContext) -> Option<String> {
+    if codex_without_window(ctx) {
+        return None;
+    }
     let total = metrics(ctx).window_size.unwrap_or_else(|| config(ctx).max_tokens);
     (total > 0.0).then(|| raw_or_labeled(item, "窗口: ", &format_tokens(total, 1)))
 }
@@ -183,15 +207,18 @@ fn percentage_text(item: &Item, used: f64) -> String {
 
 /// 相对于可用窗口（最大窗口的 80%）的百分比，分子不含 output
 fn context_percentage_usable(item: &Item, ctx: &RenderContext) -> Option<String> {
+    if codex_without_window(ctx) {
+        return None;
+    }
     let length = context_length(ctx)?;
     Some(percentage_text(item, js_min(100.0, length / config(ctx).usable_tokens * 100.0)))
 }
 
 fn context_bar(item: &Item, ctx: &RenderContext) -> Option<String> {
     let m = metrics(ctx);
-    let tm = if m.context_length_tokens.is_none() || m.window_size.is_none() { token_metrics(ctx) } else { None };
-    let used = m.context_length_tokens.or(tm.map(|t| t.context_length))?;
-    let total = m.window_size.or_else(|| tm.map(|_| config(ctx).max_tokens))?;
+    let tm_length = if m.context_length_tokens.is_none() || m.window_size.is_none() { transcript_context_length(ctx) } else { None };
+    let used = m.context_length_tokens.or(tm_length)?;
+    let total = m.window_size.or_else(|| tm_length.map(|_| config(ctx).max_tokens))?;
     if total <= 0.0 {
         return None;
     }
@@ -224,13 +251,22 @@ fn model(item: &Item, ctx: &RenderContext) -> Option<String> {
         ModelField::Name(s) => s.as_str(),
         ModelField::Info { id, display_name } => display_name.as_deref().or(id.as_deref())?,
     };
-    (!name.is_empty()).then(|| raw_or_labeled(item, "模型: ", strip_paren_suffix(name)))
+    if name.is_empty() {
+        return None;
+    }
+    let name = strip_paren_suffix(name);
+    // Codex：模型名后附上 service tier，与原 Codex 状态栏一致
+    Some(match ctx.codex().and_then(|c| c.service_tier.as_deref()).filter(|t| !t.is_empty()) {
+        Some(tier) => raw_or_labeled(item, "模型: ", &format!("{name} {tier}")),
+        None => raw_or_labeled(item, "模型: ", name),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude::widgets::testing::{Fixture, item};
+    use crate::claude::context::{Codex, CodexTokens};
+    use crate::claude::widgets::testing::{Fixture, codex, item};
 
     fn r(stdin: &str, it: &str) -> String {
         let f = Fixture::new(stdin);
@@ -376,6 +412,91 @@ mod tests {
         let mut f = Fixture::new("{}");
         f.terminal_width = None;
         assert_eq!(crate::claude::widgets::render(&item(r#"{"type":"terminal-width"}"#), &f.ctx()).unwrap(), "");
+    }
+
+    fn codex_r(stdin: &str, codex: &Codex, it: &str) -> String {
+        let f = Fixture::new(stdin);
+        crate::claude::widgets::render(&item(it), &f.codex_ctx(codex)).unwrap()
+    }
+
+    #[test]
+    fn codex_model_and_effort() {
+        let gpt = r#"{"model":{"id":"gpt-5.5","display_name":"GPT-5.5"},"effort":{"level":"high"}}"#;
+        let mut c = codex();
+        assert_eq!(codex_r(gpt, &c, r#"{"type":"model"}"#), "模型: GPT-5.5");
+        c.service_tier = Some(String::new());
+        assert_eq!(codex_r(gpt, &c, r#"{"type":"model","rawValue":true}"#), "GPT-5.5");
+        c.service_tier = Some("Fast".into());
+        assert_eq!(codex_r(gpt, &c, r#"{"type":"model"}"#), "模型: GPT-5.5 Fast");
+        assert_eq!(codex_r(gpt, &c, r#"{"type":"model","rawValue":true}"#), "GPT-5.5 Fast");
+        assert_eq!(codex_r(r#"{"model":{"display_name":""}}"#, &c, r#"{"type":"model"}"#), "");
+        assert_eq!(codex_r(gpt, &c, r#"{"type":"thinking-effort"}"#), "思考: high");
+        // Codex 的级别不按 Claude 的已知级别表加 `?`
+        assert_eq!(codex_r(r#"{"effort":{"level":"Minimal"}}"#, &c, r#"{"type":"thinking-effort","rawValue":true}"#), "minimal");
+        assert_eq!(codex_r(r#"{"effort":{"level":null}}"#, &c, r#"{"type":"thinking-effort","rawValue":true}"#), "default");
+        // 没有 effort.level 时不读 transcript（Claude 模式会读到 low）
+        let dir = crate::testing::TempDir::new("codex-effort");
+        let line = serde_json::json!({"message": {"content": "<local-command-stdout>Set effort level to low</local-command-stdout>"}});
+        let t = dir.write("t.jsonl", format!("{line}\n"));
+        let stdin = format!(r#"{{"effort":{{}},"transcript_path":{}}}"#, serde_json::to_string(&t).unwrap());
+        assert_eq!(r(&stdin, r#"{"type":"thinking-effort","rawValue":true}"#), "low");
+        assert_eq!(codex_r(&stdin, &c, r#"{"type":"thinking-effort","rawValue":true}"#), "default");
+    }
+
+    #[test]
+    fn codex_tokens_and_cache() {
+        let mut c = codex();
+        c.tokens = Some(CodexTokens { total_input: 100_000.0, cache_read_input: 80_000.0, cache_write_input: 1000.0, output: 5000.0 });
+        // stdin 的本轮 current_usage 在 Codex 模式不用于 cache-*
+        let stdin = r#"{"context_window":{"total_input_tokens":7,"current_usage":{"input_tokens":1,"cache_read_input_tokens":9}}}"#;
+        let r = |it: &str| codex_r(stdin, &c, it);
+        assert_eq!(r(r#"{"type":"tokens-input"}"#), "输入: 19.0k");
+        assert_eq!(r(r#"{"type":"tokens-output"}"#), "输出: 5.0k");
+        assert_eq!(r(r#"{"type":"tokens-cached"}"#), "缓存: 81.0k");
+        assert_eq!(r(r#"{"type":"tokens-total","rawValue":true}"#), "25.0k");
+        assert_eq!(r(r#"{"type":"cache-read"}"#), "缓存读取: 80.0k (80.0%)");
+        assert_eq!(r(r#"{"type":"cache-write"}"#), "缓存写入: 1.0k (1.0%)");
+        assert_eq!(r(r#"{"type":"cache-hit-rate","metadata":{"cacheScopeSession":"true"}}"#), "缓存命中: 98.8%");
+        // 快照没有 thread.usage.total：tokens-input/output 取 stdin context_window 的累计值，cache-* 无数据
+        let c = codex();
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"tokens-input"}"#), "输入: 7");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"tokens-total"}"#), "");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"cache-read"}"#), "缓存读取: n/a");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"cache-read","metadata":{"hideWhenEmpty":"true"}}"#), "");
+    }
+
+    #[test]
+    fn codex_context_window() {
+        let c = codex();
+        let cw =
+            r#"{"context_window":{"context_window_size":272000,"used_percentage":25,"remaining_percentage":75,"current_usage":68000}}"#;
+        assert_eq!(codex_r(cw, &c, r#"{"type":"context-percentage","metadata":{"inverse":"true"}}"#), "剩余: 75.0%");
+        assert_eq!(codex_r(cw, &c, r#"{"type":"context-length"}"#), "上下文: 68.0k");
+        assert_eq!(codex_r(cw, &c, r#"{"type":"context-window"}"#), "窗口: 272.0k");
+        assert_eq!(codex_r(cw, &c, r#"{"type":"context-percentage-usable"}"#), "已用: 31.3%");
+        assert_eq!(codex_r(cw, &c, r#"{"type":"context-bar","rawValue":true}"#), "[████░░░░░░░░░░░░] 68k/272k (25%)");
+        let f = Fixture::new(cw);
+        assert_eq!(context_percentage(&f.codex_ctx(&c)), 25.0);
+        // 没有窗口大小：不按模型名或默认值推断，也不用 transcript 的上下文长度
+        let f = Fixture::new(r#"{"model":"x [1m]"}"#);
+        let ctx = f.codex_ctx(&c);
+        ctx.widgets.transcript.token_metrics.set(tm(50_000.0)).unwrap();
+        for ty in ["context-window", "context-percentage", "context-percentage-usable", "context-length", "context-bar"] {
+            assert_eq!(crate::claude::widgets::render(&item(&format!(r#"{{"type":"{ty}"}}"#)), &ctx).unwrap(), "", "{ty}");
+        }
+        assert_eq!(context_percentage(&ctx), 0.0);
+        // 有长度没有窗口
+        assert_eq!(codex_r(r#"{"context_window":{"current_usage":5}}"#, &c, r#"{"type":"context-percentage-usable"}"#), "");
+    }
+
+    #[test]
+    fn codex_stdin_fields_and_width() {
+        let c = codex();
+        let stdin = r#"{"version":"0.177.4","cost":{"total_cost_usd":1.5}}"#;
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"version"}"#), "v0.177.4");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"session-cost"}"#), "费用: $1.50");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"output-style"}"#), "");
+        assert_eq!(codex_r(stdin, &c, r#"{"type":"terminal-width"}"#), "");
     }
 
     #[test]

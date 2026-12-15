@@ -77,6 +77,13 @@ pub fn resolve(data: &StatusJson, cache_root: &Path) -> Option<Effort> {
     settings_effort()
 }
 
+/// Codex 模式：只看 stdin effort.level（Codex 的推理级别），不读 transcript 与 Claude 设置。
+/// 已知级别表针对 Claude，Codex 的级别（如 minimal、none）不加 `?`
+pub fn resolve_codex(data: &StatusJson) -> Option<Effort> {
+    let level = data.effort.as_ref()?.as_ref()?.level.as_ref()?.as_ref()?;
+    normalize(level).map(|e| Effort { known: true, ..e })
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
