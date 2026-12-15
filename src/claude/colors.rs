@@ -2,7 +2,7 @@
 
 use super::fmt;
 use super::gradient::{self, Rgb};
-use super::settings::Dim;
+use super::settings::{Dim, Item, Settings};
 use std::fmt::Write as _;
 
 /// 颜色级别：colorLevel 0、1 → 16 色，2 → 256 色，3 → 真彩色
@@ -144,6 +144,86 @@ pub fn apply_parens_dim(text: &str, bold: bool) -> String {
     out
 }
 
+/// 一段文本的样式。fg/bg 为 None 或空串时无色
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Style<'a> {
+    pub fg: Option<&'a str>,
+    pub bg: Option<&'a str>,
+    pub bold: bool,
+    pub dim: Option<Dim>,
+}
+
+impl<'a> Style<'a> {
+    /// widget 自身：`color ?? 默认色`，空串 color 保持无色
+    pub fn widget(item: &'a Item) -> Self {
+        Style { fg: Some(item.color.as_deref().unwrap_or(item.default_color())), ..Self::own_attrs(item) }
+    }
+
+    /// separator item：`color ?? "gray"`（gray 没有序列）
+    pub fn separator_item(item: &'a Item) -> Self {
+        Style { fg: Some(item.color.as_deref().unwrap_or("gray")), ..Self::own_attrs(item) }
+    }
+
+    /// 分隔符继承前一个 item 的样式：`color || 默认色`，空串 color 也回退；separator/flex 没有默认色
+    pub fn inherited_from(item: &'a Item) -> Self {
+        let fg = fmt::truthy_str(&item.color).or_else(|| (!item.is_layout()).then(|| item.default_color()));
+        Style { fg, ..Self::own_attrs(item) }
+    }
+
+    /// padding：只有 item 的背景
+    pub fn padding(item: &'a Item) -> Self {
+        Style { bg: item.background_color.as_deref(), ..Style::default() }
+    }
+
+    /// item 的背景、bold 与 dim，无前景
+    fn own_attrs(item: &'a Item) -> Self {
+        Style { fg: None, bg: item.background_color.as_deref(), bold: item.bold(), dim: item.dim }
+    }
+}
+
+/// 前景覆盖 `overrideForegroundColor`
+#[derive(Debug, PartialEq)]
+pub enum FgOverride<'a> {
+    Solid(&'a str),
+    /// `gradient:` 开头的规格。色标不足两个（无效渐变）时为 None：普通模式仍清除各段前景（16 色除外）但不做整行着色，
+    /// powerline 保留各元素前景
+    Gradient(Option<Vec<Rgb>>),
+}
+
+/// 一次渲染的颜色覆盖：设置值非空且不是 `none` 时生效
+#[derive(Debug, PartialEq)]
+pub struct Overrides<'a> {
+    pub fg: Option<FgOverride<'a>>,
+    pub bg: Option<&'a str>,
+}
+
+impl<'a> Overrides<'a> {
+    pub fn new(settings: &'a Settings) -> Self {
+        let active = |s: &'a Option<String>| fmt::truthy_str(s).filter(|v| *v != "none");
+        let fg = active(&settings.override_foreground_color).map(|o| {
+            if gradient::is_gradient_spec(Some(o)) {
+                FgOverride::Gradient(gradient::parse_gradient_spec(Some(o)))
+            } else {
+                FgOverride::Solid(o)
+            }
+        });
+        Overrides { fg, bg: active(&settings.override_background_color) }
+    }
+
+    /// 任一覆盖生效
+    pub fn any(&self) -> bool {
+        self.fg.is_some() || self.bg.is_some()
+    }
+
+    /// 有效前景渐变的色标
+    pub fn gradient(&self) -> Option<&[Rgb]> {
+        match &self.fg {
+            Some(FgOverride::Gradient(Some(stops))) => Some(stops),
+            _ => None,
+        }
+    }
+}
+
 /// 一次渲染使用的颜色环境：chalk 的 level 等于 settings.colorLevel
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
@@ -195,7 +275,8 @@ impl Colors {
     }
 
     /// colors.ts `applyColors(text, fg, bg, bold, colorLevel, dim)`
-    pub fn apply(&self, text: &str, fg: Option<&str>, bg: Option<&str>, bold: bool, dim: Option<Dim>) -> String {
+    pub fn apply(&self, text: &str, style: Style) -> String {
+        let Style { fg, bg, bold, dim } = style;
         let styled = if dim == Some(Dim::Parens) { apply_parens_dim(text, bold) } else { text.to_string() };
         let fg = fg.filter(|s| !s.is_empty());
         let bg = bg.filter(|s| !s.is_empty());
@@ -612,12 +693,47 @@ mod tests {
     #[test]
     fn apply_colors() {
         let c = Colors::new(2);
-        assert_eq!(c.apply("⚠ invalid config", Some("red"), None, false, None), "\x1b[38;5;160m⚠ invalid config\x1b[39m");
+        let fg = |fg| Style { fg: Some(fg), ..Style::default() };
+        assert_eq!(c.apply("⚠ invalid config", fg("red")), "\x1b[38;5;160m⚠ invalid config\x1b[39m");
         assert_eq!(
-            c.apply("x", Some("red"), Some("bgBlue"), true, Some(Dim::Bool(true))),
+            c.apply("x", Style { fg: Some("red"), bg: Some("bgBlue"), bold: true, dim: Some(Dim::Bool(true)) }),
             "\x1b[1m\x1b[2m\x1b[48;5;26m\x1b[38;5;160mx\x1b[39m\x1b[49m\x1b[22m"
         );
-        assert_eq!(c.apply("a (b) (c(d)) e", None, None, false, Some(Dim::Parens)), "a \x1b[2m(b)\x1b[22m (c\x1b[2m(d)\x1b[22m) e");
+        assert_eq!(
+            c.apply("a (b) (c(d)) e", Style { dim: Some(Dim::Parens), ..Style::default() }),
+            "a \x1b[2m(b)\x1b[22m (c\x1b[2m(d)\x1b[22m) e"
+        );
+        // 空串颜色无色；widget 渐变前景按字符着色
+        assert_eq!(c.apply("x", Style { fg: Some(""), bg: Some(""), ..Style::default() }), "x");
+        assert_eq!(c.apply("ab", fg("gradient:ff0000,0000ff")), "\x1b[38;5;196ma\x1b[38;5;21mb\x1b[39m");
+    }
+
+    #[test]
+    fn style_rules() {
+        use crate::claude::widgets::testing::item;
+        let missing = item(r#"{"type":"git-branch","bold":true,"backgroundColor":"bgRed"}"#);
+        let empty = item(r#"{"type":"git-branch","color":"","dim":"parens"}"#);
+        let separator = item(r#"{"type":"separator"}"#);
+        // `color ?? 默认色` 保留空串；`color || 默认色` 回退
+        assert_eq!(Style::widget(&missing), Style { fg: Some("magenta"), bg: Some("bgRed"), bold: true, dim: None });
+        assert_eq!(Style::widget(&empty).fg, Some(""));
+        assert_eq!(Style::inherited_from(&empty), Style { fg: Some("magenta"), bg: None, bold: false, dim: Some(Dim::Parens) });
+        assert_eq!(Style::inherited_from(&separator).fg, None);
+        assert_eq!(Style::separator_item(&separator).fg, Some("gray"));
+        assert_eq!(Style::padding(&missing), Style { bg: Some("bgRed"), ..Style::default() });
+    }
+
+    #[test]
+    fn overrides() {
+        let parse = |json: &str| crate::claude::settings::parse_settings(&serde_json::from_str(json).unwrap()).unwrap();
+        let s = parse(r#"{"overrideForegroundColor":"none","overrideBackgroundColor":""}"#);
+        assert_eq!(Overrides::new(&s), Overrides { fg: None, bg: None });
+        let s = parse(r#"{"overrideForegroundColor":"red","overrideBackgroundColor":"bgBlue"}"#);
+        assert_eq!(Overrides::new(&s), Overrides { fg: Some(FgOverride::Solid("red")), bg: Some("bgBlue") });
+        let s = parse(r#"{"overrideForegroundColor":"gradient:ff0000"}"#);
+        assert_eq!(Overrides::new(&s), Overrides { fg: Some(FgOverride::Gradient(None)), bg: None });
+        let s = parse(r#"{"overrideForegroundColor":"gradient:ff0000,0000ff"}"#);
+        assert_eq!(Overrides::new(&s).gradient().map(<[Rgb]>::len), Some(2));
     }
 
     #[test]

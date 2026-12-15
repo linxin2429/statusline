@@ -255,11 +255,11 @@ pub fn truncate_styled(text: &str, max_width: f64, ellipsis: bool) -> Cow<'_, st
     Cow::Owned(out)
 }
 
-/// max-width.tsx `applyMaxWidth(text, maxWidth)`：`maxWidth` 为真值且 > 0 时带省略号截断
-pub fn apply_max_width(text: &str, max_width: Option<f64>) -> String {
+/// max-width.tsx `applyMaxWidth(text, maxWidth)`：`maxWidth` 为真值且 > 0 时截断，`ellipsis` 决定是否加省略号
+pub fn apply_max_width(text: &str, max_width: Option<f64>, ellipsis: bool) -> Cow<'_, str> {
     match max_width {
-        Some(w) if w > 0.0 => truncate_styled(text, w, true).into_owned(),
-        _ => text.to_string(),
+        Some(w) if w > 0.0 => truncate_styled(text, w, ellipsis),
+        _ => Cow::Borrowed(text),
     }
 }
 
