@@ -4,8 +4,6 @@
 
 整行拼接、分隔符、颜色 ANSI 序列、`\xa0` 替换、padding、powerline、flex 等由渲染器负责，不在本文范围内；本文只规定每个 widget 的 `render()` 返回的字符串（或 `null`）。`render()` 返回 `null` 或 `""` 时，渲染器把它当作空内容处理。
 
-对照用例：`tests/ccstatusline/cases/04-context-*.json`（81 个）。
-
 ## 1. 公共约定
 
 ### 1.1 widget item 字段
@@ -495,25 +493,7 @@ return normalizeThinkingEffort(match?.[1]);
 - 可按需计算：只有配置里存在需要 `tokenMetrics`/思考力度的 widget 时才读 transcript（原版无条件读取，但输出不受影响；其他模块的 widget 如有需要另行判断）。
 - 终端宽度用 `/proc` + `ioctl` 代替 `ps`/`stty` 子进程（6.4）。
 
-## 9. 对照用例
-
-| 分组 | 覆盖 |
-| --- | --- |
-| `tokens-01`–`10` | stdin 总量、transcript 优先、stop_reason 过滤、sidechain/错误条目、坏行、文件不存在、旧格式、formatTokens 边界与舍入、负数、默认颜色、minimalistMode |
-| `cache-01`–`09` | 本轮/会话范围、`n/a`、全 0、hideWhenEmpty、百分比、`"TRUE"` 不生效、默认颜色 |
-| `length-01`–`07` | current_usage 对象/数字、百分比推导、transcript 回退、非整数 toString、缺字段、字符串数字 |
-| `window-01`–`07` | `[1m]`、`(1M context)`、`500K token context`、`1_000k`/`[1.5m]`、环境变量回退、优先级 |
-| `percentage-01`–`10` | inverse、超过 100、slider/slider-only、transcript 回退、toFixed 平局、slider 进位、默认颜色 |
-| `usable-01`–`05` | usable 比例、NaN、钳到 100、百分比推导、模型推断窗口 |
-| `bar-01`–`06` | 四种模式、rawValue、`formatTokens(…,0)`、超过窗口、模型推断、隐藏条件、Math.round |
-| `cost-01`–`05` | toFixed(2) 舍入、字符串数字、缺失、负数 |
-| `model-01`–`05` | 括号删除、仅 id、字符串模型、空 display_name、默认颜色 |
-| `misc-01`–`05` | output-style、version、terminal-width（`CCSTATUSLINE_WIDTH` 覆盖；`misc-04`、`misc-05` 依赖进程树，标记 volatile） |
-| `effort-01`–`12` | stdin、null、未知值、transcript 两种格式、ANSI、Set model 无 effort 的截断、设置文件、`CLAUDE_CONFIG_DIR`、损坏设置 |
-
-所有非 volatile 用例的 `env` 都设置了 `CCSTATUSLINE_WIDTH=200`，避免宽度探测受运行环境影响。
-
-## 10. 覆盖的 src 模块
+## 9. 覆盖的 src 模块
 
 - src/utils/context-window.ts
 - src/utils/model-context.ts
@@ -528,11 +508,10 @@ return normalizeThinkingEffort(match?.[1]);
 - src/widgets/shared/usage-display.ts（`makeSliderBar`、`SLIDER_WIDTH`）、src/utils/usage-windows.ts（仅 `makeUsageProgressBar`）
 - src/widgets/TokensInput.ts、TokensOutput.ts、TokensCached.ts、TokensTotal.ts、CacheHitRate.ts、CacheRead.ts、CacheWrite.ts、ContextLength.ts、ContextWindow.ts、ContextPercentage.ts、ContextPercentageUsable.ts、ContextBar.ts、SessionCost.ts、Model.ts、OutputStyle.ts、ThinkingEffort.ts、Version.ts、TerminalWidth.ts
 
-## 11. 仍不确定的点
+## 10. 仍不确定的点
 
 - transcript 中 `usage` 字段为非数字（字符串、布尔）时，JS `+=` 会产生字符串拼接等弱类型结果，本规格未复刻；Claude Code 实际只写数字。
 - `timestamp` 为非 ISO 字符串时 V8 的宽松日期解析规则未逐一复刻；只保证 ISO 8601 与数字毫秒。
 - 终端宽度探测中 `ps -o tty=` 对非常见设备（主设备号不是 pts/tty 的设备）的命名，与 `/proc` 方案的映射可能不同；未在真实多种终端上对比。
-- `CCSTATUSLINE_WIDTH` 未设置时的宽度依赖进程树和 `TERM`/`COLUMNS`，对照用例只能标记 volatile。
 - `gray` 默认色在 colorLevel 2 下不输出颜色序列（实测），原因属于渲染器颜色映射，需由渲染器规格确认。
-- `|x| >= 1e21` 时 `toFixed` 退化为指数形式字符串，只在极端费用或 token 值时出现，未做用例。
+- `|x| >= 1e21` 时 `toFixed` 退化为指数形式字符串，只在极端费用或 token 值时出现。

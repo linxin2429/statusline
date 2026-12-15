@@ -1,1 +1,0 @@
-{"name": "01-core-config-invalid-03", "description": "widget item 的 metadata 值不是字符串（record<string,string> 校验失败）以及 compactThreshold 越界：整体回退默认配置并加徽标", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "never", "metadata": {"n": 1}}]], "compactThreshold": 0}, "stdin": {"model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

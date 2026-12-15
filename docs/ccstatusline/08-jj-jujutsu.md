@@ -2,7 +2,7 @@
 
 本规格覆盖 ccstatusline-zh 2.2.25 中 8 个 Jujutsu（jj）widget、它们共用的 `src/utils/jj.ts`，以及对 bundle 中模块清单之外区域的扫描结果。扫描发现主入口 `src/ccstatusline.ts`（80352-80573 行）没有出现在模块清单里，它的渲染主流程写在第 7 节。
 
-除特别说明外，第 2-5 节的所有结论都用原版和对照用例验证过，jj 命令由假 `jj` 脚本提供（见第 8 节）。真实 jj 0.48.0 也跑过一遍，确认这 6 种模板/参数都能被接受，输出格式与第 2.4 节的描述一致。
+除特别说明外，第 2-5 节的所有结论都用原版验证过。真实 jj 0.48.0 也跑过一遍，确认这 6 种模板/参数都能被接受，输出格式与第 2.4 节的描述一致。
 
 ## 1. widget 一览
 
@@ -135,7 +135,7 @@ function getJjChangeCounts(context) {
 }
 ```
 
-- 在**整个** `diff --stat` 输出中找第一个匹配，不限于摘要行。文件名里含 `7 insertions` 时会先匹配到文件行（用例 `08-jj-changes-03`）。
+- 在**整个** `diff --stat` 输出中找第一个匹配，不限于摘要行。文件名里含 `7 insertions` 时会先匹配到文件行。
 - `\d` 只匹配 ASCII 0-9；`\s+` 是一个或多个 JS 空白（含制表符、换行）。
 - 命令失败时按空串解析，结果为 0。
 - 由 `jj-insertions`、`jj-deletions` 使用。`jj-changes` 用的是另一套解析（4.4）。
@@ -290,7 +290,7 @@ return description.length > 0 ? description : "(无描述)";
 ```
 
 - `allowEmpty = true`：空描述得到 `""`，显示 `(无描述)`，此时 `hideNoJj` 不隐藏。
-- 只去掉末尾空白，开头空白保留（用例 `08-jj-description-01`）。
+- 只去掉末尾空白，开头空白保留。
 
 ### 4.7 `jj-revision`
 
@@ -303,7 +303,6 @@ return hideNoJj ? null : "\uF1FA no jj";
 
 - 前缀固定为 U+F1FA 加空格，`character` 不生效。
 - 「无 JJ」分支不看 `rawValue`。
-- 真实 jj 中 change id 每次新建仓库都不同，对照用例只能用假 jj。
 
 ### 4.8 与渲染无关的方法
 
@@ -324,7 +323,7 @@ return hideNoJj ? null : "\uF1FA no jj";
 
 ## 6. 命令调用次数与内存
 
-`preRenderAllWidgets` 对每个 widget 只调用一次 `render()`（已用假 jj 的调用日志确认）。每个 jj widget 依次执行 2 个 jj 进程：`jj root` 和自身命令（jj-root-dir 是两次 `jj root`），全部串行、不缓存。一行放 8 个 jj widget 时会启动 16 个 jj 进程，其中 8 次 `jj root`、3 次 `jj diff --stat`。
+`preRenderAllWidgets` 对每个 widget 只调用一次 `render()`（已实测确认）。每个 jj widget 依次执行 2 个 jj 进程：`jj root` 和自身命令（jj-root-dir 是两次 `jj root`），全部串行、不缓存。一行放 8 个 jj widget 时会启动 16 个 jj 进程，其中 8 次 `jj root`、3 次 `jj diff --stat`。
 
 Rust 实现建议在一次渲染内按「cwd + 参数列表」缓存 `runJjArgs` 的结果，只保留 trimEnd 后的字符串。同一次渲染中这些命令针对同一个工作副本，输出不变，缓存后最多只需 6 个 jj 进程，输出与原版一致。子进程用 `std::process::Command`（Linux 上走 posix_spawn/vfork 路径，不复制父进程内存）；stdout 读入时以 1 MiB 为上限，超出即停止读取并按失败处理，避免大 diff 带来无界内存。
 
@@ -555,31 +554,7 @@ function countPowerlineStartCapSlots(widgets, preRenderedWidgets) {
 
 在 jj 模块之外没有其他代码引用 jj widget 或 `runJjArgs`，只有 `widget-manifest.ts` 中的注册项。
 
-## 9. 对照用例
-
-用例位于 `tests/ccstatusline/cases/08-jj-*.json`，共 34 个。
-
-所有用例都在 setup 中生成 `$WORK/bin/jj` 假脚本，并把 `env.PATH` 设为 `$WORK/bin:/usr/bin:/bin`，这样结果不依赖本机是否安装 jj。假脚本：
-
-- 只接受原版的 6 种精确参数列表（包括 workspace 模板中的真实换行），其他参数退出码 99；
-- 把 `pwd -P` 和参数追加到 `$WORK/fakejj/calls.log`，可用于核对 cwd 与调用次数；
-- 输出 `$WORK/fakejj/<key>` 文件的内容；文件不存在时退出码 1；存在 `<key>.pwd` 时输出当前目录。`key` 为 `root`、`bookmarks`、`workspace`、`diffstat`、`description`、`revision`。
-
-**对照脚本须知**：因为 `env.PATH` 不含 node 所在目录，对照脚本必须先用外层 PATH 解析出 `node` 和 Rust 可执行文件的绝对路径，再用用例的 env 启动它们。
-
-| 用例 | 覆盖点 |
-| --- | --- |
-| bookmarks-01..05 | 前缀、rawValue、`character` 覆盖与空串、空白拆分、不在仓库、hideNoJj、无书签、命令失败、只含空白的输出 |
-| workspace-01..03 | 首个非空行、`\r\n`、rawValue、`character`、不在仓库、命令失败 |
-| root-dir-01..08 | 取末段、末尾多斜杠、`/`、反斜杠、hideNoJj、cwd 优先级（cwd 为空白 → current_dir → project_dir）、cwd 不存在 |
-| changes-01..09 | 复数/单数摘要、文件名干扰（两种解析的差异）、命令失败、不在仓库、缺字段与末尾空行、多空白、maxBuffer 边界（1 MiB 正常 / 多 1 字节失败） |
-| description-01..04 | 首行与 trimEnd、空描述、命令失败、不在仓库 |
-| revision-01..03 | U+F1FA 前缀、rawValue、`character` 不生效、不在仓库、空输出 |
-| combined-01..02 | 一行内全部 widget 加分隔符、默认颜色、颜色/背景/粗体覆盖、`colorLevel: 1` |
-
-用例输出不依赖时间和网络，`volatile` 均为 `false`。
-
-## 10. 覆盖的 src 模块
+## 9. 覆盖的 src 模块
 
 - `src/utils/jj.ts`
 - `src/widgets/JjBookmarks.ts`
@@ -595,10 +570,10 @@ function countPowerlineStartCapSlots(widgets, preRenderedWidgets) {
 - `src/utils/powerline-theme-index.ts`
 - 引用：`resolveGitCwd`（`src/utils/git.ts`）、`formatSymbolPrefix`（`src/widgets/shared/symbol-override.tsx`）、`countPowerlineStartCapSlots`（`src/utils/renderer.ts`）
 
-## 11. 仍不确定的点
+## 10. 仍不确定的点
 
 - maxBuffer 边界在 Node 24 下实测（原版 shebang 为 `#!/usr/bin/env node`，当前 `statusLine.command` 为 `ccstatusline-zh`，即用 node 运行）。用 bun 运行原版时上限可能不同，不予考虑。
-- 超过 2^53 的行数会按 JS double 格式化，规格只给出推荐做法，没有用例。
+- 超过 2^53 的行数会按 JS double 格式化，规格只给出推荐做法。
 - 只验证了 jj 0.48.0。更早版本若不支持 `target.current_working_copy()` 或 `change_id.shortest()`，命令会失败并走「无 JJ」分支，Rust 版只要调用同样的命令就会得到同样结果。
-- 用户 jj 配置中设置 `ui.color = "always"` 时，jj 输出会带 ANSI 序列，原版会原样拼进 widget 文本。Rust 版继承环境、调用同样的命令即可保持一致，但没有用例。
+- 用户 jj 配置中设置 `ui.color = "always"` 时，jj 输出会带 ANSI 序列，原版会原样拼进 widget 文本。Rust 版继承环境、调用同样的命令即可保持一致。
 - 7.2 中 stderr 的具体文本（zod 错误消息、错误对象的打印格式）没有逐字节规定，Claude Code 不显示 stderr。

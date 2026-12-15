@@ -55,32 +55,33 @@ const fn latin(am: &'static str, pm: &'static str, weekdays: [&'static str; 7], 
 }
 
 const EN_WEEKDAYS: [&str; 7] = UTC_WEEKDAYS;
-const EN_US: Locale = Locale { na_abbr: true, ..latin("AM", "PM", EN_WEEKDAYS, "GMT") };
-const EN_CA: Locale = Locale { na_abbr: true, ..latin("a.m.", "p.m.", EN_WEEKDAYS, "GMT") };
-const EN_GB: Locale = latin("am", "pm", EN_WEEKDAYS, "GMT");
+// 用 static 保证每个 locale 只有一个地址，parse_locale 返回的引用可按地址比较
+static EN_US: Locale = Locale { na_abbr: true, ..latin("AM", "PM", EN_WEEKDAYS, "GMT") };
+static EN_CA: Locale = Locale { na_abbr: true, ..latin("a.m.", "p.m.", EN_WEEKDAYS, "GMT") };
+static EN_GB: Locale = latin("am", "pm", EN_WEEKDAYS, "GMT");
 const FR_WEEKDAYS: [&str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
-const FR: Locale = Locale { gmt: "UTC", minus: '\u{2212}', ..latin("AM", "PM", FR_WEEKDAYS, "UTC+0") };
-const FR_CA: Locale = Locale { gmt: "UTC", minus: '\u{2212}', ..latin("a.m.", "p.m.", FR_WEEKDAYS, "UTC+0") };
-const DE: Locale = latin("AM", "PM", ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"], "GMT+0");
+static FR: Locale = Locale { gmt: "UTC", minus: '\u{2212}', ..latin("AM", "PM", FR_WEEKDAYS, "UTC+0") };
+static FR_CA: Locale = Locale { gmt: "UTC", minus: '\u{2212}', ..latin("a.m.", "p.m.", FR_WEEKDAYS, "UTC+0") };
+static DE: Locale = latin("AM", "PM", ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"], "GMT+0");
 const ES_WEEKDAYS: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
-const ES: Locale = latin("a.\u{202f}m.", "p.\u{202f}m.", ES_WEEKDAYS, "GMT");
-const ES_MX: Locale = latin("a.m.", "p.m.", ES_WEEKDAYS, "GMT+0");
-const JA: Locale = Locale { h11: true, ..latin("午前", "午後", ["日", "月", "火", "水", "木", "金", "土"], "GMT+0") };
-const KO: Locale = latin("오전", "오후", ["일", "월", "화", "수", "목", "금", "토"], "GMT+0");
-const ZH_CN: Locale = latin("上午", "下午", ["周日", "周一", "周二", "周三", "周四", "周五", "周六"], "GMT+0");
-const ZH_TW: Locale =
+static ES: Locale = latin("a.\u{202f}m.", "p.\u{202f}m.", ES_WEEKDAYS, "GMT");
+static ES_MX: Locale = latin("a.m.", "p.m.", ES_WEEKDAYS, "GMT+0");
+static JA: Locale = Locale { h11: true, ..latin("午前", "午後", ["日", "月", "火", "水", "木", "金", "土"], "GMT+0") };
+static KO: Locale = latin("오전", "오후", ["일", "월", "화", "수", "목", "금", "토"], "GMT+0");
+static ZH_CN: Locale = latin("上午", "下午", ["周日", "周一", "周二", "周三", "周四", "周五", "周六"], "GMT+0");
+static ZH_TW: Locale =
     Locale { na_abbr: true, ..latin("上午", "下午", ["週日", "週一", "週二", "週三", "週四", "週五", "週六"], "GMT") };
-const PT_BR: Locale = latin("AM", "PM", ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."], "GMT+0");
-const PT_PT: Locale = latin("a.m.", "p.m.", ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"], "GMT+0");
-const IT: Locale = latin("AM", "PM", ["dom", "lun", "mar", "mer", "gio", "ven", "sab"], "GMT+0");
-const NL: Locale = Locale { na_abbr: true, ..latin("a.m.", "p.m.", ["zo", "ma", "di", "wo", "do", "vr", "za"], "GMT") };
-const SV: Locale = Locale { minus: '\u{2212}', ..latin("fm", "em", ["sön", "mån", "tis", "ons", "tors", "fre", "lör"], "GMT") };
-const PL: Locale = latin("AM", "PM", ["niedz.", "pon.", "wt.", "śr.", "czw.", "pt.", "sob."], "GMT+0");
-const RU: Locale = latin("AM", "PM", ["вс", "пн", "вт", "ср", "чт", "пт", "сб"], "GMT+0");
-const HI: Locale = latin("am", "pm", ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"], "GMT+0");
+static PT_BR: Locale = latin("AM", "PM", ["dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "sáb."], "GMT+0");
+static PT_PT: Locale = latin("a.m.", "p.m.", ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"], "GMT+0");
+static IT: Locale = latin("AM", "PM", ["dom", "lun", "mar", "mer", "gio", "ven", "sab"], "GMT+0");
+static NL: Locale = Locale { na_abbr: true, ..latin("a.m.", "p.m.", ["zo", "ma", "di", "wo", "do", "vr", "za"], "GMT") };
+static SV: Locale = Locale { minus: '\u{2212}', ..latin("fm", "em", ["sön", "mån", "tis", "ons", "tors", "fre", "lör"], "GMT") };
+static PL: Locale = latin("AM", "PM", ["niedz.", "pon.", "wt.", "śr.", "czw.", "pt.", "sob."], "GMT+0");
+static RU: Locale = latin("AM", "PM", ["вс", "пн", "вт", "ср", "чт", "пт", "сб"], "GMT+0");
+static HI: Locale = latin("am", "pm", ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"], "GMT+0");
 const AR_WEEKDAYS: [&str; 7] = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-const AR: Locale = Locale { gmt: "غرينتش", ..latin("ص", "م", AR_WEEKDAYS, "غرينتش+0") };
-const AR_SA: Locale = Locale { arab_digits: true, ..AR };
+static AR: Locale = Locale { gmt: "غرينتش", ..latin("ص", "م", AR_WEEKDAYS, "غرينتش+0") };
+static AR_SA: Locale = Locale { arab_digits: true, ..AR };
 
 /// BCP 47 标签：语法不合法时为 None（原版抛 RangeError 后改用 en-US）；不认识的语言按 en-US
 fn parse_locale(tag: &str) -> Option<&'static Locale> {

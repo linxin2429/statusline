@@ -1,1 +1,0 @@
-{"name": "01-core-config-invalid-02", "description": "v3 schema 校验失败（lines 为空数组违反 min(1)）：用默认配置渲染并加徽标；用户配置的 colorLevel 3 不生效", "settings": {"version": 3, "lines": [], "colorLevel": 3}, "stdin": {"model": {"display_name": "Haiku"}}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

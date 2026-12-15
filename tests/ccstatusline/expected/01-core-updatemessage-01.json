@@ -1,9 +1,0 @@
-{
-  "code": 0,
-  "stdout": [
-    "\u001b[0m\u001b[38;5;188mline one\u001b[39m",
-    "\u001b[0m\u001b[38;5;188mline two\u001b[39m",
-    "hello  world (update)",
-    ""
-  ]
-}

@@ -56,7 +56,7 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 
 状态栏的内容由配置文件 `~/.config/ccstatusline/settings.json` 控制，格式与 ccstatusline-zh 2.2.25 相同，支持全部 widget 及其选项、powerline、flex 模式、颜色级别、渐变和多行。可以用 `npx ccstatusline-zh` 的界面编辑这份配置，也可以直接改 JSON。用 `--config <路径>` 可指定其他配置文件。
 
-旧版本配置只在内存中迁移，不写回文件。与原版的已知差异见 `tests/ccstatusline/deviations.txt`。
+旧版本配置只在内存中迁移，不写回文件。
 
 - Git 和 transcript 缓存放在 `~/.cache/statusline/`。远程 URL 仅在渲染时解析，不写入磁盘缓存。访问旧 Git 缓存时会重写该文件。Git 查询或活动块扫描失败会向 stderr 报告错误并非零退出。
 - PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR，查询失败时显示不可用。查询结果和失败状态均保留 30 秒。
@@ -79,40 +79,22 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 
 ```sh
 # 单元测试（含与 tiktoken 0.12.0 的逐 token 对照）与静态检查
-cargo test --release
-cargo clippy --release --all-targets
+# fast 配置与 release 优化级别相同，但关闭 LTO、启用增量编译，改代码后几秒即可重新编译
+cargo test --profile fast
+cargo clippy --profile fast --all-targets
 cargo fmt --check
 
 # Claude Code 隔离回归测试，使用临时仓库与模拟命令
 cargo build --release
 python3 -B -m unittest -v regression_test
 
-# Claude Code 对照测试，候选程序默认为 release 产物
-python3 scripts/compare_ccstatusline.py                  # 在线：与原版比较，需要 node 和全局安装的 ccstatusline-zh
-python3 scripts/compare_ccstatusline.py --offline        # 离线：与录制的 golden 文件比较
-python3 scripts/compare_ccstatusline.py --only 03-git --show
-python3 scripts/compare_ccstatusline.py --record         # 运行原版，重新录制 expected/
-python3 scripts/compare_ccstatusline.py --accept         # 运行本程序，重新录制登记用例的 accepted/
-
 # Codex：隔离环境中的端到端测试，需要 PATH 中的 codex，真实 TUI 用例需要 tmux
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -EsB -m unittest -v integration_test
 ```
 
-对照脚本的用例在 `tests/ccstatusline/cases/`，原版的输出（stdout 与退出码）录制在 `expected/`。`deviations.txt` 登记的已知差异用例另有本程序认可的输出 `accepted/`，本程序必须与它逐字节一致；改动登记用例的行为后用 `--accept` 重新录制，并审阅 diff。在线模式以原版实时输出为参照，离线模式以 `expected/` 为参照，结果为：
-
-| 结果 | 含义 |
-| --- | --- |
-| PASS | 与参照一致 |
-| DEVIATION | 登记用例，与认可输出一致 |
-| STALE | 登记用例已与参照一致，应删除登记和认可输出 |
-| FAIL | 未登记用例与参照不同，或登记用例与认可输出不同，打印差异 |
-| VOLATILE | 依赖当前时间或运行环境，不录制、不比较，打印输出供人工核对 |
-| GOLDEN | 仅在线模式：原版输出与 `expected/` 不同，原版环境变化或录制过期 |
-| ERROR | 执行环境、用例或启动出错，跳过相关比较与录制 |
-
-有 FAIL、STALE、GOLDEN 或 ERROR 时退出码非 0。对照脚本需要可用的 systemd 用户实例，每次运行先自检，再由监督进程单独报告被测程序的退出码。用例运行在固定目录 `/tmp/ccsl-compare`，同一时间只能运行一个对照。集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
+回归测试和集成测试默认使用 release 产物，可用 `STATUSLINE` 环境变量指定其他可执行文件。
 
 `scripts/tokenizer_fixture.py` 用 tiktoken 重新生成 `tests/tokenizer/` 下的分词对照数据。
 
-`scripts/measure_memory.py` 测量 Rust 版与原实现的内存（`.venv/bin/python -EsB scripts/measure_memory.py`），需要上面两项测试的全部依赖，结果记录在 `docs/plans/0006-rust-statusline.md`。
+`scripts/measure_memory.py` 测量 Rust 版与原实现的内存（`.venv/bin/python -EsB scripts/measure_memory.py`），需要集成测试的全部依赖，测 Claude Code 部分还需要 node 和全局安装的 ccstatusline-zh，结果记录在 `docs/plans/0006-rust-statusline.md`。

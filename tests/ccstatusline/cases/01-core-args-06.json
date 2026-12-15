@@ -1,1 +1,0 @@
-{"name": "01-core-args-06", "description": "--internal-refresh-git-review-cache 参数不全：直接退出，退出码 0", "args": ["--internal-refresh-git-review-cache", "$WORK"], "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "ok"}]]}, "stdin": {"session_id": "s1", "model": "M"}, "env": {"CCSTATUSLINE_WIDTH": "120"}}

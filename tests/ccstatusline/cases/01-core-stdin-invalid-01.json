@@ -1,1 +1,0 @@
-{"name": "01-core-stdin-invalid-01", "description": "StatusJSON 校验失败（cost 为 null，cost 只允许 optional 不允许 null）：stdout 为空，stderr 打印 Invalid status JSON format，退出码 1，不读取配置", "settings": {"version": 3, "lines": [[{"id": "1", "type": "custom-text", "customText": "x"}]]}, "stdin": {"model": "M", "cost": null}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

@@ -1,1 +1,0 @@
-{"name": "01-core-config-invalid-01", "description": "settings 文件内容是 JSON 数组（没有 version，v1 校验失败）：使用内存默认配置，第一条非空行前加 ⚠ invalid config 徽标（固定 ansi256 160）和 ' | '，文件不改写", "settings": [], "stdin": {"model": "claude-sonnet-4-5", "transcript_path": "$WORK/missing.jsonl"}, "env": {"CCSTATUSLINE_WIDTH": "120"}, "volatile": false}

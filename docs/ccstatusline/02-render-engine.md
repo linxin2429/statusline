@@ -57,7 +57,7 @@ zod 解析后的值（缺省值已填充）。
 | 字段 | 说明 |
 | --- | --- |
 | `type` | `"separator"`、`"flex-separator"` 由渲染器处理；其他交给 widget 注册表（`git-pr` 是 `git-review` 的别名）。未知类型渲染为空串 |
-| `color` | 前景色。缺失时用 widget 的 `getDefaultColor()`。**空串 `""` 不回退**，表示无前景色（用例 `colors-05`）。Rust 必须区分“缺失”和“空串” |
+| `color` | 前景色。缺失时用 widget 的 `getDefaultColor()`。**空串 `""` 不回退**，表示无前景色。Rust 必须区分“缺失”和“空串” |
 | `backgroundColor` | 背景色，同样按真值判断 |
 | `bold` | bool；`settings.globalBold` 为真时视为 true |
 | `dim` | `true` 或 `"parens"`；`"parens"` 只把圆括号片段变暗（§3.5） |
@@ -100,7 +100,7 @@ function getColorLevelString(level) {
 }
 ```
 
-chalk 的 `level` 等于 `settings.colorLevel`。chalk 在 `level <= 0` 时不输出任何样式（`applyStyle` 直接返回原串）。因此 **colorLevel 0 与 1 使用同一套 ansi16 映射，但 level 0 时所有“命名颜色”都得到空序列**；`ansi256:N`、`hex:RRGGBB`、渐变不经过 chalk，level 0 仍照常输出（用例 `colors-01`）。
+chalk 的 `level` 等于 `settings.colorLevel`。chalk 在 `level <= 0` 时不输出任何样式（`applyStyle` 直接返回原串）。因此 **colorLevel 0 与 1 使用同一套 ansi16 映射，但 level 0 时所有“命名颜色”都得到空序列**；`ansi256:N`、`hex:RRGGBB`、渐变不经过 chalk，level 0 仍照常输出。
 
 ### 3.2 `getColorAnsiCode(colorName, colorLevel, isBackground)`
 
@@ -134,7 +134,7 @@ chalk 的 `level` 等于 `settings.colorLevel`。chalk 在 `level <= 0` 时不�
 
 序列格式：ansi16 `\x1b[{n}m`；ansi256 `\x1b[38;5;{n}m`（`bg*` 名为 `\x1b[48;5;{n}m`）；truecolor `\x1b[38;2;r;g;bm`（`bg*` 为 `48;2`）。
 
-**前景名与背景名决定序列种类，`isBackground` 参数对命名颜色不起作用**：`getColorAnsiCode("red", lvl, true)` 返回前景序列，`getColorAnsiCode("bgRed", lvl, false)` 返回背景序列。渲染器只会把前景名用于前景、背景名用于背景（经 `bgToFg` 转换），但用户把 `backgroundColor` 写成前景名（如 `"red"`）时会在“背景”位置输出前景序列，后缀仍是 `\x1b[49m`（用例 `colors-05` 的 `i`）。
+**前景名与背景名决定序列种类，`isBackground` 参数对命名颜色不起作用**：`getColorAnsiCode("red", lvl, true)` 返回前景序列，`getColorAnsiCode("bgRed", lvl, false)` 返回背景序列。渲染器只会把前景名用于前景、背景名用于背景（经 `bgToFg` 转换），但用户把 `backgroundColor` 写成前景名（如 `"red"`）时会在“背景”位置输出前景序列，后缀仍是 `\x1b[49m`。
 
 ### 3.3 `bgToFg(colorName)`
 
@@ -168,7 +168,7 @@ if (fg) {
 return prefix + styledText + suffix;
 ```
 
-结果形如 `[1m][2m][bg][fg]文本[39m][49m][22m]`。渐变前景即使文本全是空白也会追加 `\x1b[39m`（用例 `gradient-02` 最后一行）。
+结果形如 `[1m][2m][bg][fg]文本[39m][49m][22m]`。渐变前景即使文本全是空白也会追加 `\x1b[39m`。
 
 ### 3.5 `applyParensDim(text, bold)`
 
@@ -397,7 +397,7 @@ if (openOsc8) out += openOsc8 === "bel" ? "\x1b]8;;\x07" : "\x1b]8;;\x1b\\";
 return out + ellipsis;
 ```
 
-- 截断点之前的所有转义序列（包括紧跟在最后一个保留簇之后、截断簇之前的序列）都保留；截断点之后的全部丢弃，**不补 `\x1b[39m`/`\x1b[49m`/`\x1b[0m`**（用例 `truncate-*`、`powerline-08`）。
+- 截断点之前的所有转义序列（包括紧跟在最后一个保留簇之后、截断簇之前的序列）都保留；截断点之后的全部丢弃，**不补 `\x1b[39m`/`\x1b[49m`/`\x1b[0m`**。
 - 簇不跨越转义序列：簇在下一个转义序列前截止。
 - 打开的 OSC 8 链接在截断后补关闭序列，结束符与打开时一致。
 
@@ -497,7 +497,7 @@ if (settings.overrideBackgroundColor && settings.overrideBackgroundColor !== "no
 return applyColors(text, fgColor, bgColor, settings.globalBold || bold, colorLevel, dim);
 ```
 
-无效渐变（如 `gradient:ff0000`）在 ansi256/truecolor 下同样清空前景，且 §8.5 不会着色，整行无前景色（用例 `gradient-10`）。
+无效渐变（如 `gradient:ff0000`）在 ansi256/truecolor 下同样清空前景，且 §8.5 不会着色，整行无前景色。
 
 ### 8.2 元素列表
 
@@ -550,7 +550,7 @@ elements.forEach((elem, index) => {
 
 要点：
 
-- 自动分隔符也会插在 separator 元素前后（同时有 `defaultSeparator` 和 separator widget 时会出现连续分隔符，用例 `separator-02`）。
+- 自动分隔符也会插在 separator 元素前后（同时有 `defaultSeparator` 和 separator widget 时会出现连续分隔符）。
 - “前一个元素 merge”只看 `prev.widget.merge` 的真值，不检查后面是否有内容；前一个元素是 separator 时看的是 separator item 的 `merge`。
 - `omitLead` 只看前一个元素是否 `no-padding`（不论前一个是什么类型）；`omitTrail` 要求后一个元素存在且不是 separator/flex。
 - 有背景或有任一覆盖色时 padding 用 `applyColorsWithOverride(pad, undefined, widgetBg)`：fg 覆盖（非渐变）会给 padding 加前景序列，bg 覆盖替换背景；在 colorLevel 0 下命名色为空序列，padding 原样。
@@ -574,14 +574,14 @@ if (maxWidth && maxWidth > 0 && getVisibleWidth(line) > maxWidth) line = truncat
 line = maybeApplyForegroundGradient(line);               // §8.5
 ```
 
-- 切分按**元素值**比较：任何最终内容恰好是 `"FLEX"` 的元素都会被当作 flex 位置，例如 colorLevel 0 下无样式的 custom-text `FLEX`（用例 `flex-12`）。只有 `hasFlex` 为真（存在 flex-separator）时才切分。
-- `tw` 为负（如 full-minus-40 且宽度 < 40）：flex 宽度为 0，且不截断（用例 `flex-03`）。
-- `tw` 为 0（如 full 且宽度 6）：走 `!tw` 分支显示灰色 ` | `，不截断（用例 `flex-11`）。
-- 宽度探测失败（`detected` 为 null）：同上（用例 `flex-08`）。
+- 切分按**元素值**比较：任何最终内容恰好是 `"FLEX"` 的元素都会被当作 flex 位置，例如 colorLevel 0 下无样式的 custom-text `FLEX`。只有 `hasFlex` 为真（存在 flex-separator）时才切分。
+- `tw` 为负（如 full-minus-40 且宽度 < 40）：flex 宽度为 0，且不截断。
+- `tw` 为 0（如 full 且宽度 6）：走 `!tw` 分支显示灰色 ` | `，不截断。
+- 宽度探测失败（`detected` 为 null）：同上。
 
 ### 8.5 整行前景渐变 `maybeApplyForegroundGradient`
 
-`stops = parseGradientSpec(settings.overrideForegroundColor)`；有效时 `applyLineGradient(line, stops, colorLevel)`（§4.4），否则原样。它在截断之后执行，省略号也参与着色（用例 `gradient-07`）。整行所有可见簇（含分隔符、padding、flex 空格）按列着色；ansi16 时不变。
+`stops = parseGradientSpec(settings.overrideForegroundColor)`；有效时 `applyLineGradient(line, stops, colorLevel)`（§4.4），否则原样。它在截断之后执行，省略号也参与着色。整行所有可见簇（含分隔符、padding、flex 空格）按列着色；ansi16 时不变。
 
 ## 9. powerline 模式 `renderPowerlineStatusLine`
 
@@ -721,8 +721,8 @@ if (cap && !(flexAfter[last] > 0)) {
 要点：
 
 - 元素内容的输出顺序固定为 `[1m][2m][fg][bg]内容[49m][39m]`，与普通模式（bg 在 fg 前）不同。`el.fg` 为空串或解析为空序列时不输出。
-- `preserve` 元素不输出 bold/dim/前景，但输出背景序列，结尾用 `\x1b[0m`；它的 `bold` 仍会触发分隔符后的 `\x1b[22m`（用例 `powerline-12`）。
-- `gradWidth > 1` 时前景由渐变按跨元素连续的列号着色（分隔符、端帽、preserve 元素不计列、不着色）；`gradWidth <= 1` 时退回输出 `el.fg`（用例 `gradient-09` 第二行）。widget 自身 color 为渐变时，`getColorAnsiCode` 取第一个色标（用例 `gradient-12`）。
+- `preserve` 元素不输出 bold/dim/前景，但输出背景序列，结尾用 `\x1b[0m`；它的 `bold` 仍会触发分隔符后的 `\x1b[22m`。
+- `gradWidth > 1` 时前景由渐变按跨元素连续的列号着色（分隔符、端帽、preserve 元素不计列、不着色）；`gradWidth <= 1` 时退回输出 `el.fg`。widget 自身 color 为渐变时，`getColorAnsiCode` 取第一个色标。
 
 分隔符着色 `separatorOutput(el, next, sep, invert)`，`same = el.bg && next.bg && el.bg === next.bg`，`F(x)` 表示 `getColorAnsiCode(x, lvl, false)`，`B(x)` 表示 `getColorAnsiCode(x, lvl, true)`：
 
@@ -734,7 +734,7 @@ if (cap && !(flexAfter[last] > 0)) {
 | 只有右侧 bg | `F(bgToFg(next.bg)) + sep + "\x1b[39m"` | 同左 |
 | 都没有 | `sep` | `sep` |
 
-`F(...)` 为空序列时 `"\x1b[39m"` 等后缀仍照常输出（用例 `theme-11`）。
+`F(...)` 为空序列时 `"\x1b[39m"` 等后缀仍照常输出。
 
 ### 9.6 flex 展开与截断
 
@@ -868,40 +868,14 @@ Rust 可以更省：
 - 只在 `powerline.enabled && autoAlign` 时计算 maxWidths（输出不受影响）；预渲染结果每个 item 一个 `String`，按行释放不可行（autoAlign 需要全部行），但可在完成列宽后逐行渲染、输出、丢弃中间串。
 - 输出整体写入一个 `Vec<u8>`，最后一次 `write_all`，避免逐行 flush。
 
-## 15. 对照运行
-
-用例在 `tests/ccstatusline/cases/02-render-*.json`。运行器约定（除任务给定格式外的补充）：
-
-- 原版沿父进程链查 TTY，运行器自身若有控制终端（例如在交互终端或 Claude Code 中运行）会探测到真实宽度。未设置 `CCSTATUSLINE_WIDTH` 的用例（`flex-08`、`flex-09`、`powerline-06`）要求被测进程的祖先链上没有 TTY。`scripts/compare_ccstatusline.py` 用 `systemd-run --user --pipe` 启动被测程序，满足这一点；该脚本在只给 `COLUMNS` 时会补上同值的 `CCSTATUSLINE_WIDTH`，所以 `flex-09` 只设 `TERM=xterm`（不设 `COLUMNS`）来覆盖 `tput cols` 回退（得到 terminfo 的 80）。
-- 其余用例都设置了 `CCSTATUSLINE_WIDTH`。`main-01`、`main-02` 使用默认配置，依赖 `$WORK` 不在 git 仓库中（默认第一行含 git-branch、git-changes）。`main-02` 的 `settings` 是字符串，按原样写入配置文件。`truncate-10`、`powerline-12`、`powerline-13` 通过 `custom-command` 执行 `printf`。
-- 全部 88 个用例已用原版实际运行，并用 `compare_ccstatusline.py` 以原版对原版跑过（88 PASS），确认输出确定。
-
-| 用例组 | 覆盖 |
-| --- | --- |
-| `colors-01..04` | 四个颜色级别下全部命名前景/背景、hex/ansi256、bold、dim、dim=parens |
-| `colors-05` | 无效颜色、gray、空串 color、未知 widget |
-| `colors-06` | globalBold |
-| `gradient-01..03` | widget 渐变在三个级别下（预设、分隔符、空白、单色标/无效色标、CJK/emoji、dim=parens） |
-| `gradient-04..07` | 整行渐变覆盖（truecolor、ansi256+bg 覆盖、ansi16 无效、截断后着色） |
-| `gradient-08..12` | powerline 渐变覆盖、宽度 ≤1、无效渐变覆盖、widget 渐变色在 powerline |
-| `override-01..03` | 命名色覆盖、`none`、powerline 中覆盖与忽略背景覆盖 |
-| `separator-01..08` | separator widget 各种字符与跳过/弹出、defaultSeparator 各值、inheritSeparatorColors |
-| `padding-01..03` | 三种 padding 边、merge/no-padding、level 0 |
-| `flex-01..12` | 三种 flexMode、full-until-compact 两侧与计算来源、无宽度、tput 回退（`TERM=xterm` → 80）、`45px`、有效宽度 0、`"FLEX"` 文本 |
-| `truncate-01..09` | 有效宽度 14 到 1 的逐行截断（CJK、全角/半角、emoji 簇、组合字符、零宽、OSC 8 两种结束符） |
-| `truncate-10` | preserveColors 的渲染器截断 |
-| `powerline-01..15` | 分隔符着色两种模式、轮换、空数组、端帽与 flex、无宽度/负宽度、截断、多行序号与 autoAlign、merge、preserveColors、dim/bold 复位、默认分隔符 |
-| `theme-01..12` | 10 个主题各一个级别、custom、未知主题 |
-| `main-01..07` | 配置错误徽标（schema 无效、JSON 无效）、空白行跳过与 NBSP、updatemessage、minimalistMode、全空输出、powerline 空行 |
-
-## 16. 覆盖的 src 模块
+## 15. 覆盖的 src 模块
 
 `src/utils/renderer.ts`、`src/utils/powerline.ts`、`src/utils/powerline-settings.ts`、`src/utils/powerline-theme-index.ts`、`src/utils/separator-index.ts`、`src/utils/color-sanitize.ts`、`src/utils/colors.ts`、`src/utils/ansi.ts`、`src/utils/gradient.ts`、`src/utils/hyperlink.ts`、`src/utils/terminal.ts`、`src/utils/input-guards.ts`、`src/widgets/shared/max-width.tsx`、`src/widgets/shared/symbol-override.tsx`、`src/widgets/shared/raw-or-labeled.ts`、`src/widgets/shared/metadata.ts`、`src/widgets/shared/editor-display.ts`、`src/types/ColorLevel.ts`、`src/types/PowerlineConfig.ts`（缺省值），以及 bundle 中的 chalk 5（`node_modules/chalk/source`）、string-width、get-east-asian-width、emoji-regex、strip-ansi/ansi-regex。
 
-## 17. 仍不确定的点
+## 16. 仍不确定的点
 
-- 渐变颜色依赖 `Math.cbrt` 与 `**`（V8 的 fdlibm 移植实现）。Rust 的 `f64::cbrt`/`powf`（glibc）在最后一位上可能不同，极少数情况下 `Math.round` 结果差 1。用例覆盖了常见值；实现后建议用 node 对 `sampleGradient` 做大规模随机对照，必要时改用与 V8 相同算法的 fdlibm 移植。
+- 渐变颜色依赖 `Math.cbrt` 与 `**`（V8 的 fdlibm 移植实现）。Rust 的 `f64::cbrt`/`powf`（glibc）在最后一位上可能不同，极少数情况下 `Math.round` 结果差 1。实现后建议用 node 对 `sampleGradient` 做大规模随机对照，必要时改用与 V8 相同算法的 fdlibm 移植。
 - Unicode 版本：原版宽度依赖 node 24.19（ICU 78.3，Unicode 17.0）的 `\p{...}` 和 `Intl.Segmenter`。用户若用不同 node 版本运行原版，结果可能不同；Rust 以 node 24.19 生成的表为准。`unicode-segmentation` 的 Unicode 版本若低于 17，仅新增码点的字形切分可能不同。
 - 孤立代理项：JS 字符串可含孤立代理（stdin JSON 的 `"\ud800"`），原版宽度规则对它有专门分支；Rust 的 `serde_json` 默认拒绝这类输入。属于 stdin 解析范围（01），本文未定义。
-- `ESC` 后紧跟辅助平面字符时，原版按 UTF-16 只吞高代理（§5.1）。正常输入不会出现，未做对照。
+- `ESC` 后紧跟辅助平面字符时，原版按 UTF-16 只吞高代理（§5.1）。正常输入不会出现。
 - 未覆盖 `ps` 输出非 `pts/N` 的终端（`tty1`、串口等）的设备名解析；按 `/dev` 设备号查找应与 ps 一致，未实测。
