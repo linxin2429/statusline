@@ -54,7 +54,7 @@ fn listen(script: Script, working: bool, version: &str, timing: Timing, lease: f
     let handle = thread::spawn(move || daemon(daemon_shared, server, script));
     let ws = handshake(client, timing.write_timeout).unwrap();
     let mut session = Session::new(&shared, ws, working);
-    let result = session.listen(&json!(version));
+    let result = session.listen(version);
     let joined = session.joined;
     session.close();
     drop(session);
@@ -90,12 +90,12 @@ fn missing_daemon_keeps_state_label() {
     for socket in [temp.join("missing.sock"), refused] {
         let mut observer = Observer::new("a".into());
         for _ in 0..2 {
-            run(&observer.shared, &socket, true, &json!("1"));
+            run(&observer.shared, &socket, true, "1");
         }
         assert!(!observer.shared.error.load(Ordering::Relaxed));
         assert!(observer.shared.retry_at.get() > now());
         assert_eq!(observer.shared.notes(), ["未连接共享 App Server"]);
-        assert_eq!(observer.sample(&socket, true, &json!("1"), now()), Live::Idle);
+        assert_eq!(observer.sample(&socket, true, "1", now()), Live::Idle);
     }
 }
 
@@ -103,7 +103,7 @@ fn missing_daemon_keeps_state_label() {
 fn connect_failure() {
     let observer = Observer::new("a".into());
     for _ in 0..2 {
-        run(&observer.shared, Path::new("/etc/passwd/x"), true, &json!("1"));
+        run(&observer.shared, Path::new("/etc/passwd/x"), true, "1");
     }
     assert!(observer.shared.error.load(Ordering::Relaxed));
     assert_eq!(observer.shared.notes(), ["连接中断 IO NotADirectory"]);
@@ -122,7 +122,7 @@ fn session_failure_releases_state() {
         let (stream, _) = listener.accept().unwrap();
         daemon(shared, stream, Script::new(vec![], vec![("initialize", vec![failure(-1)])]))
     });
-    run(&observer.shared, &socket, true, &json!("1"));
+    run(&observer.shared, &socket, true, "1");
     handle.join().unwrap();
     assert!(observer.shared.error.load(Ordering::Relaxed));
     assert!(observer.shared.window().text().is_empty());
@@ -336,7 +336,7 @@ fn stalled_daemon_fails_by_write_timeout() {
     while io::Write::write(&mut ws.get_ref(), &[0; 65536]).is_ok() {}
     ws.get_ref().set_nonblocking(false).unwrap();
     let started = Instant::now();
-    assert_eq!(observe(&shared, ws, false, &json!("1")), Outcome::Done);
+    assert_eq!(observe(&shared, ws, false, "1"), Outcome::Done);
     assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     assert!(shared.error.load(Ordering::Relaxed));
     assert!(shared.retry_at.get() > now());
@@ -387,7 +387,7 @@ fn recycled_connection_resumes_subscription() {
         .stop(|sent, _| sent.iter().any(|m| m["method"] == "thread/resume"));
         (before, daemon(shared, second, script))
     });
-    run(&observer.shared, &socket, false, &json!("1"));
+    run(&observer.shared, &socket, false, "1");
     let (before, after) = handle.join().unwrap();
     assert_eq!(before.methods(), ["initialize", "initialized", "thread/resume"]);
     assert_eq!(&after.methods()[..4], ["initialize", "initialized", "thread/read", "thread/resume"]);

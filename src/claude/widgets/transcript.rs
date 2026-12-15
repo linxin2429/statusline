@@ -3,13 +3,16 @@
 //
 // 主 transcript 一次流式扫描同时得到 token、首末时间戳、速度、压缩次数和子代理引用，扫描状态按文件增量缓存
 // （见 transcript/scan.rs），每次只解析新增的行。cache-timer 从文件末尾向前读到决定性的记录为止。
+//
+// Codex 模式没有 Claude transcript：token 统计来自 `codex.tokens`，output-speed 显示 `codex.rate`，
+// 其余 widget 与 5 小时块不读取任何文件、不显示。
 
 mod blocks;
 mod entry;
 mod jsonl;
 mod scan;
 
-use crate::claude::context::{RenderContext, RenderError, lazy};
+use crate::claude::context::{CodexRate, CodexTokens, RenderContext, RenderError, lazy};
 use crate::claude::fmt;
 use crate::claude::paths;
 use crate::claude::settings::Item;
@@ -51,7 +54,7 @@ pub struct TokenMetrics {
     pub cached_tokens: f64,
     pub cache_read_tokens: f64,
     pub cache_creation_tokens: f64,
-    /// input + output + cached
+    /// input + output + cached；Codex 为全部输入减去缓存读取再加输出，与 Codex 的已用 token 一致
     pub total_tokens: f64,
     /// 最近一条主链消息的 input + cache_read + cache_creation
     pub context_length: f64,
@@ -113,6 +116,13 @@ pub struct State {
 }
 
 pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<String>, RenderError> {
+    if let Some(codex) = ctx.codex() {
+        return Ok(match kind {
+            Kind::OutputSpeed => codex_rate(item, &codex.rate),
+            // 速度、时长、压缩次数与缓存计时都来自 Claude transcript
+            _ => None,
+        });
+    }
     Ok(match kind {
         Kind::InputSpeed => speed_widget(item, ctx, "输入: ", |m| m.input_tokens),
         Kind::OutputSpeed => speed_widget(item, ctx, "输出: ", |m| m.output_tokens),
@@ -123,17 +133,41 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
     })
 }
 
-fn main_state<'c>(ctx: &'c RenderContext) -> Option<&'c MainState> {
-    ctx.widgets.transcript.main.get_or_init(|| scan::scan(Path::new(ctx.data.transcript_path()?), &ctx.cache_dir)).as_ref()
+/// Claude transcript 的路径；Codex 模式没有
+fn transcript_path<'c>(ctx: &'c RenderContext) -> Option<&'c str> {
+    if ctx.codex().is_some() { None } else { ctx.data.transcript_path() }
 }
 
-/// 主会话 token 统计；stdin 没有 transcript_path 时为 None，文件不存在或无法读取时全为 0
+fn main_state<'c>(ctx: &'c RenderContext) -> Option<&'c MainState> {
+    ctx.widgets.transcript.main.get_or_init(|| scan::scan(Path::new(transcript_path(ctx)?), &ctx.cache_dir)).as_ref()
+}
+
+/// 主会话 token 统计；stdin 没有 transcript_path 时为 None，文件不存在或无法读取时全为 0。
+/// Codex 模式取 `codex.tokens`，没有时为 None
 pub fn token_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c TokenMetrics> {
     ctx.widgets
         .transcript
         .token_metrics
-        .get_or_init(|| ctx.data.transcript_path().map(|_| main_state(ctx).map(MainState::token_metrics).unwrap_or_default()))
+        .get_or_init(|| match ctx.codex() {
+            Some(codex) => codex.tokens.map(codex_token_metrics),
+            None => ctx.data.transcript_path().map(|_| main_state(ctx).map(MainState::token_metrics).unwrap_or_default()),
+        })
         .as_ref()
+}
+
+/// Codex 会话累计 token：输入不含缓存读写，合计不含缓存读取
+fn codex_token_metrics(t: CodexTokens) -> TokenMetrics {
+    let cached = t.cache_read_input + t.cache_write_input;
+    TokenMetrics {
+        input_tokens: t.total_input - cached,
+        output_tokens: t.output,
+        cached_tokens: cached,
+        cache_read_tokens: t.cache_read_input,
+        cache_creation_tokens: t.cache_write_input,
+        total_tokens: t.total_input - t.cache_read_input + t.output,
+        // Codex 没有逐条消息的上下文长度，context 组在 Codex 模式不读取此字段
+        context_length: 0.0,
+    }
 }
 
 /// 会话时长（transcript 首末时间戳之差，毫秒）；无法得到时为 None
@@ -147,7 +181,7 @@ pub fn speed_metrics<'c>(ctx: &'c RenderContext) -> Option<&'c SpeedMetricsColle
         .transcript
         .speed
         .get_or_init(|| {
-            let path = ctx.data.transcript_path()?;
+            let path = transcript_path(ctx)?;
             let mut windows: Vec<u32> = ctx
                 .settings
                 .items()
@@ -167,9 +201,13 @@ pub fn compaction_stats<'c>(ctx: &'c RenderContext) -> &'c CompactionStats {
     ctx.widgets.transcript.compaction.get_or_init(|| main_state(ctx).map(MainState::compaction).unwrap_or_default())
 }
 
-/// 当前 5 小时块（扫描 Claude 项目目录下的 transcript，结果缓存）；没有活动块时为 None，读取失败时报错
+/// 当前 5 小时块（扫描 Claude 项目目录下的 transcript，结果缓存）；没有活动块时为 None，读取失败时报错。
+/// Codex 模式不扫描，为 None
 pub fn block_metrics<'c>(ctx: &'c RenderContext) -> Result<Option<&'c BlockMetrics>, RenderError> {
     lazy(&ctx.widgets.transcript.block, || {
+        if ctx.codex().is_some() {
+            return Ok(None);
+        }
         blocks::cached_block_metrics(ctx.now_ms, &ctx.cache_dir).map_err(|e| RenderError::new(e.to_string()))
     })
     .map(Option::as_ref)
@@ -238,6 +276,18 @@ fn format_speed(tokens_per_sec: Option<f64>) -> String {
         None => "—".into(),
         Some(v) if v >= 1000.0 => format!("{}k t/s", fmt::to_fixed(v / 1000.0, 1)),
         Some(v) => format!("{} t/s", fmt::to_fixed(v, 1)),
+    }
+}
+
+/// Codex 的输出速率：生成中的实时速率加 `~` 前缀，否则为本轮平均速率；不可用时显示说明文字（不加标签）
+fn codex_rate(item: &Item, rate: &Result<Option<CodexRate>, String>) -> Option<String> {
+    match rate {
+        Err(reason) => Some(reason.clone()),
+        Ok(None) => None,
+        Ok(Some(r)) => {
+            let speed = format_speed(Some(r.tokens_per_sec));
+            Some(raw_or_labeled(item, "输出: ", &if r.live { format!("~{speed}") } else { speed }))
+        }
     }
 }
 
@@ -648,6 +698,74 @@ mod tests {
 "#;
         assert_eq!(timer(Some(none), r#"{"type":"cache-timer"}"#), "缓存: 无数据");
         assert_eq!(timer(Some(""), r#"{"type":"cache-timer","rawValue":true}"#), "n/a");
+    }
+
+    #[test]
+    fn codex_output_speed() {
+        let f = Fixture::new("{}");
+        let mut c = crate::claude::widgets::testing::codex();
+        let r = |c: &crate::claude::context::Codex, json: &str| render_one(&f.codex_ctx(c), json);
+        assert_eq!(r(&c, r#"{"type":"output-speed"}"#), "");
+        c.rate = Ok(Some(CodexRate { tokens_per_sec: 40.04, live: true }));
+        assert_eq!(r(&c, r#"{"type":"output-speed"}"#), "输出: ~40.0 t/s");
+        assert_eq!(r(&c, r#"{"type":"output-speed","rawValue":true,"metadata":{"windowSeconds":"30"}}"#), "~40.0 t/s");
+        c.rate = Ok(Some(CodexRate { tokens_per_sec: 1500.0, live: false }));
+        assert_eq!(r(&c, r#"{"type":"output-speed","rawValue":true}"#), "1.5k t/s");
+        c.rate = Err("实时速率不可用".into());
+        assert_eq!(r(&c, r#"{"type":"output-speed"}"#), "实时速率不可用");
+        // 输入、合计速度没有 Codex 数据
+        c.rate = Ok(Some(CodexRate { tokens_per_sec: 2.0, live: false }));
+        assert_eq!(r(&c, r#"{"type":"input-speed"}"#), "");
+        assert_eq!(r(&c, r#"{"type":"total-speed"}"#), "");
+    }
+
+    #[test]
+    fn codex_token_metrics_from_snapshot() {
+        let f = Fixture::new("{}");
+        let mut c = crate::claude::widgets::testing::codex();
+        assert_eq!(token_metrics(&f.codex_ctx(&c)), None);
+        c.tokens = Some(CodexTokens { total_input: 1000.0, cache_read_input: 600.0, cache_write_input: 100.0, output: 50.0 });
+        let ctx = f.codex_ctx(&c);
+        assert_eq!(
+            token_metrics(&ctx),
+            Some(&TokenMetrics {
+                input_tokens: 300.0,
+                output_tokens: 50.0,
+                cached_tokens: 700.0,
+                cache_read_tokens: 600.0,
+                cache_creation_tokens: 100.0,
+                total_tokens: 450.0,
+                context_length: 0.0,
+            })
+        );
+    }
+
+    #[test]
+    fn codex_skips_transcript() {
+        let dir = TempDir::new("codex-transcript");
+        let t = dir.write(
+            "t.jsonl",
+            r#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}
+{"type":"assistant","timestamp":"2026-01-01T00:00:10.000Z","message":{"usage":{"input_tokens":5,"output_tokens":100,"cache_read_input_tokens":3}}}
+{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-01T00:00:11.000Z","compactMetadata":{"trigger":"auto","preTokens":100}}
+"#,
+        );
+        // stdin 即使带有 transcript_path 与时长，Codex 模式也不读取
+        let f =
+            Fixture::new(&format!(r#"{{"transcript_path":{},"cost":{{"total_duration_ms":60000}}}}"#, serde_json::to_string(&t).unwrap()));
+        let c = crate::claude::widgets::testing::codex();
+        let ctx = f.codex_ctx(&c);
+        for ty in ["input-speed", "output-speed", "total-speed", "session-clock", "compaction-counter", "cache-timer"] {
+            assert_eq!(render_one(&ctx, &format!(r#"{{"type":"{ty}"}}"#)), "", "{ty}");
+        }
+        assert_eq!(token_metrics(&ctx), None);
+        assert_eq!(speed_metrics(&ctx), None);
+        assert_eq!(compaction_stats(&ctx), &CompactionStats::default());
+        assert_eq!(block_metrics(&ctx).unwrap(), None);
+        assert!(ctx.widgets.transcript.main.get().unwrap().is_none());
+        // 同样的输入在 Claude 模式会读取 transcript
+        assert_eq!(render_one(&f.ctx(), r#"{"type":"session-clock"}"#), "会话: 1分");
+        assert!(token_metrics(&f.ctx()).is_some_and(|m| m.output_tokens == 100.0));
     }
 
     #[test]

@@ -191,10 +191,47 @@ pub struct Settings {
     pub git_cache_ttl_seconds: f64,
     pub minimalist_mode: bool,
     pub powerline: PowerlineConfig,
+    /// `codex.lines`：Codex 状态栏的行，见 [`Settings::into_codex`]
+    pub codex_lines: Option<Vec<Vec<Item>>>,
 }
 
 fn item(type_name: &str, color: Option<&str>) -> Item {
     Item { kind: ItemKind::parse(type_name), color: color.map(Into::into), ..Item::default() }
+}
+
+/// minimalistMode：所有 widget 只输出值
+fn force_raw_values(lines: &mut [Vec<Item>]) {
+    lines.iter_mut().flatten().for_each(|item| item.raw_value = Some(true));
+}
+
+/// 内置的 Codex 默认行：模型与推理级别、项目名、剩余上下文、已用 token、运行状态、输出速率、分支、PR，颜色接近原 Codex 状态栏
+fn codex_default_lines() -> Vec<Vec<Item>> {
+    let separator = |character: &str| Item { kind: ItemKind::Separator, character: Some(character.into()), ..Item::default() };
+    let widget = |type_name: &str, color: &str, raw: bool, metadata: &[&str]| Item {
+        raw_value: raw.then_some(true),
+        metadata: (!metadata.is_empty()).then(|| metadata.iter().map(|key| (key.to_string(), "true".to_string())).collect()),
+        ..item(type_name, Some(color))
+    };
+    let dot = || separator(" · ");
+    vec![vec![
+        widget("model", "cyan", true, &[]),
+        separator(" "),
+        widget("thinking-effort", "cyan", true, &[]),
+        dot(),
+        widget("git-root-dir", "blue", false, &["hideNoGit"]),
+        dot(),
+        widget("context-percentage", "green", false, &["inverse"]),
+        dot(),
+        widget("tokens-total", "yellow", false, &[]),
+        dot(),
+        widget("run-state", "brightCyan", true, &[]),
+        dot(),
+        widget("output-speed", "brightCyan", true, &[]),
+        dot(),
+        widget("git-branch", "magenta", false, &["hideNoGit"]),
+        dot(),
+        widget("git-review", "green", false, &["hideNoGit", "hideStatus", "hideTitle"]),
+    ]]
 }
 
 impl Default for Settings {
@@ -226,6 +263,7 @@ impl Default for Settings {
             git_cache_ttl_seconds: 5.0,
             minimalist_mode: false,
             powerline: PowerlineConfig::default(),
+            codex_lines: None,
         }
     }
 }
@@ -239,6 +277,21 @@ impl Settings {
     /// 是否配置了指定的 widget
     pub fn has(&self, widget: Widget) -> bool {
         self.items().any(|i| i.widget() == Some(widget))
+    }
+
+    /// Codex 模式使用的配置：`lines` 换成 `codex.lines`，没有时换成内置的 Codex 默认行；其他设置不变
+    pub fn into_codex(mut self) -> Settings {
+        self.lines = match self.codex_lines.take() {
+            Some(lines) => lines,
+            None => {
+                let mut lines = codex_default_lines();
+                if self.minimalist_mode {
+                    force_raw_values(&mut lines);
+                }
+                lines
+            }
+        };
+        self
     }
 }
 
@@ -303,6 +356,17 @@ fn parse_item(v: &Value, p: &Path) -> Check<Item> {
 
 fn parse_lines(v: &Value, p: &Path) -> Check<Vec<Vec<Item>>> {
     array_of(v, p, |line, p| array_of(line, p, parse_item))
+}
+
+/// v3 的 `lines`：至少一行
+fn non_empty_lines(v: &Value, p: &Path) -> Check<Vec<Vec<Item>>> {
+    let lines = parse_lines(v, p)?;
+    if lines.is_empty() { Err(fail(p, "too small")) } else { Ok(lines) }
+}
+
+/// `codex` 对象：目前只有 `lines`，规则与顶层 `lines` 相同
+fn parse_codex(v: &Value, p: &Path) -> Check<Option<Vec<Vec<Item>>>> {
+    Obj::new(v, *p)?.opt("lines", non_empty_lines)
 }
 
 fn parse_flex_mode(v: &Value, p: &Path) -> Check<FlexMode> {
@@ -387,11 +451,8 @@ fn check_unused_fields(o: &Obj) -> Check<()> {
 pub fn parse_settings(v: &Value) -> Check<Settings> {
     let o = Obj::new(v, Path::Root("settings"))?;
     let mut s = Settings::default();
-    let non_empty_lines = |v, p: &Path| {
-        let lines = parse_lines(v, p)?;
-        if lines.is_empty() { Err(fail(p, "too small")) } else { Ok(lines) }
-    };
     set(&o, "lines", non_empty_lines, &mut s.lines)?;
+    s.codex_lines = o.opt("codex", parse_codex)?.flatten();
     o.opt("version", finite_number)?;
     check_unused_fields(&o)?;
     set(&o, "flexMode", parse_flex_mode, &mut s.flex_mode)?;
@@ -407,9 +468,11 @@ pub fn parse_settings(v: &Value) -> Check<Settings> {
     set(&o, "gitCacheTtlSeconds", |v, p| ranged(v, p, 0.0, 60.0), &mut s.git_cache_ttl_seconds)?;
     set(&o, "minimalistMode", boolean, &mut s.minimalist_mode)?;
     set(&o, "powerline", parse_powerline, &mut s.powerline)?;
-    // minimalistMode：所有 widget 只输出值
     if s.minimalist_mode {
-        s.lines.iter_mut().flatten().for_each(|item| item.raw_value = Some(true));
+        force_raw_values(&mut s.lines);
+        if let Some(lines) = &mut s.codex_lines {
+            force_raw_values(lines);
+        }
     }
     Ok(s)
 }
@@ -672,6 +735,79 @@ mod tests {
         assert!(s.has(Widget::Context(context::Kind::Model)) && !s.has(Widget::Git(git::Kind::Branch)));
         assert!(!parse(r#"{"lines":[[{"id":"1","type":"model"}]]}"#).unwrap().lines[0][0].raw_value());
         assert!(parse(r#"{"lines":[[{"id":1,"type":"model"}]]}"#).is_err());
+    }
+
+    #[test]
+    fn codex_lines_validation() {
+        let err = |t| parse(t).unwrap_err();
+        assert_eq!(
+            err(r#"{"codex":{"lines":[[{"id":"a","type":"model"},{"id":"b","type":"x","color":1}]]}}"#),
+            "codex.lines[0][1].color: expected string"
+        );
+        assert_eq!(err(r#"{"codex":{"lines":[]}}"#), "codex.lines: too small");
+        assert_eq!(err(r#"{"codex":{"lines":[[{"id":"a"}]]}}"#), "codex.lines[0][0].type: required");
+        assert_eq!(err(r#"{"codex":{"lines":5}}"#), "codex.lines: expected array");
+        assert_eq!(err(r#"{"codex":[]}"#), "codex: expected object");
+        // codex 对象可以没有 lines，其中的未知键忽略
+        assert_eq!(parse(r#"{"codex":{"x":1}}"#).unwrap(), Settings::default());
+        let s = parse(r#"{"codex":{"lines":[[{"id":"a","type":"run-state","color":"red"}],[]]}}"#).unwrap();
+        let lines = s.codex_lines.as_ref().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0][0].widget(), Some(Widget::Misc(misc::Kind::RunState)));
+        assert_eq!(s.lines, Settings::default().lines);
+        // minimalistMode 同样作用于 codex.lines
+        let s = parse(r#"{"minimalistMode":true,"codex":{"lines":[[{"id":"a","type":"model"}]]}}"#).unwrap();
+        assert!(s.codex_lines.unwrap()[0][0].raw_value());
+    }
+
+    #[test]
+    fn into_codex_replaces_only_lines() {
+        let s = parse(
+            r#"{"colorLevel":3,"defaultPadding":" ","powerline":{"enabled":true},
+            "lines":[[{"id":"1","type":"version"}]],"codex":{"lines":[[{"id":"a","type":"run-state"}]]}}"#,
+        )
+        .unwrap();
+        let codex_lines = s.codex_lines.clone().unwrap();
+        let codex = s.clone().into_codex();
+        assert_eq!(codex.lines, codex_lines);
+        assert_eq!(codex.codex_lines, None);
+        assert_eq!(Settings { lines: s.lines.clone(), codex_lines: s.codex_lines.clone(), ..codex }, s);
+        // 没有 codex.lines 时用内置默认行，其他设置不变
+        let s = parse(r#"{"colorLevel":1,"lines":[[{"id":"1","type":"version"}]]}"#).unwrap();
+        let codex = s.clone().into_codex();
+        assert_eq!(codex.lines, codex_default_lines());
+        assert_eq!(Settings { lines: s.lines.clone(), ..codex }, s);
+    }
+
+    #[test]
+    fn codex_default_line() {
+        let lines = Settings::default().into_codex().lines;
+        assert_eq!(lines.len(), 1);
+        let widgets: Vec<(Widget, &str, bool)> =
+            lines[0].iter().filter_map(|i| Some((i.widget()?, i.color.as_deref()?, i.raw_value()))).collect();
+        use crate::claude::widgets::transcript;
+        assert_eq!(
+            widgets,
+            [
+                (Widget::Context(context::Kind::Model), "cyan", true),
+                (Widget::Context(context::Kind::ThinkingEffort), "cyan", true),
+                (Widget::Git(git::Kind::RootDir), "blue", false),
+                (Widget::Context(context::Kind::ContextPercentage), "green", false),
+                (Widget::Context(context::Kind::TokensTotal), "yellow", false),
+                (Widget::Misc(misc::Kind::RunState), "brightCyan", true),
+                (Widget::Transcript(transcript::Kind::OutputSpeed), "brightCyan", true),
+                (Widget::Git(git::Kind::Branch), "magenta", false),
+                (Widget::Git(git::Kind::Review), "green", false),
+            ]
+        );
+        let separators: Vec<&str> = lines[0].iter().filter(|i| i.is_separator()).filter_map(|i| i.character.as_deref()).collect();
+        assert_eq!(separators, [" ", " · ", " · ", " · ", " · ", " · ", " · ", " · "]);
+        let review = lines[0].last().unwrap();
+        assert!(["hideNoGit", "hideStatus", "hideTitle"].iter().all(|k| review.metadata_flag(k)));
+        assert!(lines[0][6].metadata_flag("inverse"));
+        // minimalistMode 时默认行也只输出值
+        let minimal = parse(r#"{"minimalistMode":true}"#).unwrap().into_codex();
+        assert!(minimal.items().filter(|i| !i.is_layout()).all(Item::raw_value));
     }
 
     #[test]

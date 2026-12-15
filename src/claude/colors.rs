@@ -99,6 +99,49 @@ static COLOR_MAP: [NamedColor; 32] = [
     nc("bgBrightWhite", 107, 231, (0xee, 0xee, 0xec)),
 ];
 
+/// SGR 30–37（40–47）第 `index` 个标准色的名字：black、red … white
+pub fn standard_color_name(index: u8) -> &'static str {
+    assert!(index < 8, "标准色序号 {index} 超出 0–7");
+    COLOR_MAP[index as usize].name
+}
+
+/// xterm 256 色调色板中第 `index` 个颜色（0–15 为 xterm 默认的 16 色）
+pub fn xterm_rgb(index: u8) -> Rgb {
+    const BASIC: [(u8, u8, u8); 16] = [
+        (0x00, 0x00, 0x00),
+        (0xcd, 0x00, 0x00),
+        (0x00, 0xcd, 0x00),
+        (0xcd, 0xcd, 0x00),
+        (0x00, 0x00, 0xee),
+        (0xcd, 0x00, 0xcd),
+        (0x00, 0xcd, 0xcd),
+        (0xe5, 0xe5, 0xe5),
+        (0x7f, 0x7f, 0x7f),
+        (0xff, 0x00, 0x00),
+        (0x00, 0xff, 0x00),
+        (0xff, 0xff, 0x00),
+        (0x5c, 0x5c, 0xff),
+        (0xff, 0x00, 0xff),
+        (0x00, 0xff, 0xff),
+        (0xff, 0xff, 0xff),
+    ];
+    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+    match index {
+        0..=15 => {
+            let (r, g, b) = BASIC[index as usize];
+            Rgb { r, g, b }
+        }
+        16..=231 => {
+            let i = (index - 16) as usize;
+            Rgb { r: CUBE[i / 36], g: CUBE[i / 6 % 6], b: CUBE[i % 6] }
+        }
+        232..=255 => {
+            let v = 8 + 10 * (index - 232);
+            Rgb { r: v, g: v, b: v }
+        }
+    }
+}
+
 /// colors.ts `bgToFg`
 pub fn bg_to_fg(name: Option<&str>) -> Option<String> {
     let name = name.filter(|n| !n.is_empty())?;
@@ -230,11 +273,18 @@ pub struct Colors {
     /// chalk 的 level 不为 0：命名颜色与 chalk 样式生效
     chalk_enabled: bool,
     pub level: ColorLevel,
+    /// 命名颜色在任何颜色级别都输出 16 色序列（Codex 把 30–37/40–47 映射为跟随终端主题的颜色名）
+    named_as_ansi16: bool,
 }
 
 impl Colors {
     pub fn new(color_level: u8) -> Self {
-        Colors { chalk_enabled: color_level != 0, level: ColorLevel::from_setting(color_level) }
+        Colors { chalk_enabled: color_level != 0, level: ColorLevel::from_setting(color_level), named_as_ansi16: false }
+    }
+
+    /// Codex 模式：命名颜色保持 16 色以跟随 Codex 的终端主题，hex、ansi256 与渐变仍按颜色级别输出
+    pub fn for_codex(color_level: u8) -> Self {
+        Colors { named_as_ansi16: true, ..Colors::new(color_level) }
     }
 
     /// colors.ts `getColorAnsiCode(colorName, colorLevel, isBackground)` 的颜色解析；无色时为 None
@@ -259,6 +309,7 @@ impl Colors {
                 // 命名颜色的前景/背景由名字决定，与 isBackground 无关
                 let background = name.starts_with("bg");
                 Some(match self.level {
+                    _ if self.named_as_ansi16 => Sgr::Basic(entry.ansi16),
                     ColorLevel::Ansi16 => Sgr::Basic(entry.ansi16),
                     ColorLevel::Ansi256 => Sgr::Ansi256 { background, index: entry.ansi256 },
                     ColorLevel::Truecolor => Sgr::Truecolor { background, rgb: entry.rgb },
@@ -585,6 +636,20 @@ mod tests {
         assert_eq!(out, "x");
     }
 
+    /// Codex 模式：命名颜色在任何级别都是 16 色，其他颜色语法仍按级别输出，colorLevel 0 仍无色
+    #[test]
+    fn codex_named_colors_stay_ansi16() {
+        for level in [1, 2, 3] {
+            let c = Colors::for_codex(level);
+            assert_eq!(code(c, "cyan", false), "\x1b[36m");
+            assert_eq!(code(c, "bgBlue", false), "\x1b[44m");
+            assert_eq!(code(c, "brightCyan", false), "\x1b[96m");
+        }
+        assert_eq!(code(Colors::for_codex(3), "hex:FF0080", false), "\x1b[38;2;255;0;128m");
+        assert_eq!(code(Colors::for_codex(2), "ansi256:30", false), "\x1b[38;5;30m");
+        assert_eq!(code(Colors::for_codex(0), "cyan", false), "");
+    }
+
     /// 改写前的 `ansi_code`，作为 `Sgr` 序列化的对照
     fn reference_ansi_code(color_level: u8, name: Option<&str>, is_background: bool) -> String {
         let level = ColorLevel::from_setting(color_level);
@@ -752,5 +817,20 @@ mod tests {
         assert_eq!(bg_to_fg(Some("bgRed")).as_deref(), Some("red"));
         assert_eq!(bg_to_fg(Some("hex:112233")).as_deref(), Some("hex:112233"));
         assert_eq!(bg_to_fg(Some("")), None);
+    }
+
+    #[test]
+    fn xterm_palette() {
+        let rgb = |r, g, b| Rgb { r, g, b };
+        assert_eq!(standard_color_name(0), "black");
+        assert_eq!(standard_color_name(7), "white");
+        assert_eq!(xterm_rgb(1), rgb(0xcd, 0, 0));
+        assert_eq!(xterm_rgb(12), rgb(0x5c, 0x5c, 0xff));
+        assert_eq!(xterm_rgb(16), rgb(0, 0, 0));
+        assert_eq!(xterm_rgb(30), rgb(0, 0x87, 0x87));
+        assert_eq!(xterm_rgb(196), rgb(0xff, 0, 0));
+        assert_eq!(xterm_rgb(231), rgb(0xff, 0xff, 0xff));
+        assert_eq!(xterm_rgb(232), rgb(8, 8, 8));
+        assert_eq!(xterm_rgb(255), rgb(0xee, 0xee, 0xee));
     }
 }

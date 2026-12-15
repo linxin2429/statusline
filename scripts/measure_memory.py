@@ -4,6 +4,7 @@
 #
 # codex：沿用 integration_test.py 的隔离环境（临时 CODEX_HOME、独立 Daemon、回环地址上的模拟模型）。
 #   三个工作目录各起一个状态栏进程，三个会话同时生成，每 0.5 秒按 TUI 的方式读取一次状态栏。
+#   状态栏进程的 HOME 是隔离的空目录，Rust 版没有 ccstatusline 配置，显示内置的 Codex 默认行。
 #   读取 /proc/<pid>/smaps_rollup 的 Rss、Pss 和 Private_Clean + Private_Dirty。
 #   对照的 Python 版取自提交 494f826（provider.py、rate_service.py 及其依赖的 live_rate.py、codex_paths.py、词表），
 #   导出到 /tmp 下运行，统计中包含它的共享服务进程。
@@ -16,6 +17,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -41,6 +43,9 @@ LATE_SAMPLE = 130
 GIT_ENV = {"GIT_AUTHOR_NAME": "mem-test", "GIT_AUTHOR_EMAIL": "mem-test@example.invalid",
            "GIT_COMMITTER_NAME": "mem-test", "GIT_COMMITTER_EMAIL": "mem-test@example.invalid",
            "GIT_CONFIG_NOSYSTEM": "1"}
+# 状态栏文字中的实时速率与本轮平均值：Rust 版为 `~40.0 t/s`、`24.0 t/s`，Python 版为 `~40.0 tok/s`、`24.0 tok/s avg`。
+LIVE = re.compile(r"~\d+\.\d (?:t/s|tok/s)")
+AVERAGE = re.compile(r"(?<![~\d.])\d+\.\d (?:t/s|tok/s avg)")
 
 
 def mb(kb):
@@ -63,9 +68,9 @@ def smaps(pid):
 
 
 class Statusline(StatuslineClient):
-    # 后台线程像 TUI 一样每 0.5 秒读取一次，记录每次读取时的会话状态与速率文字。
-    def __init__(self, command, cwd, home, thread, version):
-        super().__init__(command, cwd, home)
+    # 后台线程像 TUI 一样每 0.5 秒读取一次，记录每次读取时的会话状态与状态栏文字。
+    def __init__(self, command, cwd, home, user_home, thread, version):
+        super().__init__(command, cwd, home, user_home)
         self.thread, self.version = thread, version
         self.state = "ready"
         self.labels = []
@@ -123,7 +128,7 @@ def run_codex(it, name, command):
             folder.mkdir(exist_ok=True)
             git(folder, "init", "-q", home=home)
         threads = [owner.make() for _ in dirs]
-        bars = [Statusline(command, folder, home, thread, it.VERSION) for folder, thread in zip(dirs, threads)]
+        bars = [Statusline(command, folder, home, it.USER, thread, it.VERSION) for folder, thread in zip(dirs, threads)]
         try:
             def processes():
                 named = [(f"状态栏 {i + 1}", bar.process.pid) for i, bar in enumerate(bars)]
@@ -164,8 +169,8 @@ def run_codex(it, name, command):
             errors = [bar.stop() for bar in bars]
             stop_service(home)
         for bar, stderr in zip(bars, errors):
-            live = [label for state, label in bar.labels if state == "working" and label.startswith("~")]
-            average = [label for state, label in bar.labels if label.endswith("tok/s avg")]
+            live = [m.group() for state, label in bar.labels if state == "working" and (m := LIVE.search(label))]
+            average = [m.group() for state, label in bar.labels if state == "ready" and (m := AVERAGE.search(label))]
             if not live or not average:
                 raise RuntimeError(f"{name} {bar.cwd.name} 没有显示实时速率或平均值：{bar.labels[-8:]} {stderr}")
             lines.append(f"{name} {bar.cwd.name}：实时速率 {len(live)} 次，如 {live[len(live) // 2]}；"

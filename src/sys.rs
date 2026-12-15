@@ -151,15 +151,26 @@ pub fn lossy_text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
-/// 以新会话（setsid）启动子进程，不等待、不回收。stdin、stdout 为 /dev/null，stderr 由调用方给出。
-/// setsid 失败时子进程不会执行，返回该错误
+/// 以新会话（setsid）启动后台进程，不等待它结束。stdin、stdout 为 /dev/null，stderr 由调用方给出。
+/// 两次 fork：中间进程 setsid 后再 fork 并立即退出，由这里回收；执行命令的孙进程交给 init 回收，
+/// 常驻进程（Codex 模式）不会累积僵尸进程。孙进程保留 std 报告 exec 失败的管道，exec 失败仍返回错误；
+/// setsid 或第二次 fork 失败时命令不会执行，返回该错误
 pub fn spawn_detached(cmd: &mut Command, stderr: Stdio) -> io::Result<()> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
-    // SAFETY: setsid 是 async-signal-safe，在 fork 后、exec 前的子进程中调用，不分配内存
+    // SAFETY: setsid、fork、_exit 都是 async-signal-safe，在 fork 后、exec 前的子进程中调用，不分配内存
     unsafe {
-        cmd.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            match libc::fork() {
+                -1 => Err(io::Error::last_os_error()),
+                0 => Ok(()),
+                _ => libc::_exit(0),
+            }
+        });
     }
-    cmd.spawn().map(drop)
+    cmd.spawn()?.wait().map(drop)
 }
 
 /// 运行命令直到它退出且输出管道都关闭，stdout 分块交给 `on_stdout`。
@@ -461,10 +472,10 @@ mod tests {
         wait_stopped(&read_line_when_ready(&pid_file));
     }
 
-    /// /proc/<pid>/stat 的第 6 个字段：会话号
-    fn session_id(stat: &str) -> String {
+    /// /proc/<pid>/stat 进程名之后的第 `n` 个字段（0 为状态，1 为父进程号，3 为会话号）
+    fn stat_field(stat: &str, n: usize) -> String {
         let (_, rest) = stat.rsplit_once(") ").expect("stat 含进程名");
-        rest.split(' ').nth(3).expect("stat 含会话号").to_string()
+        rest.split(' ').nth(n).expect("stat 字段").to_string()
     }
 
     #[test]
@@ -476,11 +487,16 @@ mod tests {
         spawn_detached(cmd.arg("sh").arg(&stat), stderr.into()).unwrap();
         let child = read_line_when_ready(&stat);
         let parent = std::fs::read_to_string("/proc/self/stat").unwrap();
-        assert_ne!(session_id(&child), session_id(&parent));
+        assert_ne!(stat_field(&child, 3), stat_field(&parent, 3));
+        // 执行命令的是孙进程，不是本进程的子进程，结束后不会留在本进程的僵尸进程中
+        assert_ne!(stat_field(&child, 1), std::process::id().to_string());
         assert_eq!(read_line_when_ready(&err), "err");
-        // 进程组组长不能 setsid：子进程不执行，spawn 返回错误
+        // 进程组组长不能 setsid：命令不执行，返回错误
         let e = spawn_detached(Command::new("true").process_group(0), Stdio::null()).unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::EPERM));
+        // exec 失败由孙进程经 std 的管道报告
+        let e = spawn_detached(&mut Command::new(dir.join("missing")), Stdio::null()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
     /// Node maxBuffer 的边界

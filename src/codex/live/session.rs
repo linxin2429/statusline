@@ -19,7 +19,6 @@ use tungstenite::{Message, WebSocket};
 use super::Shared;
 use super::protocol::{Envelope, Error, Item, Params, RpcError, ThreadInfo, ThreadResult, parse, required, status_type, text};
 use crate::codex::now;
-use crate::codex::py::display;
 
 const RESUME_ATTEMPTS: u32 = 4;
 // 与 TUI 初始化连接时的 clientInfo.name 相同。版本取自状态栏快照的 app.cli_version。
@@ -69,7 +68,7 @@ struct Pending {
     until: f64,
 }
 
-pub(super) fn run(shared: &Shared, socket: &Path, mut working: bool, version: &Value) {
+pub(super) fn run(shared: &Shared, socket: &Path, mut working: bool, version: &str) {
     loop {
         let stream = match UnixStream::connect(socket) {
             Ok(stream) => stream,
@@ -140,7 +139,7 @@ enum Outcome {
 }
 
 // 一条连接上的完整会话：监听到租约到期、出错或需要换连接，然后关闭连接。
-fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &Value) -> Outcome {
+fn observe(shared: &Shared, ws: WebSocket<UnixStream>, working: bool, version: &str) -> Outcome {
     let mut session = Session::new(shared, ws, working);
     let result = session.listen(version);
     session.close();
@@ -230,7 +229,7 @@ impl<'s> Session<'s> {
         }
     }
 
-    fn listen(&mut self, version: &Value) -> Result<End, Error> {
+    fn listen(&mut self, version: &str) -> Result<End, Error> {
         self.send(
             Rpc::Initialize,
             json!({"clientInfo": {"name": CLIENT, "version": version},
@@ -283,8 +282,8 @@ impl<'s> Session<'s> {
         let rpc = self.pending.remove(index).rpc;
         if let Some(error) = event.error {
             let error: RpcError = parse(error, "error")?;
-            let code = error.code.ok_or(Error::Format("error.code"))?;
-            let code = display(&serde_json::from_str(code.get()).map_err(|_| Error::Format("error.code"))?);
+            // 错误码按 JSON 原文写入日志
+            let code = error.code.ok_or(Error::Format("error.code"))?.get();
             match rpc {
                 Rpc::Initialize => return Err(Error::Protocol(format!("initialize 失败，错误码 {code}"))),
                 Rpc::Resume => {

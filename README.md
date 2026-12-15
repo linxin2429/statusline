@@ -4,7 +4,7 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `statusline codex` | Codex 的 MCP 状态栏：模型、上下文、git 与 PR、实时输出速率和本轮平均速率 |
+| `statusline codex` | Codex 的 MCP 状态栏：与 Claude Code 共用 ccstatusline 配置和 widget，另有实时输出速率和本轮平均速率 |
 | `statusline` | Claude Code 的 `statusLine` 命令，读取 ccstatusline-zh 2.2.25 格式的配置 |
 | `statusline --hook` | Claude Code hook，记录技能调用，供 `skills` widget 显示 |
 
@@ -38,7 +38,28 @@ omit_tools_from = ["direct", "deferred", "code_mode"]
 status_line_provider = { server = "token_rate", tool = "token_rate" }
 ```
 
-Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）；没有时只显示状态文字。git 与 PR 信息使用 `/usr/bin/git` 和 `/usr/bin/gh`。
+Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）；没有时生成中不显示速率。
+
+显示内容由 Claude Code 也在用的 `~/.config/ccstatusline/settings.json` 控制：Codex 使用其中的 `codex.lines`，格式与 `lines` 相同；没有 `codex.lines` 时使用内置的 Codex 默认行（模型与推理级别、项目名、剩余上下文、已用 token、速率、git 分支、PR）。颜色级别、powerline、分隔符等其他设置两边共用，配置无效时第一行前显示 `⚠ invalid config`。修改配置后下一次刷新即生效。
+
+```json
+{
+  "version": 3,
+  "lines": [[{ "id": "1", "type": "model" }]],
+  "codex": {
+    "lines": [[
+      { "id": "1", "type": "model" },
+      { "id": "2", "type": "separator" },
+      { "id": "3", "type": "output-speed" }
+    ]]
+  }
+}
+```
+
+- Codex `/statusline` 中选择的显示项不再起作用，只需在其中选择本状态栏作为提供者。
+- ccstatusline-zh 的配置界面保存时会删掉它不认识的 `codex` 键，所以 `codex.lines` 只能直接编辑 JSON。
+- 用 `args = ["codex", "--config", "/path/to/settings.json"]` 可让 Codex 使用另一份配置文件。
+- custom-command 收到的 JSON 与 Claude Code 的结构相同（会话、模型、上下文等由 Codex 快照转换而来），原始快照在顶层 `codex` 键中。
 
 ## 在 Claude Code 中使用
 
