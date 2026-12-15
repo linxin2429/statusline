@@ -42,7 +42,7 @@ fn output_line(line: &str) -> String {
 
 /// 最终 stdout：配置加载失败时在第一行前加红色 `⚠ invalid config | `（没有任何行时单独输出徽标）
 fn compose_output(lines: &[String], config_error: bool, colors: &colors::Colors) -> String {
-    let badge = || colors.apply("⚠ invalid config", Some("red"), None, false, None);
+    let badge = || colors.apply("⚠ invalid config", colors::Style { fg: Some("red"), ..Default::default() });
     let mut out = String::new();
     match (config_error, lines.split_first()) {
         (true, Some((first, rest))) => {

@@ -20,7 +20,7 @@ pub fn resolve_cwd(data: &StatusJson) -> Option<&str> {
 
 /// item.maxWidth 为正时带省略号截断
 pub fn apply_max_width(text: &str, item: &Item) -> String {
-    ansi::apply_max_width(text, item.max_width)
+    ansi::apply_max_width(text, item.max_width, true).into_owned()
 }
 
 /// rawValue 时只输出值，否则 `标签 + 值`

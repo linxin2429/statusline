@@ -756,7 +756,7 @@ if (tw && tw > 0 && getVisibleWidth(out) > tw) out = truncateStyledText(out, tw,
 
 ## 10. 跨行全局序号
 
-主流程在**输出了**某一行之后推进（空行、trim 后为空的行都不推进）。三个计数都基于预渲染内容：
+主流程在**输出了**某一行之后推进（空行、trim 后为空的行都不推进）。本程序不重算：`src/claude/render/` 的各布局（`plain.rs`、`powerline.rs`）在渲染一行时报告实际用到的序号增量（普通模式为 0），与下列计数等价，单元测试以下列函数为基准对照。三个计数都基于预渲染内容：
 
 - `countSeparatorSlots(items, pre)`（所有模式都算，只有 powerline 使用）：
 

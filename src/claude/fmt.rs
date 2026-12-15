@@ -33,6 +33,11 @@ pub fn js_truthy(v: &Value) -> bool {
     }
 }
 
+/// 可缺失字符串的 JS 真值：缺失与空串为 None
+pub fn truthy_str(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|v| !v.is_empty())
+}
+
 /// JS `String(value)`
 pub fn js_to_string(v: &Value) -> String {
     match v {
