@@ -13,10 +13,11 @@ STATE_KEY = "com.openai/codex-statusline-state"
 
 
 class StatuslineClient:
-    def __init__(self, command, cwd, home):
+    # home 为 CODEX_HOME；user_home 为进程的 HOME，ccstatusline 配置与 widget 缓存在其下，调用方传隔离目录。
+    def __init__(self, command, cwd, home, user_home):
         self.process = subprocess.Popen(command, cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                                        env={"PATH": os.environ["PATH"], "HOME": str(user_home),
                                              "CODEX_HOME": str(home)}, text=True)
         self.cwd = cwd
         self.sequence = 0
@@ -55,16 +56,17 @@ class StatuslineClient:
             assert response["id"] == self.sequence, response
             return response
 
-    # 读取状态栏，返回各项的文字。
-    def read(self, thread, state, version, items=("used-tokens",)):
-        snapshot = {"app": {"cli_version": version}, "config": {"statusline_items": list(items)},
+    # 读取状态栏，返回每行的可见文字。快照只有 statusline.d.ts 的必需字段。
+    def read(self, thread, state, version):
+        snapshot = {"account": {"rate_limits": []},
+                    "app": {"cli_version": version, "display_mode": "standard"},
+                    "config": {"statusline_items": []},
                     "thread": {"id": thread, "agent": {"state": state}, "workspace": {"cwd": str(self.cwd)},
-                               "model": {"display_name": "gpt-5.4"}, "usage": {"context": {}}}}
+                               "model": {"display_name": "gpt-5.4", "provider": "openai"}, "usage": {"context": {}}}}
         response = self.request("resources/read", uri=URI, _meta={STATE_KEY: snapshot})
         if "result" not in response:
             raise AssertionError(f"状态栏返回错误 {response}")
-        return [c["children"][0] for c in json.loads(response["result"]["contents"][0]["text"])["children"]
-                if isinstance(c, dict)]
+        return visible(json.loads(response["result"]["contents"][0]["text"]))
 
     # 关闭 stdin 并等待进程退出，返回 stderr。重复调用返回同一结果。
     def stop(self):
@@ -83,3 +85,19 @@ class StatuslineClient:
             self.process.stderr.close()
             self.process.stdout.close()
         return self.stderr
+
+
+# UI 树每行的可见文字：根为 col 时每个子节点一行，否则整棵树一行，null 树没有行。
+def visible(tree):
+    def text(node):
+        if isinstance(node, str):
+            return node
+        if isinstance(node, dict):
+            return "".join(text(child) for child in node.get("children") or [])
+        return ""
+
+    if tree is None:
+        return []
+    if isinstance(tree, dict) and tree.get("type") == "col":
+        return [text(child) for child in tree["children"]]
+    return [text(tree)]

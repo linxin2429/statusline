@@ -1,14 +1,16 @@
 // Codex MCP 状态栏：每个工作目录一个进程，经 stdio 提供状态栏资源，自己观察会话并分词。
-// mcp 是 JSON-RPC 与参数校验，status 由快照组装状态树，git、average、live 是各项的数据来源，py 是 Python 值语义。
+// mcp 是 JSON-RPC 与参数校验，snapshot 校验快照并转换为统一数据，status 渲染并生成 UI 树，
+// config 缓存配置，average、live 是速率的数据来源，tree 把渲染出的 ANSI 行转换为 UI 树。
 mod average;
-mod git;
+mod config;
 mod live;
 mod mcp;
-mod py;
+mod snapshot;
 mod status;
 mod tree;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,32 +18,56 @@ use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use serde_json::Value;
-
 use average::TurnRate;
 use live::Observer;
+
+use crate::claude::paths;
 
 const SOCKET: &str = "app-server-control/app-server-control.sock";
 // 平均值状态与观察端合并为一项，按会话保留最近使用的若干项。
 const SESSIONS: usize = 12;
-// 后台线程（gh 查询、观察端）的栈大小。
+// 观察端线程的栈大小。
 pub(crate) const THREAD_STACK: usize = 256 * 1024;
+const USAGE: &str = "用法: statusline codex [--config <配置文件路径>]";
 
-pub fn run() -> ExitCode {
-    let home = match codex_home() {
-        Ok(home) => home,
+/// `args` 是 `codex` 之后的参数
+pub fn run(args: Vec<OsString>) -> ExitCode {
+    let mut state = match start(args) {
+        Ok(state) => state,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::FAILURE;
         }
     };
-    let mut state = State::new(home);
     match serve(&mut state, io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("状态栏 stdio 失败 {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 解析参数、确定 CODEX_HOME 与主目录（配置和 widget 缓存在主目录下）
+fn start(args: Vec<OsString>) -> Result<State, String> {
+    let config = config_arg(args)?;
+    let home = codex_home()?;
+    paths::init_home()?;
+    let settings = match config {
+        Some(path) => paths::absolute(&path).map_err(|e| format!("无法解析配置路径 {}: {e}", path.display()))?,
+        None => paths::default_settings_path(),
+    };
+    Ok(State::new(home, settings))
+}
+
+/// 唯一的选项 `--config <路径>`；路径可以不是 UTF-8
+fn config_arg(args: Vec<OsString>) -> Result<Option<PathBuf>, String> {
+    let mut args = args.into_iter();
+    match (args.next(), args.next(), args.next()) {
+        (None, _, _) => Ok(None),
+        (Some(flag), Some(path), None) if flag == "--config" => Ok(Some(path.into())),
+        (Some(flag), None, _) if flag == "--config" => Err(format!("--config 需要配置文件路径\n{USAGE}")),
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -83,12 +109,13 @@ pub(crate) struct State {
     socket: PathBuf,
     log: Log,
     sessions: Lru<String, Session>,
-    repos: git::RepoCache,
+    config: config::Cached<config::Loaded>,
 }
 
 impl State {
-    fn new(home: PathBuf) -> Self {
-        State { socket: home.join(SOCKET), home, log: Log::default(), sessions: Lru::new(SESSIONS), repos: git::RepoCache::new() }
+    /// `home` 是 CODEX_HOME，`settings` 是 ccstatusline 配置文件的绝对路径
+    fn new(home: PathBuf, settings: PathBuf) -> Self {
+        State { socket: home.join(SOCKET), home, log: Log::default(), sessions: Lru::new(SESSIONS), config: config::Cached::new(settings) }
     }
 }
 
@@ -111,19 +138,18 @@ pub(crate) enum AgentState {
     Working,
     Thinking,
     Waiting,
-    // 其他状态只用于比较：字符串取原文，非字符串取 JSON 文本，状态在未知值之间变化时同样能识别。
+    // starting 与新版 Codex 增加的状态，取原文，状态在这些值之间变化时同样能识别。
     Other(String),
 }
 
 impl AgentState {
-    pub(crate) fn parse(value: &Value) -> Self {
-        match value.as_str() {
-            Some("ready") => AgentState::Ready,
-            Some("working") => AgentState::Working,
-            Some("thinking") => AgentState::Thinking,
-            Some("waiting") => AgentState::Waiting,
-            Some(other) => AgentState::Other(other.to_owned()),
-            None => AgentState::Other(value.to_string()),
+    pub(crate) fn parse(state: &str) -> Self {
+        match state {
+            "ready" => AgentState::Ready,
+            "working" => AgentState::Working,
+            "thinking" => AgentState::Thinking,
+            "waiting" => AgentState::Waiting,
+            other => AgentState::Other(other.to_owned()),
         }
     }
 
@@ -213,6 +239,8 @@ impl<K, V> Lru<K, V> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -244,17 +272,31 @@ mod tests {
 
     #[test]
     fn agent_states() {
-        assert_eq!(AgentState::parse(&"working".into()), AgentState::Working);
-        assert!(AgentState::parse(&"waiting".into()).busy());
-        assert!(!AgentState::parse(&"ready".into()).busy());
-        // 非字符串状态取 JSON 文本，不会与任何状态名相同。
-        assert_eq!(AgentState::parse(&serde_json::json!(["ready"])), AgentState::Other(r#"["ready"]"#.into()));
-        assert_ne!(AgentState::parse(&serde_json::json!(1)), AgentState::parse(&serde_json::json!(2)));
+        assert_eq!(AgentState::parse("working"), AgentState::Working);
+        assert!(AgentState::parse("waiting").busy());
+        assert!(!AgentState::parse("ready").busy());
+        assert!(!AgentState::parse("starting").busy());
+        assert_ne!(AgentState::parse("starting"), AgentState::parse("compacting"));
+    }
+
+    #[test]
+    fn config_argument() {
+        let parse = |args: &[&str]| config_arg(args.iter().map(OsString::from).collect());
+        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(parse(&["--config", "a.json"]), Ok(Some(PathBuf::from("a.json"))));
+        assert_eq!(parse(&["--config"]), Err(format!("--config 需要配置文件路径\n{USAGE}")));
+        for args in [&["--config", "a", "b"][..], &["--verbose"], &["a.json"], &["--version"]] {
+            assert_eq!(parse(args), Err(USAGE.into()), "{args:?}");
+        }
+        // 路径不要求是 UTF-8
+        use std::os::unix::ffi::OsStringExt;
+        let path = OsString::from_vec(b"a\xff.json".to_vec());
+        assert_eq!(config_arg(vec!["--config".into(), path.clone()]), Ok(Some(path.into())));
     }
 
     #[test]
     fn stdio_lines() {
-        let mut state = State::new(PathBuf::from("/nonexistent"));
+        let mut state = State::new(PathBuf::from("/nonexistent"), PathBuf::from("/nonexistent/settings.json"));
         let input = b"not json\n{\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}";
         let mut output = Vec::new();
         serve(&mut state, &input[..], &mut output).unwrap();

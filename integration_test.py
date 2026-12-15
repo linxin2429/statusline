@@ -1,4 +1,5 @@
 # 在隔离 CODEX_HOME、隔离共享 Daemon 和回环地址上的模拟模型中验证 Rust 状态栏，不连接用户会话或付费模型。
+# 状态栏进程用 --config 读取测试自己的 ccstatusline 配置，不读用户的配置。
 # 先构建 release 可执行文件，再运行：.venv/bin/python -EsB -m unittest -v integration_test
 # STATUSLINE 环境变量可指定其他可执行文件。需要 PATH 中的 codex。真实 TUI 用例另需 tmux，缺少时跳过。
 # 升级 Codex 后应重新运行。
@@ -35,8 +36,13 @@ LEASE = 6.0
 RPC_TIMEOUT = 3.0
 LIBC = ctypes.CDLL(None, use_errno=True)
 PIDFD_GETFD = 438
-LIVE = re.compile(r"~\d+\.\d tok/s")
-VERSION = HOME = WORK = SOCKET = None
+# output-speed（rawValue）显示的速率：生成中为实时速率，空闲时为本轮平均值。
+LIVE = re.compile(r"~\d+\.\d t/s")
+AVERAGE = re.compile(r"(?<![~\d.])\d+\.\d t/s")
+# Provider 只显示 output-speed。
+SPEED_LINES = [[{"id": "speed", "type": "output-speed", "rawValue": True}]]
+MARK = "statusline-it"
+VERSION = HOME = USER = WORK = SOCKET = None
 
 
 class Model(BaseHTTPRequestHandler):
@@ -175,6 +181,21 @@ def notifications():
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def provider_settings():
+    return HOME / "provider-settings.json"
+
+
+def tui_settings():
+    return HOME / "tui-settings.json"
+
+
+def write_settings(path, settings):
+    # 先写临时文件再改名：状态栏每秒读取一次，不会读到写了一半的配置。
+    temp = path.with_suffix(".tmp")
+    temp.write_text(settings if isinstance(settings, str) else json.dumps(settings))
+    temp.rename(path)
+
+
 def daemon(action):
     result = subprocess.run(["codex", "app-server", "daemon", action], capture_output=True, text=True,
                             env={**os.environ, "CODEX_HOME": str(HOME)}, timeout=60)
@@ -183,7 +204,7 @@ def daemon(action):
 
 
 def setUpModule():
-    global VERSION, HOME, WORK, SOCKET
+    global VERSION, HOME, USER, WORK, SOCKET
     if not os.access(BINARY, os.X_OK):
         raise RuntimeError(f"找不到状态栏可执行文件 {BINARY}，先运行 cargo build --release")
     if not shutil.which("codex"):
@@ -193,8 +214,10 @@ def setUpModule():
         raise RuntimeError(f"codex --version 失败：{result.stderr.strip()}")
     VERSION = result.stdout.split()[-1]
     base = Path(tempfile.mkdtemp(prefix="codex-rate-it-"))
-    HOME, WORK = base / "home", base / "project"
+    # HOME 为隔离的 CODEX_HOME；USER 为测试直接启动的状态栏进程的主目录（widget 缓存）。
+    HOME, USER, WORK = base / "home", base / "user", base / "project"
     HOME.mkdir(mode=0o700)
+    USER.mkdir()
     WORK.mkdir()
     SOCKET = HOME / "app-server-control/app-server-control.sock"
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -215,13 +238,13 @@ trust_level = "trusted"
 tui_extensions_statusline = true
 [mcp_servers.token_rate]
 command = "{BINARY}"
-args = ["codex"]
+args = ["codex", "--config", "{tui_settings()}"]
 env_vars = ["CODEX_HOME"]
 omit_tools_from = ["direct", "deferred", "code_mode"]
 [tui]
 status_line_provider = {{ server = "token_rate", tool = "token_rate" }}
-status_line = ["model-with-reasoning", "project-name", "used-tokens"]
 ''')
+    write_settings(provider_settings(), {"version": 3, "colorLevel": 0, "codex": {"lines": SPEED_LINES}})
     (HOME / "app-server-daemon").mkdir()
     (HOME / "app-server-daemon/settings.json").write_text('{"updater":{"autoUpdateEnabled":false}}')
     daemon("start")
@@ -247,7 +270,7 @@ class Provider(StatuslineClient):
     # 测试用的状态栏进程：读取时使用隔离环境中 codex 的版本号，并能检查观察端的线程与连接。
     def __init__(self, cwd, home=None):
         self.keepers = []
-        super().__init__([str(BINARY), "codex"], cwd, home or HOME)
+        super().__init__([str(BINARY), "codex", "--config", str(provider_settings())], cwd, home or HOME, USER)
 
     def stop(self):
         if not self.process.stdin.closed:
@@ -303,6 +326,7 @@ class Provider(StatuslineClient):
 
 
 def live(labels):
+    # 生成中读取到速率的那些次。没有实时样本时没有速率行。
     return [label for label in labels if label and LIVE.fullmatch(label[0])]
 
 
@@ -367,7 +391,7 @@ class ObserverTest(Case):
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(live(labels), labels)
-        self.assertNotIn(["实时速率不可用"], labels)
+        self.assertFalse([label for label in labels if "实时速率不可用" in "".join(label)], labels)
 
     def test_live_label_during_turn(self):
         thread = self.owner.make()
@@ -376,9 +400,9 @@ class ObserverTest(Case):
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(live(labels), labels)
-        # 样本不足 1 秒时显示状态文字。
-        self.assertEqual(labels[0], ["Working"])
-        self.assertTrue(all(label == ["Working"] or LIVE.fullmatch(label[0]) for label in labels), labels)
+        # 样本不足 1 秒时没有速率。
+        self.assertEqual(labels[0], [])
+        self.assertTrue(all(label == [] or LIVE.fullmatch(label[0]) for label in labels), labels)
 
     def test_interactive_requests_stay_with_owner(self):
         thread = self.owner.make()
@@ -403,8 +427,8 @@ class ObserverTest(Case):
         self.owner.expect(DELTA)
         self.owner.call("turn/interrupt", threadId=thread, turnId=turn)
         self.assertEqual(self.owner.finish(), "interrupted")
-        # 中断后窗口清空，只显示状态文字。
-        until(lambda: self.provider.read(thread, "working") == ["Working"])
+        # 中断后窗口清空，没有速率。
+        until(lambda: self.provider.read(thread, "working") == [])
         self.assertNotIn("连接中断", self.provider.stop())
 
     def test_lease_expiry_and_reconnect(self):
@@ -431,7 +455,7 @@ class ObserverTest(Case):
         provider = Provider(WORK, home=empty)
         self.addCleanup(provider.stop)
         for _ in range(3):
-            self.assertEqual(provider.read("none", "working"), ["Working"])
+            self.assertEqual(provider.read("none", "working"), [])
             time.sleep(.1)
         # 连接失败后观察端线程退出。
         until(lambda: provider.threads() == 1)
@@ -461,7 +485,7 @@ class ProviderTest(Case):
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(live(labels), labels)
-        until(lambda: re.fullmatch(r"\d+\.\d tok/s avg", "".join(self.provider.read(thread, "ready"))))
+        until(lambda: AVERAGE.fullmatch("".join(self.provider.read(thread, "ready"))))
         stderr = self.provider.stop()
         self.assertNotIn("连接中断", stderr)
         self.assertNotIn("计时失败", stderr)
@@ -484,33 +508,136 @@ class ProviderTest(Case):
         self.assertNotIn("连接中断", other.stop())
 
 
+# tmux capture-pane -e 输出中的 SGR 序列。
+SGR = re.compile(r"\x1b\[([\d;]*)m")
+
+
+def cells(line):
+    # capture-pane -e 的一行拆成 (字符, 前景色, 背景色)。RGB 颜色为三元组，默认色为 None；只跟踪颜色，忽略其他属性。
+    fg = bg = None
+    result, position = [], 0
+    for match in [*SGR.finditer(line), None]:
+        end = match.start() if match else len(line)
+        result += [(char, fg, bg) for char in line[position:end]]
+        if match is None:
+            return result
+        position = match.end()
+        codes = [int(code) if code else 0 for code in match.group(1).split(";")]
+        while codes:
+            code = codes.pop(0)
+            if code in (38, 48):
+                color = tuple(codes[1:4]) if codes[0] == 2 else ("ansi256", codes[1])
+                del codes[:4 if codes[0] == 2 else 2]
+                fg, bg = (color, bg) if code == 38 else (fg, color)
+            elif code == 0:
+                fg = bg = None
+            elif code == 39:
+                fg = None
+            elif code == 49:
+                bg = None
+            elif 30 <= code <= 37 or 90 <= code <= 97:
+                fg = ("ansi", code)
+            elif 40 <= code <= 47 or 100 <= code <= 107:
+                bg = ("ansi", code)
+
+
 @unittest.skipUnless(shutil.which("tmux"), "需要 tmux")
 class TuiTest(Case):
+    WIDTH = 150
+
     def tmux(self, *args):
         # socket 放在临时目录中，测试结束后随目录删除。
         return subprocess.run(["tmux", "-S", str(HOME / "tmux.sock"), *args], capture_output=True,
                               text=True, check=True).stdout
 
+    def pane(self, escapes=False):
+        return self.tmux("capture-pane", *(["-e"] if escapes else []), "-p", "-t", "demo").splitlines()
+
+    def row(self, *parts):
+        # 同时含有各部分文字的那一行（状态栏）的行号，没有时为 None。
+        return next((i for i, line in enumerate(self.pane()) if all(part in line for part in parts)), None)
+
+    def footer(self, *parts):
+        row = self.row(*parts)
+        return None if row is None else self.pane()[row].strip()
+
+    def style(self, row, text):
+        # 状态栏中一段文字的 (前景色, 背景色)，整段颜色必须一致。
+        line = cells(self.pane(escapes=True)[row])
+        start = "".join(char for char, _, _ in line).index(text)
+        styles = {(fg, bg) for _, fg, bg in line[start:start + len(text)]}
+        self.assertEqual(len(styles), 1, (text, styles))
+        return styles.pop()
+
     def test_status_line(self):
-        self.tmux("new-session", "-d", "-s", "demo", "-x", "150", "-y", "30", "-c", str(WORK),
+        path = tui_settings()
+        path.unlink(missing_ok=True)
+        self.tmux("new-session", "-d", "-s", "demo", "-x", str(self.WIDTH), "-y", "30", "-c", str(WORK),
                   "-e", f"CODEX_HOME={HOME}", "codex")
         self.addCleanup(self.tmux, "kill-server")
-        until(lambda: "gpt-5.4" in self.tmux("capture-pane", "-p", "-t", "demo"), timeout=20)
+        # 没有配置文件：内置的 Codex 默认行。会话还没有用量，工作目录不是 git 仓库，只有模型、推理级别和运行状态。
+        default = "gpt-5.4 default · ready"
+        until(lambda: self.footer("gpt-5.4") == default, timeout=20)
+        # 默认颜色级别 2：cyan 为 ansi256 30，brightCyan 为 ansi256 80，Codex 以 RGB 显示。
+        row = self.row(default)
+        self.assertEqual(self.style(row, "gpt-5.4"), ((0, 135, 135), None))
+        self.assertEqual(self.style(row, "ready"), ((95, 215, 215), None))
+
+        # codex.lines：标记文字与 output-speed，配置变化后下一次刷新即生效。
+        mark = {"id": "mark", "type": "custom-text", "customText": MARK}
+        write_settings(path, {"version": 3, "codex": {"lines": [[mark, *SPEED_LINES[0]]]}})
+        until(lambda: self.footer(MARK), timeout=10)
         self.tmux("send-keys", "-t", "demo", "test rate")
-        until(lambda: "test rate" in self.tmux("capture-pane", "-p", "-t", "demo"))
+        until(lambda: "test rate" in "\n".join(self.pane()))
         # TUI 把紧跟在连续快速输入后的 Enter 当作粘贴内容里的换行，这个时间窗口没有可观察的状态，过了窗口再提交。
         time.sleep(.3)
-        Model.modes.append("long")
+        # Codex 另起一个会话为第一条消息生成标题，同样请求模型并发出 agent-turn-complete；两次请求都用 long。
+        Model.modes.extend(["long", "long"])
+        before = len(notifications())
         self.tmux("send-keys", "-t", "demo", "Enter")
+
+        def turn_done():
+            return any(n["input-messages"] == ["test rate"] for n in notifications()[before:])
+
         lines = []
         limit = time.monotonic() + 20
-        while time.monotonic() < limit and not any("tok/s avg" in line for line in lines[-1:]):
+        while time.monotonic() < limit and not turn_done():
             time.sleep(.5)
-            lines.append(next((line.strip() for line in self.tmux("capture-pane", "-p", "-t", "demo").splitlines()
-                               if "gpt-5.4" in line), ""))
-        self.assertTrue(any("~" in line and "tok/s" in line and "avg" not in line for line in lines), lines)
-        # 平均值来自隔离 CODEX_HOME 的会话记录，说明 Codex 已把 CODEX_HOME 转发给状态栏进程。
-        self.assertRegex(lines[-1], r"\d+\.\d tok/s avg")
+            lines.append(self.footer(MARK) or "")
+        self.assertTrue([line for line in lines if LIVE.search(line)], lines)
+        # 轮次结束后显示本轮平均值。平均值来自隔离 CODEX_HOME 的会话记录，说明 Codex 已把 CODEX_HOME 转发给状态栏进程。
+        until(lambda: AVERAGE.search(self.footer(MARK) or ""), timeout=10)
+
+        # powerline：起止端帽与分隔符的前景色取相邻段的背景色，每段的背景色由嵌套 row 显示。
+        a, b = (0x10, 0x10, 0x10), (0x33, 0x66, 0xCC)
+        c, d = (0xF0, 0xF0, 0xF0), (0x99, 0x33, 0x99)
+        powerline = [[{"id": "a", "type": "custom-text", "customText": "PL-A", "color": "hex:101010",
+                       "backgroundColor": "hex:3366CC"},
+                      {"id": "b", "type": "custom-text", "customText": "PL-B", "color": "hex:F0F0F0",
+                       "backgroundColor": "hex:993399"}]]
+        write_settings(path, {"version": 3, "colorLevel": 3, "codex": {"lines": powerline},
+                              "powerline": {"enabled": True, "startCaps": [""], "endCaps": [""]}})
+        until(lambda: self.footer("PL-A", "PL-B"), timeout=10)
+        self.assertEqual(self.footer("PL-A"), "PL-APL-B")
+        row = self.row("PL-A")
+        self.assertEqual([self.style(row, text) for text in ["", "PL-A", "", "PL-B", ""]],
+                         [(b, None), (a, b), (b, d), (c, d), (d, None)])
+
+        # flex-separator 换成 spacer：右侧内容推到状态栏右端；第二行照常显示。
+        flex = [[{"id": "l", "type": "custom-text", "customText": "LEFT"}, {"id": "f", "type": "flex-separator"},
+                 {"id": "r", "type": "custom-text", "customText": "RIGHT"}],
+                [{"id": "s", "type": "custom-text", "customText": "SECOND"}]]
+        write_settings(path, {"version": 3, "codex": {"lines": flex}})
+        until(lambda: self.row("LEFT") is not None, timeout=10)
+        row = self.row("LEFT")
+        line = self.pane()[row]
+        self.assertEqual((line.index("LEFT"), len(line), line.rstrip().endswith("RIGHT")), (2, self.WIDTH, True))
+        self.assertEqual(self.pane()[row + 1].strip(), "SECOND")
+
+        # 配置无效：默认行之前有红色徽标（red 为 ansi256 160）。
+        write_settings(path, "{broken")
+        until(lambda: self.footer("⚠ invalid config | gpt-5.4 default · "), timeout=10)
+        self.assertEqual(self.style(self.row("⚠ invalid config"), "⚠ invalid config"), ((215, 0, 0), None))
 
 
 if __name__ == "__main__":
