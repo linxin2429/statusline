@@ -617,4 +617,126 @@ mod tests {
             assert_indices_match_recount(settings);
         }
     }
+
+    fn lines(settings: &str) -> Vec<String> {
+        let f = Fixture::with_settings("{}", settings);
+        render_lines(&f.ctx()).unwrap()
+    }
+
+    fn visible(settings: &str) -> Vec<String> {
+        lines(settings).iter().map(|l| ansi::visible_text(l).into_owned()).collect()
+    }
+
+    fn text(id: &str, s: &str) -> String {
+        format!(r#"{{"id":"{id}","type":"custom-text","customText":"{s}"}}"#)
+    }
+
+    #[test]
+    fn separators_and_colors() {
+        let s = format!(r#"{{"colorLevel":0,"lines":[[{},{{"id":"s","type":"separator"}},{}],[]]}}"#, text("a", "A"), text("b", "B"));
+        assert_eq!(lines(&s), vec!["A | B"]);
+        let s = format!(r#"{{"lines":[[{},{{"id":"s","type":"separator"}},{}]]}}"#, text("a", "A"), text("b", "B"));
+        assert_eq!(lines(&s), vec!["\x1b[38;5;188mA\x1b[39m | \x1b[38;5;188mB\x1b[39m"]);
+        // 前面没有内容的分隔符与结尾的分隔符不输出
+        let s =
+            format!(r#"{{"colorLevel":0,"lines":[[{{"id":"s","type":"separator"}},{},{{"id":"t","type":"separator"}}]]}}"#, text("a", "A"));
+        assert_eq!(lines(&s), vec!["A"]);
+    }
+
+    #[test]
+    fn default_separator_padding_and_merge() {
+        let s = format!(
+            r#"{{"colorLevel":0,"defaultSeparator":"|","defaultPadding":" ","lines":[[{},{},{}]]}}"#,
+            text("a", "A").replace('}', r#","merge":"no-padding"}"#),
+            text("b", "B"),
+            text("c", "C")
+        );
+        assert_eq!(lines(&s), vec![" AB  |  C "]);
+    }
+
+    #[test]
+    fn flex_and_truncate() {
+        let s = format!(
+            r#"{{"colorLevel":0,"flexMode":"full","lines":[[{},{{"id":"f","type":"flex-separator"}},{}]]}}"#,
+            text("a", "A"),
+            text("b", "B")
+        );
+        let mut f = Fixture::with_settings("{}", &s);
+        f.terminal_width = Some(16);
+        assert_eq!(render_lines(&f.ctx()).unwrap(), vec!["A        B"]);
+        let s = format!(r#"{{"colorLevel":0,"lines":[[{}]]}}"#, text("a", &"x".repeat(80)));
+        f = Fixture::with_settings("{}", &s);
+        f.terminal_width = Some(60);
+        assert_eq!(render_lines(&f.ctx()).unwrap(), vec![format!("{}...", "x".repeat(17))]);
+        f.terminal_width = None;
+        assert_eq!(render_lines(&f.ctx()).unwrap()[0].len(), 80);
+    }
+
+    #[test]
+    fn minimalist_and_empty_lines() {
+        let s = format!(r#"{{"colorLevel":0,"lines":[[{}],[{}],[]]}}"#, text("a", ""), text("b", "B"));
+        assert_eq!(lines(&s), vec!["B"]);
+        // 按 JS trim 判断空行：只含 U+FEFF 的行不输出，只含 U+0085 的行输出
+        let s = format!(r#"{{"colorLevel":0,"lines":[[{}],[{}]]}}"#, text("a", "\u{FEFF}"), text("b", "\u{85}"));
+        assert_eq!(lines(&s), vec!["\u{85}"]);
+    }
+
+    #[test]
+    fn powerline_theme_and_caps() {
+        let s = format!(
+            r#"{{"colorLevel":1,"powerline":{{"enabled":true,"theme":"nord","startCaps":["<"],"endCaps":[">"]}},"lines":[[{},{}]]}}"#,
+            text("a", "A"),
+            text("b", "B")
+        );
+        let out = &lines(&s)[0];
+        assert_eq!(ansi::visible_text(out), "<A\u{E0B0}B>");
+        assert!(out.starts_with("\x1b[96m<\x1b[39m\x1b[30m\x1b[106mA"));
+    }
+
+    #[test]
+    fn powerline_separator_index_continues_across_lines() {
+        let s = format!(
+            r#"{{"colorLevel":0,"powerline":{{"enabled":true,"separators":["1","2","3"]}},"lines":[[{},{}],[{},{}]]}}"#,
+            text("a", "A"),
+            text("b", "B"),
+            text("c", "C"),
+            text("d", "D")
+        );
+        assert_eq!(visible(&s), vec!["A1B", "C2D"]);
+    }
+
+    #[test]
+    fn powerline_auto_align_pads_columns() {
+        let s = format!(
+            r#"{{"colorLevel":0,"powerline":{{"enabled":true,"separators":["|"],"autoAlign":true}},"lines":[[{},{}],[{},{}]]}}"#,
+            text("a", "AAAA"),
+            text("b", "B"),
+            text("c", "C"),
+            text("d", "DD")
+        );
+        assert_eq!(visible(&s), vec!["AAAA|B ", "C   |DD"]);
+    }
+
+    #[test]
+    fn inherit_separator_colors_and_overrides() {
+        let s = format!(
+            r#"{{"colorLevel":1,"inheritSeparatorColors":true,"lines":[[{},{{"id":"s","type":"separator"}},{}]]}}"#,
+            text("a", "A").replace('}', r#","color":"red"}"#),
+            text("b", "B")
+        );
+        assert_eq!(lines(&s), vec!["\x1b[31mA\x1b[39m\x1b[31m | \x1b[39m\x1b[37mB\x1b[39m"]);
+        let s = format!(
+            r#"{{"colorLevel":1,"overrideForegroundColor":"yellow","overrideBackgroundColor":"bgBlue","lines":[[{}]]}}"#,
+            text("a", "A")
+        );
+        assert_eq!(lines(&s), vec!["\x1b[44m\x1b[33mA\x1b[39m\x1b[49m"]);
+        let s = format!(r#"{{"colorLevel":1,"globalBold":true,"lines":[[{}]]}}"#, text("a", "A").replace('}', r#","dim":"parens"}"#));
+        assert_eq!(lines(&s), vec!["\x1b[1m\x1b[37mA\x1b[39m\x1b[22m"]);
+    }
+
+    #[test]
+    fn gradient_override() {
+        let s = format!(r#"{{"colorLevel":3,"overrideForegroundColor":"gradient:ff0000,0000ff","lines":[[{}]]}}"#, text("a", "AB"));
+        assert_eq!(lines(&s), vec!["\x1b[38;2;255;0;0mA\x1b[38;2;0;0;255mB\x1b[39m"]);
+    }
 }

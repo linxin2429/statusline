@@ -180,10 +180,7 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
 /// git-review 后台刷新子进程的命令行标志：`statusline --internal-refresh-git-review-cache <cwd> <metadata|checks> <reference>`
 pub const REVIEW_REFRESH_FLAG: &str = "--internal-refresh-git-review-cache";
 
-/// 后台刷新子进程入口，`args` 是标志之后的参数。返回退出码（参数格式不对时只写日志，返回 0）
-pub fn refresh_review_cache_from_cli(args: &[String]) -> i32 {
-    review::refresh_from_cli(args)
-}
+pub(crate) use review::refresh_from_cli;
 
 /// 不在仓库或取不到数据时的提示；`hideNoGit` 时不显示
 fn no_git(item: &Item, text: &str) -> Option<String> {

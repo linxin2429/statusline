@@ -5,100 +5,42 @@
 use crate::claude::ansi;
 use crate::claude::fmt::{self, js_trim, utf16_truncate};
 use crate::claude::settings::Item;
-use crate::claude::status::StatusJson;
+use crate::claude::status::{Normalized, StatusJson};
 use crate::claude::widgets::common::NODE_MAX_BUFFER;
 use crate::sys;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
-/// 状态 JSON 中声明的键及其子键顺序（原版按 zod schema 顺序序列化）
-struct Node {
-    key: &'static str,
-    children: &'static [Node],
-}
-
-const fn leaf(key: &'static str) -> Node {
-    Node { key, children: &[] }
-}
-
-const PERIOD: &[Node] = &[leaf("used_percentage"), leaf("resets_at")];
-
-const SCHEMA: &[Node] = &[
-    leaf("hook_event_name"),
-    leaf("session_id"),
-    leaf("transcript_path"),
-    leaf("cwd"),
-    Node { key: "model", children: &[leaf("id"), leaf("display_name")] },
-    Node { key: "workspace", children: &[leaf("current_dir"), leaf("project_dir")] },
-    leaf("version"),
-    Node { key: "output_style", children: &[leaf("name")] },
-    Node { key: "effort", children: &[leaf("level")] },
-    Node {
-        key: "cost",
-        children: &[
-            leaf("total_cost_usd"),
-            leaf("total_duration_ms"),
-            leaf("total_api_duration_ms"),
-            leaf("total_lines_added"),
-            leaf("total_lines_removed"),
-        ],
-    },
-    Node {
-        key: "context_window",
-        children: &[
-            leaf("context_window_size"),
-            leaf("total_input_tokens"),
-            leaf("total_output_tokens"),
-            Node {
-                key: "current_usage",
-                children: &[
-                    leaf("input_tokens"),
-                    leaf("output_tokens"),
-                    leaf("cache_creation_input_tokens"),
-                    leaf("cache_read_input_tokens"),
-                ],
-            },
-            leaf("used_percentage"),
-            leaf("remaining_percentage"),
-        ],
-    },
-    Node { key: "vim", children: &[leaf("mode")] },
-    Node { key: "worktree", children: &[leaf("name"), leaf("path"), leaf("branch"), leaf("original_cwd"), leaf("original_branch")] },
-    Node {
-        key: "rate_limits",
-        children: &[
-            Node { key: "five_hour", children: PERIOD },
-            Node { key: "seven_day", children: PERIOD },
-            Node { key: "seven_day_sonnet", children: PERIOD },
-            Node { key: "seven_day_opus", children: PERIOD },
-        ],
-    },
-];
-
-fn write_key(out: &mut String, first: &mut bool, key: &str) {
-    if !*first {
+/// 对象中第 `i` 个键：前面有键时先写逗号
+fn write_key(out: &mut String, i: usize, key: &str) {
+    if i > 0 {
         out.push(',');
     }
-    *first = false;
     out.push_str(&serde_json::to_string(key).expect("字符串序列化"));
     out.push(':');
 }
 
-/// 数字按 JS `JSON.stringify` 的格式输出（`1.0` → `1`、`1e+21`），声明的子对象按 schema 顺序
-fn write_value(out: &mut String, value: &Value, children: &[Node]) {
+/// 数字按 JS `JSON.stringify` 的格式输出（`1.0` → `1`、`1e+21`）
+fn write_value(out: &mut String, value: &Value) {
     match value {
-        Value::Object(map) if !children.is_empty() => write_object(out, map, children, false),
-        Value::Object(map) => write_object(out, map, &[], true),
+        Value::Object(map) => {
+            out.push('{');
+            for (i, (key, v)) in map.iter().enumerate() {
+                write_key(out, i, key);
+                write_value(out, v);
+            }
+            out.push('}');
+        }
         Value::Array(items) => {
             out.push('[');
             for (i, v) in items.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                write_value(out, v, &[]);
+                write_value(out, v);
             }
             out.push(']');
         }
@@ -107,31 +49,30 @@ fn write_value(out: &mut String, value: &Value, children: &[Node]) {
     }
 }
 
-/// 声明的键按 schema 顺序输出；`extra` 为真时其余键追加在后面（只有顶层保留未声明的键）
-fn write_object(out: &mut String, map: &Map<String, Value>, schema: &[Node], extra: bool) {
-    out.push('{');
-    let mut first = true;
-    for node in schema {
-        if let Some(v) = map.get(node.key) {
-            write_key(out, &mut first, node.key);
-            write_value(out, v, node.children);
-        }
-    }
-    if extra {
-        for (k, v) in map {
-            if !schema.iter().any(|n| n.key == k) {
-                write_key(out, &mut first, k);
-                write_value(out, v, &[]);
+/// 声明的字段按校验时的顺序输出（即原版 schema 顺序），不含外层括号
+fn write_fields(out: &mut String, fields: &[(&str, Normalized)]) {
+    for (i, (key, value)) in fields.iter().enumerate() {
+        write_key(out, i, key);
+        match value {
+            Normalized::Value(v) => write_value(out, v),
+            Normalized::Object(children) => {
+                out.push('{');
+                write_fields(out, children);
+                out.push('}');
             }
         }
     }
-    out.push('}');
 }
 
-/// 写给命令 stdin 的 JSON（相当于原版的 `JSON.stringify(context.data)`）
+/// 写给命令 stdin 的 JSON（相当于原版的 `JSON.stringify(context.data)`）：声明的字段在前，未声明的顶层键在后
 pub fn stdin_json(data: &StatusJson) -> String {
-    let mut out = String::new();
-    write_object(&mut out, &data.normalized, SCHEMA, true);
+    let mut out = String::from('{');
+    write_fields(&mut out, &data.normalized);
+    for (i, (key, value)) in data.extra.iter().enumerate() {
+        write_key(&mut out, data.normalized.len() + i, key);
+        write_value(&mut out, value);
+    }
+    out.push('}');
     out
 }
 
@@ -249,6 +190,24 @@ mod tests {
             stdin_json(&data(r#"{"model":"opus","context_window":{"current_usage":7}}"#)),
             r#"{"model":"opus","context_window":{"current_usage":7}}"#
         );
+    }
+
+    /// 每一层的声明键都出现（输入顺序打乱）、带未知子键与多个未声明的顶层键；nullable 与联合类型的各分支各覆盖一次
+    #[test]
+    fn stdin_json_full_schema() {
+        let full = r#"{"zz_extra":{"b":[1,2.5,{"y":1e21,"x":"s"}],"a":null},"rate_limits":{"seven_day_opus":{"resets_at":"1700000000","used_percentage":"12.5","junk":1},"seven_day_sonnet":{"used_percentage":0.1,"resets_at":1e3},"seven_day":{"resets_at":1700000001,"used_percentage":99},"five_hour":{"used_percentage":"42.50","resets_at":"0x10"},"other":{}},"worktree":{"original_branch":"main","original_cwd":"/o","branch":"feat","path":"/p","name":"n","x":1},"vim":{"mode":"NORMAL","x":2},"context_window":{"remaining_percentage":"60","used_percentage":40.0,"current_usage":{"cache_read_input_tokens":"4","cache_creation_input_tokens":3,"output_tokens":2.0,"input_tokens":" 1 ","x":0},"total_output_tokens":1e21,"total_input_tokens":"1e-7","context_window_size":200000,"extra":true},"cost":{"total_lines_removed":"5","total_lines_added":4,"total_api_duration_ms":"0b11","total_duration_ms":1.5,"total_cost_usd":"0.000001","x":"y"},"effort":{"level":"high","x":1},"output_style":{"name":"default","x":1},"version":"2.1.0","workspace":{"project_dir":"/p","current_dir":"/c","added_dirs":["/x"]},"model":{"display_name":"Opus","id":"claude-opus","x":1},"cwd":"/c","transcript_path":"/t.jsonl","session_id":"s","hook_event_name":"Status","aa_extra":1.0,"text":"\\u00e9\\u0001\"\\"}"#;
+        let nulls = r#"{"model":"opus","effort":{"level":null},"context_window":{"context_window_size":null,"total_input_tokens":null,"total_output_tokens":null,"current_usage":null,"used_percentage":null,"remaining_percentage":null},"vim":null,"worktree":null,"rate_limits":{"seven_day_sonnet":null,"seven_day_opus":{"used_percentage":null,"resets_at":null}}}"#;
+        let unions = r#"{"effort":null,"context_window":{"current_usage":"7"},"rate_limits":null}"#;
+        assert_eq!(
+            stdin_json(&data(full)),
+            r#"{"hook_event_name":"Status","session_id":"s","transcript_path":"/t.jsonl","cwd":"/c","model":{"id":"claude-opus","display_name":"Opus"},"workspace":{"current_dir":"/c","project_dir":"/p"},"version":"2.1.0","output_style":{"name":"default"},"effort":{"level":"high"},"cost":{"total_cost_usd":0.000001,"total_duration_ms":1.5,"total_api_duration_ms":3,"total_lines_added":4,"total_lines_removed":5},"context_window":{"context_window_size":200000,"total_input_tokens":1e-7,"total_output_tokens":1e+21,"current_usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4},"used_percentage":40,"remaining_percentage":60},"vim":{"mode":"NORMAL"},"worktree":{"name":"n","path":"/p","branch":"feat","original_cwd":"/o","original_branch":"main"},"rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":16},"seven_day":{"used_percentage":99,"resets_at":1700000001},"seven_day_sonnet":{"used_percentage":0.1,"resets_at":1000},"seven_day_opus":{"used_percentage":12.5,"resets_at":1700000000}},"aa_extra":1,"text":"\\u00e9\\u0001\"\\","zz_extra":{"a":null,"b":[1,2.5,{"x":"s","y":1e+21}]}}"#
+        );
+        assert_eq!(
+            stdin_json(&data(nulls)),
+            r#"{"model":"opus","effort":{"level":null},"context_window":{"context_window_size":null,"total_input_tokens":null,"total_output_tokens":null,"current_usage":null,"used_percentage":null,"remaining_percentage":null},"vim":null,"worktree":null,"rate_limits":{"seven_day_sonnet":null,"seven_day_opus":{"used_percentage":null,"resets_at":null}}}"#
+        );
+        assert_eq!(stdin_json(&data(unions)), r#"{"effort":null,"context_window":{"current_usage":7},"rate_limits":null}"#);
+        assert_eq!(stdin_json(&data(r#"{"context_window":null,"model":{}}"#)), r#"{"model":{},"context_window":null}"#);
     }
 
     fn run(json_item: &str) -> String {
