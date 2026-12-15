@@ -3,7 +3,7 @@
 // 这样“字段是否存在”的判断与原版一致（无法解析的字符串也算存在）。
 
 use super::{Extra, Kind, UsageData, UsageError, WINDOWS, Window, WindowKind};
-use crate::claude::context::RenderError;
+use crate::claude::context::{CodexLimit, RenderError};
 use crate::claude::settings::Settings;
 use crate::claude::status::{RateLimitPeriod, RateLimits};
 use crate::claude::time;
@@ -162,6 +162,29 @@ fn epoch_seconds_to_iso(seconds: Option<Option<f64>>, path: &str) -> Result<Opti
         return Err(RenderError::new(format!("rate_limits.{path}.resets_at 超出时间范围: {s}")));
     }
     Ok(Some(time::to_iso(ms.trunc() as i64)))
+}
+
+/// Codex 模式的用量数据：`account.rate_limits` 中 300 分钟的窗口为 5 小时窗口、10080 分钟的为每周窗口，
+/// 各取快照顺序中的第一个；没有超额用量。resets_at 超出 Date 范围时与 stdin rate_limits 一样中止渲染
+pub fn from_codex_limits(limits: &[CodexLimit]) -> Result<UsageData, RenderError> {
+    let mut data = UsageData::default();
+    for (kind, minutes) in [(WindowKind::Session, 300.0), (WindowKind::Weekly, 10080.0)] {
+        let Some(limit) = limits.iter().find(|l| l.window_minutes == Some(minutes)) else {
+            continue;
+        };
+        let reset_at = match limit.resets_at {
+            None => None,
+            Some(s) => {
+                let ms = s * 1000.0;
+                if !ms.is_finite() || ms.abs() > 8.64e15 {
+                    return Err(RenderError::new(format!("Codex 限额 {} 的 resets_at 超出时间范围: {s}", limit.limit_id)));
+                }
+                Some(ms.trunc() as i64)
+            }
+        };
+        data.windows[kind as usize] = Window { usage: Some(limit.used_percent), reset_at };
+    }
+    Ok(data)
 }
 
 /// stdin rate_limits 中的窗口：外层 None 为缺失，`Some(None)` 为 null（只有 sonnet/opus 可为 null）

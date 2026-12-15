@@ -111,7 +111,115 @@ Claude stdin 的 `StatusJson` 作为统一的会话数据。Codex 适配把快�
 
 ## widget 在 Codex 中的支持情况
 
-由工作包 `u-widgets` 填写。
+Codex 模式（`ctx.codex()` 为 `Some`）下各 widget 的数据来源。“stdin”指由快照转换成的 `StatusJson`，“codex”指 `context::Codex`。为空的 widget 不读取对应的 Claude 数据源。
+
+git 组与 jj 组只依赖工作目录（stdin `cwd`、`workspace.current_dir`），两种模式取数相同。git-review、git-ci-status 读 git-review 磁盘缓存，过期时从 Codex 进程启动后台刷新子进程。
+
+| widget | Codex 模式的数据来源，或为空的原因 |
+| --- | --- |
+| custom-text | 配置 |
+| custom-symbol | 配置 |
+| git-branch | git 仓库 |
+| git-changes | git 仓库 |
+| git-insertions | git 仓库 |
+| git-deletions | git 仓库 |
+| git-staged-files | git 仓库 |
+| git-unstaged-files | git 仓库 |
+| git-untracked-files | git 仓库 |
+| git-clean-status | git 仓库 |
+| git-root-dir | git 仓库 |
+| git-review | git-review 缓存（gh/glab） |
+| git-ci-status | git-review 缓存（gh/glab） |
+| git-worktree | git 仓库 |
+| git-status | git 仓库 |
+| git-staged | git 仓库 |
+| git-unstaged | git 仓库 |
+| git-untracked | git 仓库 |
+| git-ahead-behind | git 仓库 |
+| git-conflicts | git 仓库 |
+| git-sha | git 仓库 |
+| git-origin-owner | git 远程地址 |
+| git-origin-repo | git 远程地址 |
+| git-origin-owner-repo | git 远程地址 |
+| git-upstream-owner | git 远程地址 |
+| git-upstream-repo | git 远程地址 |
+| git-upstream-owner-repo | git 远程地址 |
+| git-is-fork | git 远程地址 |
+| worktree-mode | 为空（rawValue 为 `false`）：stdin `worktree` 是 Claude Code 的 worktree 会话，Codex 没有 |
+| worktree-name | 为空：同上 |
+| worktree-branch | 为空：同上 |
+| worktree-original-branch | 为空：同上 |
+| jj-bookmarks | jj 仓库 |
+| jj-workspace | jj 仓库 |
+| jj-root-dir | jj 仓库 |
+| jj-changes | jj 仓库 |
+| jj-insertions | jj 仓库 |
+| jj-deletions | jj 仓库 |
+| jj-description | jj 仓库 |
+| jj-revision | jj 仓库 |
+| current-working-dir | stdin `cwd` |
+| model | stdin `model`，后面附上 codex `service_tier`（非空时） |
+| output-style | 为空：stdin `output_style` 是 Claude Code 的输出风格，Codex 没有 |
+| tokens-input | codex `tokens`：全部输入 − 缓存读 − 缓存写；没有 `tokens` 时取 stdin `context_window.total_input_tokens` |
+| tokens-output | codex `tokens` 的输出；没有 `tokens` 时取 stdin `context_window.total_output_tokens` |
+| tokens-cached | codex `tokens`：缓存读 + 缓存写 |
+| tokens-total | codex `tokens`：全部输入 − 缓存读 + 输出，与原 Codex 状态栏的已用 token 相同 |
+| cache-hit-rate | codex `tokens` 的会话累计（Codex 没有本轮数据，忽略 `cacheScopeSession`）；Codex 通常没有缓存写，命中率接近 100% |
+| cache-read | codex `tokens` 的会话累计 |
+| cache-write | codex `tokens` 的会话累计 |
+| input-speed | 为空：速度来自 Claude transcript |
+| output-speed | codex `rate`：实时速率加 `~` 前缀（`~40.0 t/s`），本轮平均速率不加；不可用时显示说明文字（不加标签）；没有速率时为空；忽略 `windowSeconds` |
+| total-speed | 为空：速度来自 Claude transcript |
+| context-length | stdin `context_window`；不用 transcript 中的上下文长度 |
+| context-window | stdin `context_window.context_window_size`；没有时为空，不按 Claude 模型名、环境变量或 200000 默认值推断 |
+| context-percentage | stdin `context_window`；不用 transcript 中的上下文长度 |
+| context-percentage-usable | stdin `context_window`，需要窗口大小，没有时为空 |
+| session-clock | 为空：时长来自 stdin `cost.total_duration_ms` 或 Claude transcript，Codex 都没有 |
+| session-cost | stdin `cost.total_cost_usd` |
+| block-timer | codex `limits` 中 5 小时窗口的重置时刻；没有时为空，不扫描 Claude 项目目录 |
+| terminal-width | 为空：Codex 不提供状态栏宽度 |
+| version | stdin `version`（Codex 版本） |
+| custom-command | 命令照常运行，stdin 为规范化 JSON（含顶层 `codex` 原始快照） |
+| link | 配置 |
+| claude-session-id | stdin `session_id`（thread.id） |
+| claude-account-email | 为空：数据在 `~/.claude.json` |
+| sandbox-status | codex `permissions`：`SB: <名称>`，format 为 word 时 `沙箱: <名称>`，rawValue 只输出名称 |
+| session-name | codex `thread_name` |
+| free-memory | 系统内存 |
+| session-usage | codex `limits` 中 300 分钟的窗口（快照顺序中的第一个）：`used_percent` 为用量，`resets_at` 为重置时刻。不读 Claude 凭据、不请求用量 API、不读 stdin `rate_limits` |
+| weekly-usage | codex `limits` 中 10080 分钟的窗口，规则同上 |
+| extra-usage-utilization | 为空：Codex 没有超额用量 |
+| extra-usage-remaining | 为空：同上 |
+| extra-usage-used | 为空：同上 |
+| weekly-sonnet-usage | 为空：Codex 没有按模型的周限额 |
+| weekly-opus-usage | 为空：同上 |
+| reset-timer | codex `limits` 中 5 小时窗口的重置时刻；没有时为空（不显示“加载中”） |
+| weekly-reset-timer | codex `limits` 中每周窗口的重置时刻；没有时为空 |
+| context-bar | stdin `context_window`，需要窗口大小 |
+| skills | 为空：数据是 Claude hook 记录 |
+| thinking-effort | 只看 stdin `effort.level`，不读 transcript 和 Claude 设置；Codex 的级别不加 `?`；没有级别时为 `default` |
+| vim-mode | 为空：stdin `vim` 是 Claude Code 的 vim 模式，Codex 没有 |
+| voice-status | 为空：数据在 Claude 分层 settings |
+| remote-control-status | 为空：数据在 Claude sessions 目录 |
+| compaction-counter | 为空：压缩记录在 Claude transcript 中 |
+| cache-timer | 为空：缓存状态来自 Claude transcript 尾部 |
+| run-state | codex `run_state` 原文（starting、ready、working、waiting、thinking），标签 `状态: `；Claude 模式为空 |
+
+内置 Codex 默认行（没有 `codex.lines` 时）：
+
+| 顺序 | widget | 颜色 | 选项 | 示例 |
+| --- | --- | --- | --- | --- |
+| 1 | model | cyan | rawValue | `GPT-5.5 Fast` |
+| 2 | thinking-effort（与 model 之间是空格分隔符） | cyan | rawValue | `high` |
+| 3 | git-root-dir | blue | hideNoGit | `statusline` |
+| 4 | context-percentage | green | inverse | `剩余: 75.0%` |
+| 5 | tokens-total | yellow | | `合计: 25.0k` |
+| 6 | run-state | brightCyan | rawValue | `working` |
+| 7 | output-speed | brightCyan | rawValue | `~40.0 t/s`、`24.0 t/s` |
+| 8 | git-branch | magenta | hideNoGit | `⎇ main` |
+| 9 | git-review | green | hideNoGit、hideStatus、hideTitle | `PR #12`（链接） |
+
+其余各项之间是 ` · ` 分隔符；minimalistMode 时默认行同样只输出值。
 
 ## 进度
 
