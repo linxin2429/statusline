@@ -226,12 +226,15 @@ git 组与 jj 组只依赖工作目录（stdin `cwd`、`workspace.current_dir`�
 - [x] 现状调研与设计，用户确认三项决定
 - [x] 架构重构（0010）并入 `main`，按重构后的代码核对本计划
 - [x] 集成分支提交共用接口
-- [ ] `u-tree`、`u-codex`、`u-widgets` 并行实现并各自验证
-- [ ] 合入集成分支，完整验证与内存实测
+- [x] `u-tree`、`u-codex`、`u-widgets` 并行实现并各自验证
+- [x] 合入集成分支。另做两处修改：Codex 模式下命名颜色保持 16 色，UI 树中成为 Codex 颜色名以跟随终端主题（`Colors::for_codex`）；后台刷新进程改为两次 fork，常驻进程不再累积僵尸进程
+- [x] 完整验证：fmt、clippy 0 警告；`cargo test --profile fast` 612 项通过（单元 321，端到端 291），比基线 588 多 24 项（删除 Python 兼容、`git.rs` 与写死显示项的测试，新增转换器、快照、配置、widget Codex 模式等测试）；golden 对照 PASS=480 DEVIATION=30 VOLATILE=9 无 FAIL；`integration_test.py` 9 项通过，真实 TUI 中默认行、颜色名、powerline 嵌套 row 背景、spacer、多行、配置错误徽标显示正确
+- [x] 内存实测（`scripts/measure_memory.py`）：Codex 每个状态栏进程 RSS 空闲 4.7 MB、生成中峰值 5.3 MB、130 秒后 5.4 MB，私有 0.3–0.8 MB，比 0010 的基线高约 0.2 MB；Claude Code 单次渲染冷缓存峰值 4.7 MB、热缓存 3.2–3.9 MB，与同条件下的 main 产物一致
 - [ ] 并入 `main` 并重新构建 release
 
 ## 风险
 
-- ccstatusline-zh 的配置界面保存时会丢弃它不认识的键，用它编辑配置会删掉 `codex.lines`。只能直接编辑 JSON，README 中说明。
-- Codex 进程常驻并每秒渲染：git widget 依赖磁盘缓存与 `gitCacheTtlSeconds`，git-review 刷新会从 Codex 进程启动后台子进程。需要确认这两点在常驻进程中不会累积内存或子进程。
-- 嵌套 `row` 的背景色在真实 TUI 中的效果只能实测确认。如果显示不符合预期，先报告，再决定处理方式。
+- ccstatusline-zh 的配置界面保存时会丢弃它不认识的键，用它编辑配置会删掉 `codex.lines`。只能直接编辑 JSON，README 中已说明。
+- Codex 进程常驻并每秒渲染：git widget 使用磁盘缓存与 `gitCacheTtlSeconds`，130 秒内常驻内存稳定；git-review 刷新的后台进程由 init 回收，不留在状态栏进程下（单元测试与隔离环境实测确认）。
+- 渐变逐字符着色，每个字符约占 2 个节点，单行约 120 字符以上会超出 Codex 的 256 节点上限，状态栏显示超限说明。
+- `codex::live::session::tests::lease_expiry_leaves` 依赖 0.5 秒租约，并行负载下偶尔失败（4 次完整运行中 1 次），单独运行稳定通过；本计划未改动其逻辑。
