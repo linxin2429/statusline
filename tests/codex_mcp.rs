@@ -224,9 +224,8 @@ fn snapshot(cwd: &Path, state: &str) -> Value {
 fn minimal_snapshot(cwd: &Path) -> Value {
     json!({
         "account": {"rate_limits": []},
-        "app": {"cli_version": "0.177.4", "display_mode": "raw"},
-        "config": {"statusline_items": []},
-        "thread": {"id": THREAD, "agent": {"state": "starting"}, "model": {"display_name": "GPT-5.4", "provider": "openai"},
+        "app": {"cli_version": "0.177.4"},
+        "thread": {"id": THREAD, "agent": {"state": "starting"}, "model": {"display_name": "GPT-5.4"},
                    "workspace": {"cwd": cwd}, "usage": {"context": {}}},
     })
 }
@@ -318,13 +317,18 @@ fn speed_settings(sb: &Sandbox) {
     sb.settings(&codex_settings(json!([[{"id": "s", "type": "output-speed", "rawValue": true}]])));
 }
 
-/// 速率行：有数字时取第一个数字（如 `20.6`），否则取整行文字（如 `计时不可用`）；没有速率时没有行
+/// 速率行：没有速率时没有行。这些用例没有 daemon，速率都是本轮平均值，格式为 `20.6 t/s`（实时速率才带 `~`），
+/// 返回其中的数字；不可用时返回说明文字（如 `计时不可用`）
 fn speed(lines: Vec<String>) -> Option<String> {
     assert!(lines.len() <= 1, "{lines:?}");
     let line = lines.into_iter().next()?;
-    let start = line.find(|c: char| c.is_ascii_digit());
-    Some(match start {
-        Some(start) => line[start..].split(|c: char| !(c.is_ascii_digit() || c == '.')).next().unwrap().to_owned(),
+    Some(match line.strip_suffix(" t/s") {
+        Some(number) => {
+            let (int, frac) = number.split_once('.').unwrap_or_else(|| panic!("{line}"));
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            assert!(digits(int) && frac.len() == 1 && digits(frac), "{line}");
+            number.to_owned()
+        }
         None => line,
     })
 }
@@ -585,16 +589,12 @@ fn invalid_snapshot_fields() {
         ),
         (drop("/app"), "缺少 app"),
         (drop("/app/cli_version"), "缺少 app.cli_version"),
-        (drop("/app/display_mode"), "缺少 app.display_mode"),
-        (drop("/config/statusline_items"), "缺少 config.statusline_items"),
-        (set("/config/statusline_items", json!([5])), "config.statusline_items[0] 类型错误"),
         (drop("/thread"), "缺少 thread"),
         (set("/thread/id", json!(1)), "thread.id 类型错误"),
         (set("/thread/name", json!(1)), "thread.name 类型错误"),
         (drop("/thread/agent"), "缺少 thread.agent"),
         (set("/thread/agent", json!({})), "缺少 thread.agent.state"),
         (set("/thread/agent/state", json!(5)), "thread.agent.state 类型错误"),
-        (drop("/thread/model/provider"), "缺少 thread.model.provider"),
         (set("/thread/model/display_name", Value::Null), "thread.model.display_name 类型错误"),
         // 带 ? 的字段可以缺省，但不能为 null
         (set("/thread/model/reasoning_level", Value::Null), "thread.model.reasoning_level 类型错误"),
@@ -604,7 +604,7 @@ fn invalid_snapshot_fields() {
         (drop("/thread/usage/total/cache_write_input_tokens"), "缺少 thread.usage.total.cache_write_input_tokens"),
         (set("/thread/usage/total/output_tokens", json!(true)), "thread.usage.total.output_tokens 类型错误"),
         (set("/thread/permissions", Value::Null), "thread.permissions 类型错误"),
-        (set("/thread/permissions", json!({"display_name": "x", "type": "external"})), "缺少 thread.permissions.network"),
+        (set("/thread/permissions", json!({"type": "disabled"})), "缺少 thread.permissions.display_name"),
     ];
     let mut requests: Vec<Value> = cases.iter().enumerate().map(|(i, (snapshot, _))| read_request(i as i64, snapshot)).collect();
     requests.push(json!({"id": 99, "method": "ping"}));
@@ -626,10 +626,13 @@ fn optional_snapshot_fields() {
         minimal_snapshot(&sb.work),
         // 可为 null 的字段取 null
         with(full.clone(), "/account/rate_limits/0/primary_limit", Value::Null),
-        with(full.clone(), "/account/rate_limits/0/limit_name", Value::Null),
         // 未知字段与新的字面量取值
         with(with(full.clone(), "/thread/agent/state", json!("compacting")), "/thread/future", json!({"x": 1})),
-        with(full, "/thread/permissions", json!({"display_name": "Full access", "type": "disabled"})),
+        // 不读取的字段缺失或类型不符都不影响显示
+        without(without(without(full.clone(), "/config"), "/app/display_mode"), "/thread/model/provider"),
+        with(with(full.clone(), "/account/workspace", json!(5)), "/account/rate_limits/0/limit_name", json!([])),
+        with(with(full.clone(), "/thread/approval", json!("x")), "/app/display_mode", json!(1)),
+        with(full, "/thread/permissions", json!({"display_name": "Full access", "type": "external"})),
     ];
     let requests: Vec<Value> = snapshots.iter().enumerate().map(|(i, s)| read_request(i as i64, s)).collect();
     let (responses, out) = serve(&sb, &input(&requests));
@@ -647,12 +650,15 @@ fn default_lines_without_settings() {
     sb.git_repo();
     let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
     assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
-    let text = lines(&responses[0]).join("\n");
-    // 内置的 Codex 默认行：模型、项目名与 git 分支
-    for part in ["GPT-5.4", "work", "main"] {
-        assert!(text.contains(part), "{part}: {text}");
-    }
-    assert!(!text.contains(BADGE.trim_end()), "{text}");
+    // 内置的 Codex 默认行。生成中但还没有实时样本：output-speed 为空，连同它的分隔符一起省略
+    assert_eq!(lines(&responses[0]), ["GPT-5.4 high · work · 剩余: 75.0% · 合计: 1.0k · working · ⎇ main"]);
+    // 不在 git 仓库中、快照只有必需字段
+    let plain = sb.root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let (responses, out) = serve(&sb, &input(&[read_request(1, &minimal_snapshot(&plain))]));
+    assert_eq!((out.code(), log(&out.stderr)), (0, vec![]));
+    // 没有推理级别时为 default；上下文、token 与 git 组为空
+    assert_eq!(lines(&responses[0]), ["GPT-5.4 default · starting"]);
 }
 
 #[test]
@@ -667,8 +673,7 @@ fn codex_lines_replace_claude_lines() {
     // 只有 lines 时用内置的 Codex 默认行，不用 Claude 的行
     sb.settings(&json!({"version": 3, "colorLevel": 0, "lines": [[text("c", "claude")]]}));
     let (responses, _) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
-    let text = lines(&responses[0]).join("\n");
-    assert!(text.contains("GPT-5.4") && !text.contains("claude"), "{text}");
+    assert_eq!(lines(&responses[0]), ["GPT-5.4 high · 剩余: 75.0% · 合计: 1.0k · working"]);
 }
 
 #[test]
@@ -700,14 +705,13 @@ fn settings_reloaded_when_changed() {
     assert_eq!(server.render(&working), ["BBB"]);
     // 配置无效：默认行之前加徽标，错误只在文件变化时报告一次
     fs::write(&path, "{broken").unwrap();
+    let default = "GPT-5.4 high · 剩余: 75.0% · 合计: 1.0k · working";
     for _ in 0..2 {
-        let lines = server.render(&working);
-        assert!(lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
+        assert_eq!(server.render(&working), [format!("{BADGE}{default}")]);
     }
     // 删除配置：默认行，没有徽标
     fs::remove_file(&path).unwrap();
-    let lines = server.render(&working);
-    assert!(!lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
+    assert_eq!(server.render(&working), [default]);
     sb.settings(&codex_settings(json!([[text("a", "CCC")]])));
     assert_eq!(server.render(&working), ["CCC"]);
     let stderr = server.finish();
@@ -718,21 +722,21 @@ fn settings_reloaded_when_changed() {
 #[test]
 fn invalid_codex_lines_show_badge() {
     let (sb, _) = sandbox();
-    sb.settings(&json!({"version": 3, "codex": {"lines": [[{"type": "custom-text"}]]}}));
+    let path = sb.settings(&codex_settings(json!([[text("a", "x"), {"id": "b", "type": "custom-text", "color": 5}]])));
     let (responses, out) = serve(&sb, &input(&[read_request(1, &snapshot(&sb.work, "working"))]));
     assert_eq!(out.code(), 0);
-    let lines = lines(&responses[0]);
-    assert!(lines[0].starts_with(BADGE) && lines.join("\n").contains("GPT-5.4"), "{lines:?}");
-    assert!(log(&out.stderr).iter().any(|line| line.contains("codex.lines[0][0].id")), "{}", out.stderr);
+    // 整个配置无效：用默认设置与内置的 Codex 默认行，第一行前加徽标
+    assert_eq!(lines(&responses[0]), [format!("{BADGE}GPT-5.4 high · 剩余: 75.0% · 合计: 1.0k · working")]);
+    assert_eq!(log(&out.stderr), [format!("statusline: {}: codex.lines[0][1].color: expected string，使用默认配置", path.display())]);
 }
 
 #[test]
 fn render_error_shows_message() {
     let (sb, _) = sandbox();
     sb.git_repo();
-    // 不缓存 git 结果，每次渲染都运行 git
+    // git 结果只缓存 1 毫秒，每次渲染都运行 git（0 表示永不过期）
     let mut settings = codex_settings(json!([[{"id": "b", "type": "git-branch"}]]));
-    settings["gitCacheTtlSeconds"] = json!(0);
+    settings["gitCacheTtlSeconds"] = json!(0.001);
     sb.settings(&settings);
     let working = snapshot(&sb.work, "working");
     let fake = sb.script("git", "echo 'fatal: something broke' >&2\nexit 128");

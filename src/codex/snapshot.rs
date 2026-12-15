@@ -1,6 +1,6 @@
-// 状态栏快照：按 codex-cli 的 statusline.d.ts 校验 `StatuslineState`，转换为 Claude stdin 结构的 `StatusJson`
-// 和 widget 直接使用的 `Codex` 数据。d.ts 中带 `?` 的字段可以缺省，类型为 `T | null` 的字段可以缺省或为 null；
-// 字符串字面量联合（如 RunState）只校验是字符串，新版 Codex 增加的取值照常显示。
+// 状态栏快照：转换为 Claude stdin 结构的 `StatusJson` 和 widget 直接使用的 `Codex` 数据。只按 codex-cli 的
+// statusline.d.ts 校验转换时读取的字段：Codex 收到错误响应会停掉状态栏，不读取的字段变化不能让它失效。
+// d.ts 中带 `?` 的字段可以缺省，类型为 `T | null` 的字段可以缺省或为 null；RunState 等字面量联合只校验是字符串。
 use serde_json::{Map, Value, json};
 
 use super::mcp::{Invalid, missing, wrong};
@@ -117,12 +117,10 @@ impl<'a> Snapshot<'a> {
     pub(super) fn parse(raw: &'a Value) -> Result<Self, Invalid> {
         let root = Obj::new(raw, String::new())?;
 
-        let account = root.object("account")?;
         let mut limits = Vec::new();
-        for (item, path) in account.array("rate_limits")? {
+        for (item, path) in root.object("account")?.array("rate_limits")? {
             let snapshot = Obj::new(item, path)?;
             let limit_id = snapshot.string("limit_id")?;
-            snapshot.nullable_string("limit_name")?;
             for key in ["primary_limit", "secondary_limit"] {
                 if let Some(window) = snapshot.nullable_object(key)? {
                     limits.push(CodexLimit {
@@ -134,19 +132,7 @@ impl<'a> Snapshot<'a> {
                 }
             }
         }
-        if let Some(workspace) = account.optional_object("workspace")? {
-            workspace.string("headline")?;
-        }
-
-        let app = root.object("app")?;
-        let cli_version = app.string("cli_version")?;
-        app.string("display_mode")?;
-
-        let config = root.object("config")?;
-        for (item, path) in config.array("statusline_items")? {
-            item.as_str().ok_or_else(|| wrong(&path))?;
-        }
-        config.optional_string("profile")?;
+        let cli_version = root.object("app")?.string("cli_version")?;
 
         let thread = root.object("thread")?;
         let thread_id = thread.string("id")?;
@@ -154,12 +140,9 @@ impl<'a> Snapshot<'a> {
         let run_state = thread.object("agent")?.string("state")?;
 
         let model = thread.object("model")?;
-        model.optional_string("access_program")?;
         let model_name = model.string("display_name")?;
         let model_id = model.optional_string("id")?;
-        model.string("provider")?;
         let reasoning_level = model.optional_string("reasoning_level")?;
-        model.optional_string("service_tier")?;
         let service_tier = model.optional_string("service_tier_display_name")?;
 
         let cwd = thread.object("workspace")?.string("cwd")?;
@@ -171,32 +154,20 @@ impl<'a> Snapshot<'a> {
         let context_used_percentage = context.optional_number("used_percentage")?;
         let tokens = match usage.optional_object("total")? {
             None => None,
-            Some(total) => {
-                let tokens = CodexTokens {
-                    total_input: total.number("total_input_tokens")?,
-                    cache_read_input: total.number("cache_read_input_tokens")?,
-                    cache_write_input: total.number("cache_write_input_tokens")?,
-                    output: total.number("output_tokens")?,
-                };
-                total.number("other_input_tokens")?;
-                Some(tokens)
-            }
+            Some(total) => Some(CodexTokens {
+                total_input: total.number("total_input_tokens")?,
+                cache_read_input: total.number("cache_read_input_tokens")?,
+                cache_write_input: total.number("cache_write_input_tokens")?,
+                output: total.number("output_tokens")?,
+            }),
         };
         let total_cost_usd = match usage.optional_object("cost")? {
             None => None,
-            Some(cost) => {
-                cost.optional_number("total_credits")?;
-                cost.optional_number("total_cost_usd")?
-            }
+            Some(cost) => cost.optional_number("total_cost_usd")?,
         };
-
-        if let Some(approval) = thread.optional_object("approval")? {
-            approval.string("policy")?;
-            approval.string("reviewer")?;
-        }
         let permissions = match thread.optional_object("permissions")? {
             None => None,
-            Some(permissions) => Some(parse_permissions(&permissions)?),
+            Some(permissions) => Some(permissions.string("display_name")?),
         };
 
         Ok(Snapshot {
@@ -270,23 +241,6 @@ impl<'a> Snapshot<'a> {
             limits: self.limits.clone(),
         }
     }
-}
-
-/// `Permissions`：公共字段与按 `type` 区分的变体字段，返回 `display_name`
-fn parse_permissions<'a>(permissions: &Obj<'a>) -> Result<&'a str, Invalid> {
-    let display_name = permissions.string("display_name")?;
-    permissions.optional_string("profile_id")?;
-    match permissions.string("type")? {
-        "managed" => {
-            permissions.object("file_system")?.string("type")?;
-            permissions.string("network")?;
-        }
-        "external" => {
-            permissions.string("network")?;
-        }
-        _ => {}
-    }
-    Ok(display_name)
 }
 
 /// 测试用的完整快照：d.ts 中的全部字段都有值
@@ -373,10 +327,8 @@ mod tests {
     fn minimal() -> Value {
         json!({
             "account": {"rate_limits": []},
-            "app": {"cli_version": "0.177.4", "display_mode": "raw"},
-            "config": {"statusline_items": []},
-            "thread": {"id": "t1", "agent": {"state": "starting"},
-                       "model": {"display_name": "GPT-5.4", "provider": "openai"},
+            "app": {"cli_version": "0.177.4"},
+            "thread": {"id": "t1", "agent": {"state": "starting"}, "model": {"display_name": "GPT-5.4"},
                        "workspace": {"cwd": "/w"}, "usage": {"context": {}}},
         })
     }
@@ -388,19 +340,14 @@ mod tests {
             "/account/rate_limits",
             "/account/rate_limits/0/limit_id",
             "/account/rate_limits/0/primary_limit/used_percent",
-            "/account/workspace/headline",
             "/app",
             "/app/cli_version",
-            "/app/display_mode",
-            "/config",
-            "/config/statusline_items",
             "/thread",
             "/thread/id",
             "/thread/agent",
             "/thread/agent/state",
             "/thread/model",
             "/thread/model/display_name",
-            "/thread/model/provider",
             "/thread/workspace",
             "/thread/workspace/cwd",
             "/thread/usage",
@@ -408,27 +355,37 @@ mod tests {
             "/thread/usage/total/total_input_tokens",
             "/thread/usage/total/cache_read_input_tokens",
             "/thread/usage/total/cache_write_input_tokens",
-            "/thread/usage/total/other_input_tokens",
             "/thread/usage/total/output_tokens",
-            "/thread/approval/policy",
-            "/thread/approval/reviewer",
             "/thread/permissions/display_name",
-            "/thread/permissions/type",
-            "/thread/permissions/file_system",
-            "/thread/permissions/file_system/type",
-            "/thread/permissions/network",
         ];
         for pointer in required {
             let path = pointer[1..].replace("/0/", "[0].").replace('/', ".");
             assert_eq!(parse(&remove(pointer)).unwrap_err(), format!("缺少 {path}"), "{pointer}");
         }
-        // external 也要求 network，disabled 没有变体字段
-        let external = json!({"display_name": "External", "type": "external"});
-        assert_eq!(parse(&set("/thread/permissions", external)).unwrap_err(), "缺少 thread.permissions.network");
-        let disabled = json!({"display_name": "Full access", "type": "disabled"});
-        assert!(parse(&set("/thread/permissions", disabled)).is_ok());
-        // 未知的类型只校验公共字段
-        assert!(parse(&set("/thread/permissions", json!({"display_name": "X", "type": "future"}))).is_ok());
+    }
+
+    #[test]
+    fn unread_fields_not_checked() {
+        let cases = [
+            ("/config", None),
+            ("/app/display_mode", Some(json!(5))),
+            ("/account/workspace", Some(Value::Null)),
+            ("/account/rate_limits/1/limit_name", Some(json!(1))),
+            ("/thread/model/provider", None),
+            ("/thread/model/service_tier", Some(json!(1))),
+            ("/thread/approval", Some(json!("x"))),
+            ("/thread/permissions/type", None),
+            ("/thread/permissions/file_system", Some(json!(null))),
+            ("/thread/usage/total/other_input_tokens", None),
+            ("/thread/usage/cost/total_credits", Some(json!("3"))),
+        ];
+        for (pointer, value) in cases {
+            let snapshot = match value {
+                Some(value) => set(pointer, value),
+                None => remove(pointer),
+            };
+            assert!(parse(&snapshot).is_ok(), "{pointer}");
+        }
     }
 
     #[test]
@@ -437,24 +394,25 @@ mod tests {
             ("/account", json!([]), "account"),
             ("/account/rate_limits", json!({}), "account.rate_limits"),
             ("/account/rate_limits/1", json!("codex"), "account.rate_limits[1]"),
-            ("/account/rate_limits/1/limit_name", json!(1), "account.rate_limits[1].limit_name"),
+            ("/account/rate_limits/1/limit_id", json!(1), "account.rate_limits[1].limit_id"),
             ("/account/rate_limits/0/primary_limit", json!(5), "account.rate_limits[0].primary_limit"),
             ("/account/rate_limits/0/primary_limit/used_percent", json!("12"), "account.rate_limits[0].primary_limit.used_percent"),
             ("/account/rate_limits/0/secondary_limit/window_minutes", json!("w"), "account.rate_limits[0].secondary_limit.window_minutes"),
-            ("/account/workspace", Value::Null, "account.workspace"),
+            ("/account/rate_limits/0/primary_limit/resets_at", json!("soon"), "account.rate_limits[0].primary_limit.resets_at"),
+            ("/app", json!("0.177.4"), "app"),
             ("/app/cli_version", json!(177), "app.cli_version"),
-            ("/config/statusline_items", json!("model"), "config.statusline_items"),
-            ("/config/statusline_items/1", json!(5), "config.statusline_items[1]"),
-            ("/config/profile", Value::Null, "config.profile"),
             ("/thread/id", json!(1), "thread.id"),
             ("/thread/name", json!(false), "thread.name"),
             ("/thread/agent/state", json!(["ready"]), "thread.agent.state"),
             ("/thread/model", json!("GPT"), "thread.model"),
+            ("/thread/model/id", json!(5), "thread.model.id"),
             ("/thread/model/reasoning_level", Value::Null, "thread.model.reasoning_level"),
             ("/thread/model/service_tier_display_name", json!(true), "thread.model.service_tier_display_name"),
             ("/thread/workspace/cwd", json!(1), "thread.workspace.cwd"),
             ("/thread/usage/context/used_percentage", json!("50"), "thread.usage.context.used_percentage"),
             ("/thread/usage/context/context_window_size", Value::Null, "thread.usage.context.context_window_size"),
+            ("/thread/usage/context/used_tokens", json!("1"), "thread.usage.context.used_tokens"),
+            ("/thread/usage/cost", json!(1), "thread.usage.cost"),
             ("/thread/usage/total", Value::Null, "thread.usage.total"),
             ("/thread/usage/total/output_tokens", json!(true), "thread.usage.total.output_tokens"),
             ("/thread/usage/cost/total_cost_usd", json!("0.4"), "thread.usage.cost.total_cost_usd"),

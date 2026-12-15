@@ -28,30 +28,25 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 ## 快照校验
 
-`resources/read` 的 `params._meta["com.openai/codex-statusline-state"]` 按 `statusline.d.ts` 的 `StatuslineState` 校验，按 account、app、config、thread 的顺序逐字段检查，第一个问题返回 -32602。
+`resources/read` 的 `params._meta["com.openai/codex-statusline-state"]` 只校验转换时读取的字段，类型按 `statusline.d.ts` 的 `StatuslineState`，按 account、app、thread 的顺序检查，第一个问题返回 -32602。Codex 收到错误响应会停掉状态栏，所以不读取的字段（`config`、`app.display_mode`、`model.provider`、`thread.approval`、`permissions` 的其他字段、`account.workspace`、`limit_name` 等）缺失或类型变化都不检查；原始快照仍完整放在 `codex` 键下。
 
-- 必需字段缺失报 `缺少`，类型不符报 `类型错误`。`key?: T` 可以缺省，存在时必须是 T（null 也是类型错误）；`key: T | null` 可以缺省或为 null。
-- 数字字段只接受 JSON 数字，字符串字段只接受 JSON 字符串。字符串字面量联合（`RunState`、`DisplayMode`、`StatuslineItemId` 等）只校验是字符串，新版 Codex 增加的取值照常接受。未知字段忽略。
-- `Permissions` 先校验 `display_name`、`type` 与可选的 `profile_id`；`type` 为 `managed` 时还要求 `file_system.type` 与 `network`，为 `external` 时要求 `network`，其他取值不再要求变体字段。
+- 必需字段缺失报 `缺少`，类型不符报 `类型错误`，路径如 `account.rate_limits[0].primary_limit.used_percent`。`key?: T` 可以缺省，存在时必须是 T（null 也是类型错误）；`key: T | null` 可以缺省或为 null。
+- 数字字段只接受 JSON 数字，字符串字段只接受 JSON 字符串。`RunState` 等字符串字面量联合只校验是字符串，新版 Codex 增加的取值照常接受。
 
 | 对象 | 必需字段 | 可选字段 |
 | --- | --- | --- |
-| 根 | `account`、`app`、`config`、`thread` | |
-| `account` | `rate_limits`（数组） | `workspace` |
-| `account.rate_limits[i]` | `limit_id` | `limit_name`、`primary_limit`、`secondary_limit`（可为 null） |
+| 根 | `account`、`app`、`thread` | |
+| `account` | `rate_limits`（数组） | |
+| `account.rate_limits[i]` | `limit_id` | `primary_limit`、`secondary_limit`（可为 null） |
 | 限额窗口 | `used_percent` | `window_minutes`、`resets_at`（可为 null） |
-| `account.workspace` | `headline` | |
-| `app` | `cli_version`、`display_mode` | |
-| `config` | `statusline_items`（字符串数组） | `profile` |
-| `thread` | `id`、`agent.state`、`model`、`workspace.cwd`、`usage` | `name`（可为 null）、`approval`、`permissions` |
-| `thread.model` | `display_name`、`provider` | `access_program`、`id`、`reasoning_level`、`service_tier`、`service_tier_display_name` |
+| `app` | `cli_version` | |
+| `thread` | `id`、`agent.state`、`model`、`workspace.cwd`、`usage` | `name`（可为 null）、`permissions` |
+| `thread.model` | `display_name` | `id`、`reasoning_level`、`service_tier_display_name` |
 | `thread.usage` | `context` | `total`、`cost` |
 | `thread.usage.context` | | `context_window_size`、`used_tokens`、`used_percentage` |
-| `thread.usage.total` | `total_input_tokens`、`cache_read_input_tokens`、`cache_write_input_tokens`、`other_input_tokens`、`output_tokens` | |
-| `thread.usage.cost` | | `total_cost_usd`、`total_credits` |
-| `thread.approval` | `policy`、`reviewer` | |
-
-`config.statusline_items`（Codex `/statusline` 中选择的显示项）只校验，不影响显示。
+| `thread.usage.total` | `total_input_tokens`、`cache_read_input_tokens`、`cache_write_input_tokens`、`output_tokens` | |
+| `thread.usage.cost` | | `total_cost_usd` |
+| `thread.permissions` | `display_name` | |
 
 ## 统一数据
 
@@ -134,8 +129,8 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 ## 测试
 
 - 单元测试在各模块的 `tests` 子模块中：快照的必需与可选字段、转换出的 `StatusJson` 与 `Codex`、速率的各种状态、配置缓存、参数解析。观察端协议用 `UnixStream::pair` 和 `tungstenite::accept` 的假 Daemon（`live/session/fake_daemon.rs`）回放响应，每发一条事件用 ping/pong 等客户端处理完再记录窗口。
-- `tests/codex_mcp.rs` 在沙箱 HOME 中运行可执行文件：MCP 协议、参数与 CODEX_HOME、快照校验、默认行、`codex.lines`、`--config`、配置变化后重新读取、无效配置徽标、渲染错误、custom-command 收到的 JSON，以及平均速率与没有 Daemon 时的速率。只比较 UI 树中每行的可见文字。
-- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），用 `--config` 指向测试自己的配置，通过状态栏输出、进程线程数和 stderr 黑盒验证观察端；真实 TUI 用例检查默认行、`codex.lines`、powerline 和配置错误徽标，配置在 TUI 运行中改写。状态栏客户端 `scripts/codex_client.py` 与 `scripts/measure_memory.py` 共用，每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
+- `tests/codex_mcp.rs` 在沙箱 HOME 中运行可执行文件：MCP 协议、参数与 CODEX_HOME、快照校验（读取的字段与不读取的字段）、默认行、`codex.lines`、`--config`、配置变化后重新读取、无效配置徽标、渲染错误、custom-command 收到的 JSON，以及平均速率与没有 Daemon 时的速率。只比较 UI 树中每行的可见文字。
+- `integration_test.py` 启动 release 可执行文件（默认 `target/x86_64-unknown-linux-gnu/release/statusline`，可用 `STATUSLINE` 环境变量指定），用 `--config` 指向测试自己的配置、HOME 指向临时目录，通过状态栏输出、进程线程数和 stderr 黑盒验证观察端。真实 TUI 用例在 tmux 中运行 Codex，配置在 TUI 运行中改写，用 `capture-pane -e` 检查文字与颜色：默认行、`codex.lines` 中的实时速率与平均值、带端帽和背景色的 powerline（每段背景色与分隔符颜色）、flex-separator 把右侧内容推到行尾、多行、配置错误徽标。状态栏客户端 `scripts/codex_client.py` 与 `scripts/measure_memory.py` 共用，每个请求限时 10 秒，超时即失败；PATH 中没有 codex 时跳过整个模块。观察端是否已完成 initialize 由观察端 socket 的读超时判断（用 `pidfd_getfd` 复制状态栏进程的 socket 读取 `SO_RCVTIMEO`，大于 RPC 超时即为稳定等待），需要 Linux 5.6 以上并允许父进程 ptrace 子进程。模拟模型每个测试重新开始。
 
 ## 分词器
 

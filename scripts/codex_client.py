@@ -13,10 +13,11 @@ STATE_KEY = "com.openai/codex-statusline-state"
 
 
 class StatuslineClient:
-    def __init__(self, command, cwd, home):
+    # home 为 CODEX_HOME；user_home 为进程的 HOME，ccstatusline 配置与 widget 缓存在其下，调用方传隔离目录。
+    def __init__(self, command, cwd, home, user_home):
         self.process = subprocess.Popen(command, cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                                        env={"PATH": os.environ["PATH"], "HOME": str(user_home),
                                              "CODEX_HOME": str(home)}, text=True)
         self.cwd = cwd
         self.sequence = 0
