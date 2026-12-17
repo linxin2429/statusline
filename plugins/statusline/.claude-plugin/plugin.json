@@ -1,0 +1,6 @@
+{
+  "name": "statusline",
+  "version": "0.1.0",
+  "description": "使用 ccstatusline 配置渲染 Claude Code 状态栏，支持多行、Powerline 和技能记录。",
+  "author": { "name": "statusline" }
+}

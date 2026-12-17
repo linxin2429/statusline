@@ -1,0 +1,11 @@
+{
+  "name": "statusline",
+  "version": "0.1.0",
+  "description": "使用 ccstatusline 配置渲染 Codex 状态栏，显示实时和本轮平均输出速率。",
+  "mcpServers": "./codex.mcp.json",
+  "interface": {
+    "displayName": "Statusline",
+    "shortDescription": "自定义 Codex 状态栏与输出速率",
+    "category": "Developer Tools"
+  }
+}

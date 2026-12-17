@@ -1,6 +1,6 @@
 # statusline
 
-一个 Rust 可执行文件，提供两种状态栏：
+Codex 和 Claude Code 共用的本地插件。两个客户端使用同一个 Rust 可执行文件。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -10,7 +10,19 @@
 
 设计、进度与内存数据见 `docs/plans/0006-rust-statusline.md`，行为规格见 `docs/codex/` 与 `docs/ccstatusline/`。
 
-## 构建
+## 安装和更新插件
+
+在 Linux x86_64 上准备下述构建依赖、Bash、jq、Codex CLI 和 Claude Code。已验证 codex-cli 0.178.0 和 Claude Code 2.1.351。在仓库根目录运行
+
+```sh
+./scripts/install-plugins.sh
+```
+
+脚本构建 release，将程序放到 `plugins/statusline/bin/statusline`，把当前仓库注册为两端的本地市场 `statusline-local`，安装用户级插件 `statusline@statusline-local` 并比对程序内容。源码更新后重跑同一命令。插件清单的版本号需要与 Cargo 包版本一致。
+
+首次安装还需按下面两节选择状态栏。脚本不覆盖已有的状态栏选择、刷新间隔或 hook。更新后新开会话加载新版本。请保留仓库目录，Claude Code 的本地插件直接从这里加载。可用 `codex plugin list --marketplace statusline-local` 和 `claude plugin list` 查看安装状态。
+
+## 单独构建
 
 需要 Rust（edition 2024）和静态 glibc（`glibc-static` 或 `libc6-dev`）。
 
@@ -22,23 +34,17 @@ cargo build --release
 
 ## 在 Codex 中使用
 
-在 `~/.codex/config.toml` 中注册 MCP 服务，并把 TUI 状态栏交给它：
+插件通过 `codex.mcp.json` 注册 `token_rate`。在 `~/.codex/config.toml` 对应的表中设置以下两项。若已手动注册本项目的 `[mcp_servers.token_rate]`，移除该表，让插件提供服务。
 
 ```toml
 [features]
 tui_extensions_statusline = true
 
-[mcp_servers.token_rate]
-command = "/path/to/statusline"
-args = ["codex"]
-env_vars = ["CODEX_HOME"]
-omit_tools_from = ["direct", "deferred", "code_mode"]
-
 [tui]
 status_line_provider = { server = "token_rate", tool = "token_rate" }
 ```
 
-Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）；没有时生成中不显示速率。
+Codex 从插件缓存启动状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）。默认行中，`working` 是运行状态，旁边的 `~… t/s` 是实时输出速率。只统计助手文本增量，样本满 1 秒后显示，消息结束或停顿 2 秒后清空。工具运行和短消息期间可能只看到状态。空闲时显示本轮符合计时条件的消息平均速率。
 
 显示内容由 Claude Code 也在用的 `~/.config/ccstatusline/settings.json` 控制：Codex 使用其中的 `codex.lines`，格式与 `lines` 相同；没有 `codex.lines` 时使用内置的 Codex 默认行（模型与推理级别、项目名、剩余上下文、已用 token、速率、git 分支、PR）。颜色级别、powerline、分隔符等其他设置两边共用，配置无效时第一行前显示 `⚠ invalid config`。修改配置后下一次刷新即生效。
 
@@ -58,18 +64,18 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 
 - Codex `/statusline` 中选择的显示项不再起作用，只需在其中选择本状态栏作为提供者。
 - ccstatusline-zh 的配置界面保存时会删掉它不认识的 `codex` 键，所以 `codex.lines` 只能直接编辑 JSON。
-- 用 `args = ["codex", "--config", "/path/to/settings.json"]` 可让 Codex 使用另一份配置文件。
-- custom-command 收到的 JSON 与 Claude Code 的结构相同（会话、模型、上下文等由 Codex 快照转换而来），原始快照在顶层 `codex` 键中。
+- 如需单独指定 Codex 配置，在 `plugins/statusline/codex.mcp.json` 中设置 `"args": ["codex", "--config", "/绝对路径/settings.json"]`，重新安装。
+- custom-command 在会话工作目录执行，收到的 JSON 与 Claude Code 的结构相同（会话、模型、上下文等由 Codex 快照转换而来），原始快照在顶层 `codex` 键中。
 
 ## 在 Claude Code 中使用
 
-在 `~/.claude/settings.json` 中设置：
+插件提供 `bin/statusline`。在 `~/.claude/settings.json` 中合并安装脚本输出的 `statusLine`，使用插件程序的绝对路径。如已有设置，只需替换 `command`。例如
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "/path/to/statusline",
+    "command": "/path/to/repo/plugins/statusline/bin/statusline",
     "padding": 0
   }
 }
@@ -88,8 +94,8 @@ Codex 为每个工作目录启动一个状态栏进程。实时速率需要 Code
 ```json
 {
   "hooks": {
-    "PreToolUse": [{ "matcher": "Skill", "hooks": [{ "type": "command", "command": "/path/to/statusline --hook" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/statusline --hook" }] }]
+    "PreToolUse": [{ "matcher": "Skill", "hooks": [{ "type": "command", "command": "/path/to/repo/plugins/statusline/bin/statusline --hook" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/repo/plugins/statusline/bin/statusline --hook" }] }]
   }
 }
 ```

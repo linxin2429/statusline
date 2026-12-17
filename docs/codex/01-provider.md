@@ -50,7 +50,7 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 ## 统一数据
 
-快照转换为 Claude stdin 结构的 JSON，经 `claude::status::parse_status` 得到 `StatusJson`。custom-command 收到的是它的规范化 JSON，原始快照原样放在顶层 `codex` 键。
+快照转换为 Claude stdin 结构的 JSON，经 `claude::status::parse_status` 得到 `StatusJson`。custom-command 收到的是它的规范化 JSON，原始快照原样放在顶层 `codex` 键。插件将 MCP 进程工作目录设为安装目录以定位可执行文件。custom-command 子进程单独使用 `thread.workspace.cwd`，相对路径按会话工作目录解析。
 
 | `StatusJson` 字段 | 快照来源 |
 | --- | --- |
@@ -115,6 +115,7 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 ## 实时速率（`Window`、`Observer`）
 
+- 默认行同时包含运行状态和速率。只采样 `item/agentMessage/delta`，对应消息完成时清空窗口。工具执行期间可能仅显示 `working`。
 - 时间用进程内单调时钟的秒数（f64），所有函数接受 `now` 参数以便测试。
 - `Window`：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不出速率。
 - 观察端协议：以 `codex-tui` 身份和快照的 `app.cli_version` 初始化，带 `optOutNotificationMethods` 列表；先只读 `thread/read` 确认会话，再 `thread/resume` 订阅；`turn/completed` 只清窗口；租约 6 秒、RPC 超时 3 秒；resume 失败在 active 期间每 0.25 秒重试（含首次最多发送 4 次）；只有 initialize 失败是致命错误；永不回复服务端请求；日志去重。

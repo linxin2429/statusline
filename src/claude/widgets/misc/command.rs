@@ -127,7 +127,7 @@ fn failure_text(status: ExitStatus) -> String {
 }
 
 /// custom-command 的显示文本（空串表示不显示）
-pub fn render(item: &Item, data: &StatusJson) -> String {
+pub fn render(item: &Item, data: &StatusJson, cwd: Option<&str>) -> String {
     let Some(command) = item.command_path.as_deref().filter(|c| !c.is_empty()) else {
         return String::new();
     };
@@ -139,7 +139,12 @@ pub fn render(item: &Item, data: &StatusJson) -> String {
     let timeout = (timeout_ms > 0.0).then(|| Duration::from_millis(timeout_ms.min(u64::MAX as f64) as u64));
     let input = stdin_json(data);
     let opts = sys::Options { input: Some(input.as_bytes()), max_stdout: Some(NODE_MAX_BUFFER), timeout, ..sys::Options::default() };
-    let captured = match sys::capture(Command::new("/bin/sh").arg("-c").arg(command), &opts) {
+    let mut shell = Command::new("/bin/sh");
+    shell.arg("-c").arg(command);
+    if let Some(dir) = cwd {
+        shell.current_dir(dir);
+    }
+    let captured = match sys::capture(&mut shell, &opts) {
         Ok(captured) => captured,
         Err(e) => {
             return match e.kind() {
@@ -212,7 +217,7 @@ mod tests {
 
     fn run(json_item: &str) -> String {
         let it = crate::claude::widgets::testing::item(json_item);
-        render(&it, &data(r#"{"session_id":"s1"}"#))
+        render(&it, &data(r#"{"session_id":"s1"}"#), None)
     }
 
     #[test]

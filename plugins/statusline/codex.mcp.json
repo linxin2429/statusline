@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "token_rate": {
+      "command": "./bin/statusline",
+      "cwd": ".",
+      "args": ["codex"],
+      "env_vars": ["CODEX_HOME"],
+      "omit_tools_from": ["direct", "deferred", "code_mode"]
+    }
+  }
+}

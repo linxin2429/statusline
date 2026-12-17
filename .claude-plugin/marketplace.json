@@ -1,0 +1,8 @@
+{
+  "name": "statusline-local",
+  "metadata": { "description": "Codex 与 Claude Code 共用的本地状态栏" },
+  "owner": { "name": "statusline" },
+  "plugins": [
+    { "name": "statusline", "source": "./plugins/statusline" }
+  ]
+}

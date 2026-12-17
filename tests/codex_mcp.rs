@@ -757,6 +757,17 @@ fn render_error_shows_message() {
 }
 
 #[test]
+fn custom_command_uses_workspace_instead_of_plugin_directory() {
+    let (sb, _) = sandbox();
+    let project = sb.root.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("label"), "workspace").unwrap();
+    sb.settings(&codex_settings(json!([[{"id": "c", "type": "custom-command", "commandPath": "cat label"}]])));
+    let (responses, _) = serve(&sb, &input(&[read_request(1, &minimal_snapshot(&project))]));
+    assert_eq!(lines(&responses[0]), ["workspace"]);
+}
+
+#[test]
 fn custom_command_receives_status_json() {
     let (sb, _) = sandbox();
     let capture = sb.root.join("stdin.json");

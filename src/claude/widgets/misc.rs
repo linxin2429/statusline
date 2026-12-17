@@ -85,7 +85,8 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
         }
         CurrentWorkingDir => current_working_dir(item, ctx),
         Link => Some(link(item)),
-        CustomCommand => Some(command::render(item, ctx.data)),
+        // Codex 插件从安装目录启动，自定义命令仍需在会话的工作目录执行。
+        CustomCommand => Some(command::render(item, ctx.data, codex.and(ctx.data.cwd.as_deref()))),
     })
 }
 

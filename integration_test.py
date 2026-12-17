@@ -1,5 +1,5 @@
 # 在隔离 CODEX_HOME、隔离共享 Daemon 和回环地址上的模拟模型中验证 Rust 状态栏，不连接用户会话或付费模型。
-# 状态栏进程用 --config 读取测试自己的 ccstatusline 配置，不读用户的配置。
+# 直接启动的进程使用 --config，TUI 从本地市场安装插件，读取隔离 HOME 的 ccstatusline 配置。
 # 先构建 release 可执行文件，再运行：.venv/bin/python -EsB -m unittest -v integration_test
 # STATUSLINE 环境变量可指定其他可执行文件。需要 PATH 中的 codex。真实 TUI 用例另需 tmux，缺少时跳过。
 # 升级 Codex 后应重新运行。
@@ -42,7 +42,7 @@ AVERAGE = re.compile(r"(?<![~\d.])\d+\.\d t/s")
 # Provider 只显示 output-speed。
 SPEED_LINES = [[{"id": "speed", "type": "output-speed", "rawValue": True}]]
 MARK = "statusline-it"
-VERSION = HOME = USER = WORK = SOCKET = None
+VERSION = HOME = USER = WORK = SOCKET = SERVER = None
 
 
 class Model(BaseHTTPRequestHandler):
@@ -186,7 +186,7 @@ def provider_settings():
 
 
 def tui_settings():
-    return HOME / "tui-settings.json"
+    return USER / ".config/ccstatusline/settings.json"
 
 
 def write_settings(path, settings):
@@ -196,15 +196,27 @@ def write_settings(path, settings):
     temp.rename(path)
 
 
-def daemon(action):
-    result = subprocess.run(["codex", "app-server", "daemon", action], capture_output=True, text=True,
-                            env={**os.environ, "CODEX_HOME": str(HOME)}, timeout=60)
+def codex(*args):
+    result = subprocess.run(["codex", *args], capture_output=True, text=True,
+                            env={**os.environ, "HOME": str(USER), "CODEX_HOME": str(HOME)}, timeout=60)
     if result.returncode:
         raise RuntimeError(result.stderr)
 
 
+def install_plugin(base):
+    # 临时市场使用本次指定的可执行文件，不依赖工作树里是否构建过插件。
+    market = base / "market"
+    shutil.copytree(ROOT / ".agents/plugins", market / ".agents/plugins")
+    plugin = market / "plugins/statusline"
+    shutil.copytree(ROOT / "plugins/statusline", plugin, ignore=shutil.ignore_patterns("bin"))
+    (plugin / "bin").mkdir()
+    shutil.copy2(BINARY, plugin / "bin/statusline")
+    codex("plugin", "marketplace", "add", str(market))
+    codex("plugin", "add", "statusline@statusline-local")
+
+
 def setUpModule():
-    global VERSION, HOME, USER, WORK, SOCKET
+    global VERSION, HOME, USER, WORK, SOCKET, SERVER
     if not os.access(BINARY, os.X_OK):
         raise RuntimeError(f"找不到状态栏可执行文件 {BINARY}，先运行 cargo build --release")
     if not shutil.which("codex"):
@@ -217,11 +229,11 @@ def setUpModule():
     # HOME 为隔离的 CODEX_HOME；USER 为测试直接启动的状态栏进程的主目录（widget 缓存）。
     HOME, USER, WORK = base / "home", base / "user", base / "project"
     HOME.mkdir(mode=0o700)
-    USER.mkdir()
+    tui_settings().parent.mkdir(parents=True)
     WORK.mkdir()
     SOCKET = HOME / "app-server-control/app-server-control.sock"
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    SERVER = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=SERVER.serve_forever, daemon=True).start()
     (HOME / "notify.sh").write_text('printf \'%s\\n\' "$1" >> "$(dirname "$0")/notify.jsonl"\n')
     (HOME / "config.toml").write_text(f'''model = "gpt-5.4"
 model_provider = "localtest"
@@ -230,40 +242,46 @@ check_for_update_on_startup = false
 notify = ["/bin/sh", "{HOME}/notify.sh"]
 [model_providers.localtest]
 name = "Local test"
-base_url = "http://127.0.0.1:{server.server_port}/v1"
+base_url = "http://127.0.0.1:{SERVER.server_port}/v1"
 wire_api = "responses"
 [projects."{WORK}"]
 trust_level = "trusted"
 [features]
 tui_extensions_statusline = true
-[mcp_servers.token_rate]
-command = "{BINARY}"
-args = ["codex", "--config", "{tui_settings()}"]
-env_vars = ["CODEX_HOME"]
-omit_tools_from = ["direct", "deferred", "code_mode"]
 [tui]
 status_line_provider = {{ server = "token_rate", tool = "token_rate" }}
 ''')
     write_settings(provider_settings(), {"version": 3, "colorLevel": 0, "codex": {"lines": SPEED_LINES}})
     (HOME / "app-server-daemon").mkdir()
     (HOME / "app-server-daemon/settings.json").write_text('{"updater":{"autoUpdateEnabled":false}}')
-    daemon("start")
+    try:
+        install_plugin(base)
+        codex("app-server", "daemon", "start")
+    except BaseException:
+        cleanup()
+        raise
 
 
 def tearDownModule():
     try:
-        daemon("stop")
+        codex("app-server", "daemon", "stop")
     finally:
-        # Daemon 停止命令返回后，子进程可能还在写入插件目录，短暂重试删除。
-        limit = time.monotonic() + 10
-        while True:
-            try:
-                shutil.rmtree(HOME.parent)
-                break
-            except OSError:
-                if time.monotonic() > limit:
-                    raise
-                time.sleep(.2)
+        cleanup()
+
+
+def cleanup():
+    SERVER.shutdown()
+    SERVER.server_close()
+    # Daemon 停止命令返回后，子进程可能还在写入插件目录，短暂重试删除。
+    limit = time.monotonic() + 10
+    while True:
+        try:
+            shutil.rmtree(HOME.parent)
+            break
+        except OSError:
+            if time.monotonic() > limit:
+                raise
+            time.sleep(.2)
 
 
 class Provider(StatuslineClient):
@@ -572,8 +590,9 @@ class TuiTest(Case):
     def test_status_line(self):
         path = tui_settings()
         path.unlink(missing_ok=True)
+        # 这里要验证实际 ANSI 颜色，避免继承调用方的 NO_COLOR。
         self.tmux("new-session", "-d", "-s", "demo", "-x", str(self.WIDTH), "-y", "30", "-c", str(WORK),
-                  "-e", f"CODEX_HOME={HOME}", "codex")
+                  "-e", f"CODEX_HOME={HOME}", "-e", f"HOME={USER}", "env -u NO_COLOR codex")
         self.addCleanup(self.tmux, "kill-server")
         # 没有配置文件：内置的 Codex 默认行。会话还没有用量，工作目录不是 git 仓库，只有模型、推理级别和运行状态。
         default = "gpt-5.4 default · ready"
