@@ -36,7 +36,7 @@ LEASE = 6.0
 RPC_TIMEOUT = 3.0
 LIBC = ctypes.CDLL(None, use_errno=True)
 PIDFD_GETFD = 438
-# output-speed（rawValue）显示的速率：生成中为实时速率，空闲时为本轮平均值。
+# output-speed（rawValue）显示的速率：有实时样本时为实时速率，否则为本轮平均值。
 LIVE = re.compile(r"~\d+\.\d t/s")
 AVERAGE = re.compile(r"(?<![~\d.])\d+\.\d t/s")
 # Provider 只显示 output-speed。
@@ -418,9 +418,10 @@ class ObserverTest(Case):
         self.owner.start(thread)
         labels = self.owner.sample(lambda: self.provider.read(thread, "working"))
         self.assertTrue(live(labels), labels)
-        # 样本不足 1 秒时没有速率。
+        # 样本不足 1 秒时没有速率。消息完成后、轮次结束前没有实时样本，显示本轮平均值。
         self.assertEqual(labels[0], [])
-        self.assertTrue(all(label == [] or LIVE.fullmatch(label[0]) for label in labels), labels)
+        self.assertTrue(all(label == [] or LIVE.fullmatch(label[0]) or AVERAGE.fullmatch(label[0])
+                            for label in labels), labels)
 
     def test_interactive_requests_stay_with_owner(self):
         thread = self.owner.make()

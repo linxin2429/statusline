@@ -191,6 +191,36 @@ fn seek_to_last_turn_and_follow() {
 }
 
 #[test]
+fn busy_reads_current_turn_only() {
+    let rollout = Rollout::new();
+    let mut rate = TurnRate::new("a".into());
+    rollout.write(&[record(&task_started("one")), record(&message("m", Some(30), Some(0), Some(1500)))].concat());
+    rollout.register(&[("one", Some(0))]);
+    update(&mut rate, &rollout, READY);
+    assert_eq!(label(&rate), "20.0 tok/s avg");
+    // 进入生成后新一轮还没写入：不显示上一轮的平均值
+    update(&mut rate, &rollout, WORKING);
+    assert_eq!(label(&rate), "");
+    rollout.append(&record(&task_started("two")));
+    update(&mut rate, &rollout, WORKING);
+    assert_eq!((rate.turn.as_deref(), label(&rate).as_str()), (Some("two"), ""));
+    // 生成中完成的消息立即计入；生成状态之间切换不丢弃本轮
+    rollout.append(&record(&message("n", Some(10), Some(0), Some(2000)).replace(r#""turn_id":"one""#, r#""turn_id":"two""#)));
+    update(&mut rate, &rollout, WORKING);
+    assert_eq!(label(&rate), "5.0 tok/s avg");
+    for state in [AgentState::Thinking, AgentState::Waiting, WORKING, READY] {
+        update(&mut rate, &rollout, state);
+        assert_eq!(label(&rate), "5.0 tok/s avg");
+    }
+    // 生成中启动：定位到最后一轮的开始，直接显示本轮
+    let mut fresh = TurnRate::new("a".into());
+    let first = [record(&task_started("one")), record(&message("m", Some(30), Some(0), Some(1500)))].concat();
+    rollout.register(&[("one", Some(0)), ("two", Some(first.len() as i64))]);
+    update(&mut fresh, &rollout, WORKING);
+    assert_eq!((fresh.turn.as_deref(), label(&fresh).as_str()), (Some("two"), "5.0 tok/s avg"));
+}
+
+#[test]
 fn rollout_rewrite_and_path_changes() {
     let mut rollout = Rollout::new();
     let mut rate = TurnRate::new("a".into());
@@ -236,9 +266,11 @@ fn missing_records_pause_lookups() {
         update(&mut rate, &rollout, READY);
     }
     assert_eq!(rate.lookups, 1);
+    // 状态变化时立即重新查询，生成中同样读取
+    update(&mut rate, &rollout, WORKING);
     update(&mut rate, &rollout, WORKING);
     update(&mut rate, &rollout, READY);
-    assert_eq!(rate.lookups, 2);
+    assert_eq!(rate.lookups, 3);
     rollout.write(b"");
     rollout.register(&[]);
     update(&mut rate, &rollout, WORKING);
@@ -247,11 +279,11 @@ fn missing_records_pause_lookups() {
     for _ in 0..3 {
         update(&mut rate, &rollout, READY);
     }
-    assert_eq!(rate.lookups, 4);
+    assert_eq!(rate.lookups, 6);
     // 暂停到期后重新查询。
     rate.paused_until = 0.0;
     update(&mut rate, &rollout, READY);
-    assert_eq!(rate.lookups, 5);
+    assert_eq!(rate.lookups, 7);
 }
 
 #[test]

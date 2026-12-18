@@ -54,12 +54,18 @@ fn rate(state: &mut State, snapshot: &Snapshot, now: f64) -> Result<Option<Codex
     rate_of(agent.busy(), live, timed, session.turn.average())
 }
 
-/// 生成中取实时速率，样本不足时没有速率；其余状态取本轮平均值。`timed` 为 false 表示读取会话记录出错
+/// 有实时样本时取实时速率，否则取本轮平均值。`timed` 为 false 表示读取会话记录出错。
+/// 生成中只显示可用的平均值，读取出错或缺少计时时没有速率，不打断实时显示
 fn rate_of(busy: bool, live: Live, timed: bool, average: Average) -> Result<Option<CodexRate>, String> {
     match live {
         Live::Rate(rate) => return Ok(Some(CodexRate { tokens_per_sec: rate, live: true })),
         Live::Unavailable => return Err(LIVE_UNAVAILABLE.into()),
-        Live::Idle if busy => return Ok(None),
+        Live::Idle if busy => {
+            return Ok(match average {
+                Average::Rate(rate) if timed => Some(CodexRate { tokens_per_sec: rate, live: false }),
+                _ => None,
+            });
+        }
         Live::Idle => {}
     }
     match average {
@@ -97,9 +103,11 @@ mod tests {
         let rate = Average::Rate(15.0);
         assert_eq!(rate_of(true, Live::Rate(0.7), true, rate), live(0.7));
         assert_eq!(rate_of(true, Live::Unavailable, true, rate), Err("实时速率不可用".into()));
-        // 生成中样本不足：没有速率，不显示上一轮的平均值
-        assert_eq!(rate_of(true, Live::Idle, true, rate), Ok(None));
+        // 生成中样本不足：显示本轮平均值；没有可用的平均值或读取出错时没有速率
+        assert_eq!(rate_of(true, Live::Idle, true, rate), average(15.0));
         assert_eq!(rate_of(true, Live::Idle, false, rate), Ok(None));
+        assert_eq!(rate_of(true, Live::Idle, true, Average::Empty), Ok(None));
+        assert_eq!(rate_of(true, Live::Idle, true, Average::Untimed), Ok(None));
         assert_eq!(rate_of(false, Live::Idle, true, rate), average(15.0));
         assert_eq!(rate_of(false, Live::Idle, true, Average::Empty), Ok(None));
         assert_eq!(rate_of(false, Live::Idle, true, Average::Untimed), Err("计时不可用".into()));
@@ -133,7 +141,8 @@ mod tests {
         assert_eq!(rate_at(&mut held("ready", None), "ready", NOW), average(24.0));
         // 60 个 " test" 共 60 个 token，样本 1.5 秒
         assert_eq!(rate_at(&mut held("working", Some(&" test".repeat(60))), "working", NOW), live(40.0));
-        assert_eq!(rate_at(&mut held("thinking", None), "thinking", NOW), Ok(None));
+        // 生成中没有实时样本：本轮平均值
+        assert_eq!(rate_at(&mut held("thinking", None), "thinking", NOW), average(24.0));
         // starting 不是生成中，取平均值
         assert_eq!(rate_at(&mut held("starting", None), "starting", NOW), average(24.0));
     }

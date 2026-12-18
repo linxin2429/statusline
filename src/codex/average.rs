@@ -82,6 +82,8 @@ pub(super) struct TurnRate {
     turn: Option<String>,
     // 按 item id 保持插入顺序。None 表示计时缺失。
     messages: Vec<(String, Option<(i64, i64)>)>,
+    // 进入生成状态后已读到新一轮的 task_started。快照不带轮次 id，读到之前 messages 可能仍是上一轮的。
+    current: bool,
     state: Option<AgentState>,
     paused_until: f64,
     // 最近一次读取的错误，暂停期间沿用。
@@ -100,6 +102,7 @@ impl TurnRate {
             offset: 0,
             turn: None,
             messages: Vec::new(),
+            current: false,
             state: None,
             paused_until: 0.0,
             failure: None,
@@ -114,6 +117,7 @@ impl TurnRate {
         let mut rate = TurnRate::new(thread.to_owned());
         rate.turn = Some("one".into());
         rate.messages.push(("final".into(), Some(timing)));
+        rate.current = true;
         rate.state = Some(state);
         rate.paused_until = f64::INFINITY;
         rate
@@ -131,6 +135,7 @@ impl TurnRate {
         if event.kind == Kind::TaskStarted {
             self.turn = event.turn_id.clone().ok_or("task_started 缺少 turn_id")?;
             self.messages.clear();
+            self.current = true;
         }
         let Some(turn) = self.turn.as_deref().filter(|turn| !turn.is_empty()) else {
             return Ok(());
@@ -168,12 +173,16 @@ impl TurnRate {
 
     pub(super) fn update(&mut self, home: &Path, state: &AgentState, now: f64) -> Result<(), &Error> {
         if self.state.as_ref() != Some(state) {
+            if state.busy() && !self.state.as_ref().is_some_and(AgentState::busy) {
+                self.current = false;
+            }
             self.state = Some(state.clone());
             self.paused_until = 0.0;
             self.lookup_at = 0.0;
             self.failure = None;
         }
-        if *state == AgentState::Ready && now >= self.paused_until {
+        // 生成中也增量读取，工具执行和推理期间显示本轮已完成消息的平均值
+        if (*state == AgentState::Ready || state.busy()) && now >= self.paused_until {
             self.failure = self.refresh(home, now).err();
             if self.failure.is_some() {
                 self.paused_until = now + ERROR_PAUSE;
@@ -264,8 +273,10 @@ impl TurnRate {
         }
     }
 
+    // 生成中还没读到新一轮的开始时为 Empty，不显示上一轮的平均值。
     pub(super) fn average(&self) -> Average {
-        if self.messages.is_empty() {
+        let busy = self.state.as_ref().is_some_and(AgentState::busy);
+        if self.messages.is_empty() || (busy && !self.current) {
             return Average::Empty;
         }
         let (mut tokens, mut duration) = (0i64, 0i64);

@@ -44,7 +44,7 @@ tui_extensions_statusline = true
 status_line_provider = { server = "token_rate", tool = "token_rate" }
 ```
 
-Codex 从插件缓存启动状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）。默认行中，`working` 是运行状态，旁边的 `~… t/s` 是实时输出速率。只统计助手文本增量，样本满 1 秒后显示，消息结束或停顿 2 秒后清空。工具运行和短消息期间可能只看到状态。空闲时显示本轮符合计时条件的消息平均速率。
+Codex 从插件缓存启动状态栏进程。实时速率需要 Codex 共享 App Server（`$CODEX_HOME/app-server-control/app-server-control.sock`）。默认行中，`working` 是运行状态，旁边的 `~… t/s` 是实时输出速率。只统计助手文本增量，样本满 1 秒后显示，消息结束或停顿 2 秒后清空。没有实时样本时（工具运行、推理、空闲）显示本轮符合计时条件的消息平均速率，不带 `~`；本轮还没有这样的消息时只显示状态。
 
 显示内容由 Claude Code 也在用的 `~/.config/ccstatusline/settings.json` 控制：Codex 使用其中的 `codex.lines`，格式与 `lines` 相同；没有 `codex.lines` 时使用内置的 Codex 默认行（模型与推理级别、项目名、剩余上下文、已用 token、速率、git 分支、PR）。颜色级别、powerline、分隔符等其他设置两边共用，配置无效时第一行前显示 `⚠ invalid config`。修改配置后下一次刷新即生效。
 

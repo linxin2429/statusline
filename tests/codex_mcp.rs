@@ -28,12 +28,13 @@ const BADGE: &str = "⚠ invalid config | ";
 
 // ---------- 进程与请求 ----------
 
-/// CODEX_HOME 指向 root/codex 的沙箱
+/// CODEX_HOME 指向 root/codex 的沙箱，带空的 Codex 状态库：会话未登记，查询会话记录不报错
 fn sandbox() -> (Sandbox, PathBuf) {
     let mut sb = Sandbox::new();
     let home = sb.root.join("codex");
     fs::create_dir(&home).unwrap();
     sb.env("CODEX_HOME", home.display().to_string());
+    databases(&home);
     (sb, home)
 }
 
@@ -196,8 +197,7 @@ fn open_files(pid: u32) -> Vec<PathBuf> {
 
 // ---------- 状态快照与配置 ----------
 
-/// 符合 statusline.d.ts 的快照：带部分可选字段。只看渲染的用例用 working，不查询会话记录
-/// （ready 时没有 Codex 状态库会记录 SQLite 错误）
+/// 符合 statusline.d.ts 的快照：带部分可选字段。沙箱中会话未登记，只看渲染的用例没有速率，也不记录错误
 fn snapshot(cwd: &Path, state: &str) -> Value {
     json!({
         "account": {"rate_limits": [{"limit_id": "codex", "limit_name": null,
@@ -259,16 +259,16 @@ fn text(id: &str, text: &str) -> Value {
 
 // ---------- 会话记录（SQLite 与 rollout） ----------
 
-/// Codex 的两个状态库，只建程序查询到的列
+/// Codex 的两个状态库，只建程序查询到的列；已存在时不变
 fn databases(home: &Path) {
     Connection::open(home.join("state_5.sqlite"))
         .unwrap()
-        .execute("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)", [])
+        .execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)", [])
         .unwrap();
     Connection::open(home.join("thread_history_1.sqlite"))
         .unwrap()
         .execute(
-            "CREATE TABLE thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, \
+            "CREATE TABLE IF NOT EXISTS thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, \
              rollout_ordinal INTEGER NOT NULL, rollout_byte_offset INTEGER)",
             [],
         )
@@ -843,12 +843,15 @@ fn average_rate_follows_rollout() {
     assert_eq!(rate(THREAD, "ready").as_deref(), Some("29.1"));
     append(&rollout, tail);
     assert_eq!(rate(THREAD, "ready").as_deref(), Some("30.4"));
-    // 生成中没有实时样本时没有速率，回到 ready 后读取新的一轮
-    append(&rollout, &(started("two") + &completed(THREAD, "two", "AgentMessage", "d", "10", "0", "2000")));
-    for state in ["thinking", "waiting", "working"] {
-        assert_eq!(rate(THREAD, state), None, "{state}");
+    // 进入生成后新一轮还没写入：不显示上一轮的平均值
+    assert_eq!(rate(THREAD, "working"), None);
+    // 生成中没有实时样本时显示本轮已完成消息的平均值，回到 ready 后不变
+    append(&rollout, &started("two"));
+    assert_eq!(rate(THREAD, "working"), None);
+    append(&rollout, &completed(THREAD, "two", "AgentMessage", "d", "10", "0", "2000"));
+    for state in ["thinking", "waiting", "working", "ready"] {
+        assert_eq!(rate(THREAD, state).as_deref(), Some("5.0"), "{state}");
     }
-    assert_eq!(rate(THREAD, "ready").as_deref(), Some("5.0"));
     // 计时缺失的消息让平均值不可用，但不是读取错误
     append(&rollout, &completed(THREAD, "two", "AgentMessage", "e", "null", "0", "2000"));
     assert_eq!(rate(THREAD, "ready").as_deref(), Some("计时不可用"));
@@ -1009,12 +1012,16 @@ fn average_rate_edge_cases() {
         if let Some(text) = &case.rollout {
             fs::write(&rollout, text).unwrap();
         }
-        if let Some(registered) = case.registered {
-            databases(&home);
-            if registered {
+        match case.registered {
+            None => {
+                fs::remove_file(home.join("state_5.sqlite")).unwrap();
+                fs::remove_file(home.join("thread_history_1.sqlite")).unwrap();
+            }
+            Some(true) => {
                 let turns: Vec<(&str, Option<i64>)> = case.offset.iter().map(|offset| ("one", *offset)).collect();
                 register(&home, THREAD, &rollout, &turns);
             }
+            Some(false) => {}
         }
         let (responses, out) = serve(&sb, &input(&[read_request(1, &rate_snapshot(&sb, THREAD, "ready"))]));
         assert_eq!(out.code(), 0, "{}", case.name);
@@ -1045,7 +1052,7 @@ fn average_read_errors_pause_until_state_changes() {
     fs::write(&rollout, started("one") + &message("m", 30, 0, 1500)).unwrap();
     assert_eq!(rate("ready").as_deref(), Some("计时不可用"));
     // 状态变化时清除错误并立即重试
-    assert_eq!(rate("working"), None);
+    assert_eq!(rate("working").as_deref(), Some("20.0"));
     assert_eq!(rate("ready").as_deref(), Some("20.0"));
     let stderr = server.finish();
     let log = log(&stderr);
@@ -1063,9 +1070,9 @@ fn unregistered_thread_lookup_pauses_until_state_changes() {
     assert_eq!(rate("ready"), None);
     fs::write(&rollout, started("one") + &message("m", 30, 0, 1500)).unwrap();
     register(&home, THREAD, &rollout, &[("one", Some(0))]);
-    // 没有记录时暂停查询 SQLite
+    // 没有记录时暂停查询 SQLite，状态变化时立即重新查询
     assert_eq!(rate("ready"), None);
-    assert_eq!(rate("working"), None);
+    assert_eq!(rate("working").as_deref(), Some("20.0"));
     assert_eq!(rate("ready").as_deref(), Some("20.0"));
     assert_eq!(log(&server.finish()), Vec::<&str>::new());
 }
@@ -1117,7 +1124,7 @@ fn locked_database_times_out() {
     assert!(elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(3), "{elapsed:?}");
     // 解锁后状态变化即重试
     lock.execute_batch("COMMIT").unwrap();
-    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "working"))), None);
+    assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "working"))).as_deref(), Some("20.0"));
     assert_eq!(speed(server.render(&rate_snapshot(&sb, THREAD, "ready"))).as_deref(), Some("20.0"));
     assert_eq!(log(&server.finish()), ["读取 Codex 计时失败 SQLite database is locked"]);
 }

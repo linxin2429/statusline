@@ -86,7 +86,8 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 | --- | --- |
 | 观察端有样本 | 实时速率（`live: true`） |
 | 观察端连接中断或无法启动 | `Err("实时速率不可用")` |
-| 生成中但样本不足 | `Ok(None)` |
+| 生成中没有实时样本，本轮有平均值 | 平均速率（`live: false`） |
+| 生成中没有实时样本，本轮没有计入的消息、有消息缺少计时或读取会话记录出错 | `Ok(None)` |
 | 不在生成，读取会话记录出错 | `Err("计时不可用")`，错误写去重日志 `读取 Codex 计时失败 <原因>` |
 | 不在生成，本轮没有计入的消息 | `Ok(None)` |
 | 不在生成，有消息缺少计时 | `Err("计时不可用")` |
@@ -108,14 +109,15 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 - 用 `state_5.sqlite` 的 `SELECT rollout_path FROM threads WHERE id=?` 找到 rollout，用 `thread_history_1.sqlite` 中最后一轮的 `rollout_byte_offset` 定位到最后一轮。SQLite 只读打开（`SQLITE_OPEN_READ_ONLY`，busy timeout 300 ms），查询完即关闭。
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
 - 末尾不完整的记录（EOF 错误）停止读取，不前移 offset，其他解析错误按读取出错处理。读到末尾只剩空白时 offset 直接移到 `size`。
-- ready 状态下每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。每次增量读取前校验文件身份、大小、变更时间和已读前缀首尾指纹。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
+- ready 与生成中每次读取都增量读取 rollout，其他状态（如 starting）不读取。快照不带轮次 id：从非生成状态进入生成后，读到新一轮的 `task_started` 之前平均值为空，不沿用上一轮；生成状态之间切换不清空。
+- 每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。每次增量读取前校验文件身份、大小、变更时间和已读前缀首尾指纹。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
 - 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误，不重复解析同一条坏记录；状态变化时清除错误并立即重试。
 - 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理。
 - 只计入当前会话、当前轮次的 `AgentMessage`：`content_token_count` 为 0 的消息跳过；计时缺失或结束早于开始的消息让平均值变为缺少计时；时长不足 1000 ms 的消息多为整段一次到达，不计入。消息按 item id 保持插入顺序，同一 id 以最后一次为准。
 
 ## 实时速率（`Window`、`Observer`）
 
-- 默认行同时包含运行状态和速率。只采样 `item/agentMessage/delta`，对应消息完成时清空窗口。工具执行期间可能仅显示 `working`。
+- 默认行同时包含运行状态和速率。只采样 `item/agentMessage/delta`，对应消息完成时清空窗口。工具执行和推理期间没有实时样本，显示本轮已完成消息的平均值。
 - 时间用进程内单调时钟的秒数（f64），所有函数接受 `now` 参数以便测试。
 - `Window`：窗口 5 秒、暂停 2 秒清空、样本不足 1 秒不出速率。
 - 观察端协议：以 `codex-tui` 身份和快照的 `app.cli_version` 初始化，带 `optOutNotificationMethods` 列表；先只读 `thread/read` 确认会话，再 `thread/resume` 订阅；`turn/completed` 只清窗口；租约 6 秒、RPC 超时 3 秒；resume 失败在 active 期间每 0.25 秒重试（含首次最多发送 4 次）；只有 initialize 失败是致命错误；永不回复服务端请求；日志去重。
