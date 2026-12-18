@@ -2,7 +2,7 @@
 // thinking-effort、version、terminal-width。token 统计由 transcript 组的 `token_metrics` 提供。
 // 功能参考 docs/ccstatusline/04。
 // Codex 模式：会话数据来自 stdin 结构的 StatusJson；没有逐条消息的上下文长度，也不按 Claude 模型名推断窗口大小；
-// cache-* 只有会话累计；model 附上 service tier；thinking-effort 只看 effort.level。
+// cache-* 只有会话累计，命中率以全部输入为分母；model 附上 service tier；thinking-effort 只看 effort.level。
 
 mod effort;
 mod window;
@@ -145,7 +145,8 @@ fn with_percentage(tokens: f64, pct: Option<f64>) -> String {
 }
 
 /// cache-hit-rate / cache-read / cache-write：metadata cacheScopeSession 取会话累计，否则取本轮。
-/// Codex 快照只有会话累计，总是取会话累计
+/// Codex 快照只有会话累计，总是取会话累计；OpenAI 不报告缓存写入（恒为 0），
+/// 所以 Codex 的命中率以全部输入为分母，否则只要有缓存读取就恒为 100%
 fn cache(kind: Kind, item: &Item, ctx: &RenderContext) -> Option<String> {
     let hide = item.metadata_flag("hideWhenEmpty");
     let tokens = if item.metadata_flag("cacheScopeSession") || ctx.codex().is_some() {
@@ -163,7 +164,7 @@ fn cache(kind: Kind, item: &Item, ctx: &RenderContext) -> Option<String> {
     };
     let all = t.input + t.read + t.creation;
     let value = match kind {
-        Kind::CacheHitRate => match percent_of(t.read, t.read + t.creation) {
+        Kind::CacheHitRate => match percent_of(t.read, if ctx.codex().is_some() { all } else { t.read + t.creation }) {
             None => (!hide).then(|| "0.0%".to_string()),
             Some(r) if r == 0.0 && hide => None,
             Some(r) => Some(format!("{}%", to_fixed(r, 1))),
@@ -456,7 +457,7 @@ mod tests {
         assert_eq!(r(r#"{"type":"tokens-total","rawValue":true}"#), "25.0k");
         assert_eq!(r(r#"{"type":"cache-read"}"#), "缓存读取: 80.0k (80.0%)");
         assert_eq!(r(r#"{"type":"cache-write"}"#), "缓存写入: 1.0k (1.0%)");
-        assert_eq!(r(r#"{"type":"cache-hit-rate","metadata":{"cacheScopeSession":"true"}}"#), "缓存命中: 98.8%");
+        assert_eq!(r(r#"{"type":"cache-hit-rate","metadata":{"cacheScopeSession":"true"}}"#), "缓存命中: 80.0%");
         // 快照没有 thread.usage.total：tokens-input/output 取 stdin context_window 的累计值，cache-* 无数据
         let c = codex();
         assert_eq!(codex_r(stdin, &c, r#"{"type":"tokens-input"}"#), "输入: 7");

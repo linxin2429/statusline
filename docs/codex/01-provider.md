@@ -75,7 +75,7 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 | `thread_name` | `thread.name` |
 | `service_tier` | `thread.model.service_tier_display_name` |
 | `permissions` | `thread.permissions.display_name` |
-| `tokens` | `thread.usage.total`：全部输入、缓存读、缓存写、输出 |
+| `tokens` | `thread.usage.total`：全部输入、缓存读、缓存写、输出。OpenAI 不报告缓存写入（为 0），`cache-hit-rate` 因此按 缓存读 ÷ 全部输入 计算 |
 | `limits` | `account.rate_limits` 中所有非 null 的 `primary_limit`、`secondary_limit`，按快照顺序，带所属的 `limit_id` |
 
 ## 速率
