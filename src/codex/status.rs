@@ -6,9 +6,10 @@ use super::average::Average;
 use super::live::Live;
 use super::mcp::Invalid;
 use super::snapshot::Snapshot;
-use super::{AgentState, Session, State, config, tree};
+use super::{AgentState, Log, Rates, Session, State, config, tree};
 use crate::claude::colors::Colors;
 use crate::claude::context::{CodexRate, RenderContext, Source};
+use crate::claude::widgets::common::resolve_cwd;
 use crate::claude::{paths, render, with_config_badge};
 use crate::sys;
 
@@ -21,11 +22,23 @@ const RENDER_KIND: &str = "状态栏渲染失败";
 pub(super) fn statusline(state: &mut State, raw: &Value, now: f64) -> Result<Value, Invalid> {
     let snapshot = Snapshot::parse(raw)?;
     let data = snapshot.status_json();
-    let codex = snapshot.codex(rate(state, &snapshot, now));
-    let State { config, log, .. } = state;
+    let State { config, rates, log, git } = state;
     let loaded = config.get(config::load);
+    let speed = if loaded.speed {
+        rate(rates, log, &snapshot, now)
+    } else {
+        // 热加载关闭速率后停止续租，重新开启时从当前轮次开始。
+        rates.sessions.entries.clear();
+        log.report(TIMING_KIND, None);
+        Ok(None)
+    };
+    let codex = snapshot.codex(speed);
     let mut ctx = RenderContext::new(&data, &loaded.settings, None, sys::now_ms(), paths::cache_dir());
     ctx.source = Source::Codex(&codex);
+    if loaded.git {
+        let cwd = resolve_cwd(&data);
+        ctx.git_cache = Some(git.get_or_insert_with(|key| key.as_deref() == cwd, || (cwd.map(str::to_owned), Default::default())));
+    }
     ctx.colors = Colors::for_codex(loaded.settings.color_level);
     let tree = render::render_lines(&ctx)
         .map_err(|error| error.to_string())
@@ -44,9 +57,9 @@ pub(super) fn statusline(state: &mut State, raw: &Value, now: f64) -> Result<Val
 }
 
 /// 会话的输出速率：更新平均值状态并续租观察端。读取会话记录出错时写去重日志
-fn rate(state: &mut State, snapshot: &Snapshot, now: f64) -> Result<Option<CodexRate>, String> {
+fn rate(rates: &mut Rates, log: &mut Log, snapshot: &Snapshot, now: f64) -> Result<Option<CodexRate>, String> {
     let agent = AgentState::parse(snapshot.run_state);
-    let State { home, socket, sessions, log, .. } = state;
+    let Rates { home, socket, sessions } = rates;
     let id = snapshot.thread_id;
     let session = sessions.get_or_insert_with(|key| key == id, || (id.to_owned(), Session::new(id)));
     let live = session.live.sample(socket, agent.busy(), snapshot.cli_version, now);
@@ -123,7 +136,7 @@ mod tests {
     }
 
     fn rate_at(state: &mut State, agent: &str, now: f64) -> Result<Option<CodexRate>, String> {
-        rate(state, &Snapshot::parse(&snapshot(agent)).unwrap(), now)
+        rate(&mut state.rates, &mut state.log, &Snapshot::parse(&snapshot(agent)).unwrap(), now)
     }
 
     // 会话 a 已有一条 24 tok/s 的消息，不查询 SQLite，不启动观察端线程
@@ -132,7 +145,7 @@ mod tests {
         let turn = TurnRate::held("a", AgentState::parse(agent), (24, 1000));
         let observer = Observer::new("a".into());
         observer.hold(delta.map(|text| (NOW - 1.5, text)));
-        state.sessions.insert("a".into(), Session { turn, live: observer });
+        state.rates.sessions.insert("a".into(), Session { turn, live: observer });
         state
     }
 
@@ -154,7 +167,7 @@ mod tests {
         let mut state = State::new(rollout.home.to_path_buf(), PathBuf::from("/nonexistent/settings.json"));
         let observer = Observer::new("a".into());
         observer.hold(None);
-        state.sessions.insert("a".into(), Session { turn: TurnRate::new("a".into()), live: observer });
+        state.rates.sessions.insert("a".into(), Session { turn: TurnRate::new("a".into()), live: observer });
         for _ in 0..3 {
             assert_eq!(rate_at(&mut state, "ready", NOW), Err("计时不可用".into()));
         }

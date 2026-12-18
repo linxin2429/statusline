@@ -24,7 +24,7 @@ const EFFORT_PREFIX: &str = "<local-command-stdout>Set effort level to ";
 const MODEL_PREFIX: &str = "<local-command-stdout>Set model to ";
 const MODEL_SUFFIX: &str = " effort</local-command-stdout>";
 /// 候选行的原始 JSON 文本必含的片段（JSON.stringify 不转义这些字符）
-const MARKER: &[u8] = b"local-command-stdout>";
+pub const MARKER: &[u8] = b"local-command-stdout>";
 /// 扫描缓存的格式版本，结构变化时递增
 const CACHE_VERSION: u32 = 1;
 
@@ -58,23 +58,22 @@ pub fn normalize(value: &str) -> Option<Effort> {
     valid.then_some(Effort { value: v, known: false })
 }
 
-/// `resolveThinkingEffort`；`cache_root` 为本程序的缓存目录（transcript 扫描结果的缓存）
-pub fn resolve(data: &StatusJson, cache_root: &Path) -> Option<Effort> {
-    if let Some(Some(effort)) = &data.effort
-        && let Some(level) = &effort.level
-    {
-        // level 为 null 时直接是 default，不再看 transcript 和设置
-        let level = level.as_ref()?;
-        if let Some(e) = normalize(level) {
-            return Some(e);
-        }
+/// 外层 None 才需查 transcript 和设置；显式 null 直接显示 default。
+pub fn from_stdin(data: &StatusJson) -> Option<Option<Effort>> {
+    match data.effort.as_ref()?.as_ref()?.level.as_ref()? {
+        None => Some(None),
+        Some(level) => normalize(level).map(Some),
     }
-    if let Some(path) = data.transcript_path()
-        && let Some(e) = transcript_effort(Path::new(path), cache_root).and_then(|v| normalize(&v))
-    {
-        return Some(e);
-    }
-    settings_effort()
+}
+
+pub fn resolve(ctx: &crate::claude::context::RenderContext) -> Option<Effort> {
+    from_stdin(ctx.data).unwrap_or_else(|| {
+        ctx.data
+            .transcript_path()
+            .and_then(|path| super::super::transcript::effort_level(ctx, Path::new(path)))
+            .and_then(|v| normalize(&v))
+            .or_else(settings_effort)
+    })
 }
 
 /// Codex 模式：只看 stdin effort.level（Codex 的推理级别），不读 transcript 与 Claude 设置。
@@ -196,9 +195,9 @@ impl<'de> Visitor<'de> for Str {
     skip_other_types!();
 }
 
-/// 候选行 [start, end) 的 `message.content` 字符串；JSON 无效或没有该字符串时为 None
-fn line_content(file: &File, start: u64, end: u64, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
-    Ok(jsonl::read_line_json(file, start, end, buf, CONTENT)?.flatten())
+/// 空的内部值表示切换了模型但未指定力度，需要清除旧值。
+pub fn decision(line: &mut jsonl::LineJson) -> io::Result<Option<Option<String>>> {
+    Ok(line.parse(CONTENT)?.flatten().and_then(|c| line_decision(&c)))
 }
 
 /// content 是否决定结果：Some(匹配到的力度，可能没有)；None 表示继续向前找
@@ -233,7 +232,7 @@ pub fn transcript_effort(path: &Path, cache_root: &Path) -> Option<String> {
     // 候选行的读缓冲，遇到第一条候选行时才分配
     let mut line_buf = Vec::new();
     let offset = jsonl::for_each_marked_line(&file, start, MARKER, |s, e, complete| {
-        if let Some(d) = line_content(&file, s, e, &mut line_buf)?.and_then(|c| line_decision(&c)) {
+        if let Some(d) = decision(&mut jsonl::LineJson::Range(&file, s, e, &mut line_buf))? {
             if complete { found = d } else { trailing = Some(d) }
         }
         Ok(())

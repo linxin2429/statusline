@@ -1,8 +1,9 @@
 // Claude transcript 与 Codex rollout 共用的增量读取进度。
 use serde::{Deserialize, Serialize};
-use std::fs::{File, Metadata};
+use std::fs::{self, File, Metadata};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::Path;
 
 const FINGERPRINT_LEN: usize = 64;
 
@@ -19,35 +20,65 @@ fn fingerprint(file: &File, offset: u64) -> io::Result<u64> {
     Ok(fnv1a(&buf[..2 * len]))
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct Progress {
-    path: String,
+/// 同时识别原子替换、原地改写和追加。时间戳使用文件系统提供的纳秒精度。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStamp {
     dev: u64,
     ino: u64,
     size: u64,
     changed: (i64, i64),
+    #[serde(default)]
+    modified: (i64, i64),
+}
+
+impl FileStamp {
+    pub fn of(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        }
+    }
+
+    pub fn read(path: &Path) -> io::Result<Option<Self>> {
+        match fs::metadata(path) {
+            Ok(meta) => Ok(Some(Self::of(&meta))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn mtime_ms(&self) -> i64 {
+        self.modified.0 * 1000 + self.modified.1 / 1_000_000
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    path: String,
+    #[serde(flatten)]
+    stamp: FileStamp,
     pub offset: u64,
     fp: u64,
 }
 
 impl Progress {
     pub fn new(path: String, file: &File, meta: &Metadata, offset: u64) -> io::Result<Self> {
-        Ok(Self {
-            path,
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-            offset,
-            fp: fingerprint(file, offset)?,
-        })
+        Ok(Self { path, stamp: FileStamp::of(meta), offset, fp: fingerprint(file, offset)? })
+    }
+
+    /// size 含尚未写完的记录，offset 仅到最后一个已处理的记录。
+    pub fn unchanged(&self, path: &str, meta: &Metadata) -> bool {
+        self.path == path && self.stamp == FileStamp::of(meta)
     }
 
     pub fn matches(&self, path: &str, file: &File, meta: &Metadata) -> bool {
-        self.path == path && self.dev == meta.dev() && self.ino == meta.ino()
+        let appended = meta.len() > self.stamp.size && meta.dev() == self.stamp.dev && meta.ino() == self.stamp.ino;
+        self.path == path
             && self.offset <= meta.len()
-            // 等长改写也可能只改动文件中段。
-            && (meta.len() > self.size || (meta.len() == self.size && self.changed == (meta.ctime(), meta.ctime_nsec())))
+            && (self.stamp == FileStamp::of(meta) || appended)
             && fingerprint(file, self.offset).ok() == Some(self.fp)
     }
 }

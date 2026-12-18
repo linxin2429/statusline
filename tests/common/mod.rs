@@ -334,6 +334,16 @@ pub fn widget(widget_type: &str, extra: Value) -> Value {
     item
 }
 
+/// Git 与 PR 缓存文件名使用的 SHA-256 前 16 位
+pub fn hash16(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
 /// 当前 Unix 毫秒
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64

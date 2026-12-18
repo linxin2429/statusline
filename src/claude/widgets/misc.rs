@@ -5,7 +5,7 @@
 
 mod command;
 mod files;
-mod session_name;
+pub(super) mod session_name;
 mod url;
 
 use crate::claude::context::{RenderContext, RenderError, lazy};
@@ -101,9 +101,7 @@ fn session_name(item: &Item, ctx: &RenderContext) -> Result<Option<String>, Rend
     let Some(path) = ctx.data.transcript_path() else {
         return Ok(None);
     };
-    let title = lazy(&ctx.widgets.misc.session_title, || {
-        session_name::latest_title(Path::new(path), &ctx.cache_dir).map_err(|e| RenderError::new(e.to_string()))
-    })?;
+    let title = lazy(&ctx.widgets.misc.session_title, || super::transcript::session_title(ctx, Path::new(path)))?;
     Ok(title.as_deref().map(|t| common::raw_or_labeled(item, "会话: ", t)))
 }
 

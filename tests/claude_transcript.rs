@@ -468,6 +468,106 @@ fn speed_skips_unreadable_subagent_sources() {
 // ==================== 增量读取与缓存 ====================
 
 #[test]
+fn token_only_scan_skips_speed_history_and_enabling_speed_recovers_it() {
+    let sb = Sandbox::new();
+    let t = now_ms() - HOUR;
+    let mut content = jsonl(&[user(t), json!({"agentId":"sub"})]);
+    content.push_str(&jsonl(&[asst(t + 10 * SEC, 0, 1)]).repeat(512));
+    let input = transcript(&sb, "speed.jsonl", content);
+    let token = widget("tokens-output", json!({"rawValue":true}));
+    assert_eq!(show(&sb, &input, token.clone()), "512");
+    let cache = files_in(&sb.home.join(".cache/statusline/transcript")).remove(0);
+    let saved = || serde_json::from_slice::<Value>(&fs::read(&cache).unwrap()).unwrap()["state"].clone();
+    let tokens = saved();
+    assert!(tokens.get("speed").is_none() && tokens.get("agents").is_none());
+    assert_eq!(render(&sb, &input, &[token, speed_window("output-speed", "60")]), ["512", "输出: 51.2 t/s"]);
+    let full = saved();
+    assert_eq!(full["speed"]["recent"].as_array().unwrap().len(), 512);
+    assert_eq!(full["agents"], json!(["sub"]));
+}
+
+#[test]
+fn combined_transcript_uses_one_checkpoint_and_preserves_partial_records() {
+    let sb = Sandbox::new();
+    let path = sb.work.join("combined.jsonl");
+    let input = stdin_for(&path);
+    let raw = |kind| widget(kind, json!({"rawValue":true}));
+    let mut items = [raw("session-name"), raw("thinking-effort"), raw("cache-timer"), raw("tokens-output")];
+    let title = |s: &str| json!({"type":"custom-title","customTitle":s});
+    let effort = |s: &str| json!({"message":{"content":format!("<local-command-stdout>Set effort level to {s}</local-command-stdout>")}});
+    let old = now_ms() - HOUR;
+    let long = with(effort("high"), json!({"a":"x".repeat(130_000)}));
+    sb.write(&path, jsonl(&[title("first"), long, cache_asst(old, 10, 0), user(old + SEC)]));
+    assert_eq!(render(&sb, &input, &items), ["first", "high", "🔥 HOT", "1"]);
+    let root = sb.home.join(".cache/statusline");
+    assert_eq!(files_in(&root.join("transcript")).len(), 1);
+    for dir in ["effort", "session-name", "cache-timer"] {
+        assert!(files_in(&root.join(dir)).is_empty(), "{dir}");
+    }
+    items.reverse();
+    append(&path, &jsonl(&[cache_asst(old + 2 * SEC, 0, 0), effort("low")]));
+    append(&path, &title("partial").to_string());
+    // 最近一条 assistant 结束了回合，仍能找到此前回合的缓存活动。
+    for _ in 0..2 {
+        assert_eq!(render(&sb, &input, &items), ["2", "❄️ COLD", "low", "partial"]);
+    }
+    // 未换行的标题变成坏行，不得把它留在缓存中。
+    append(&path, "broken\n");
+    assert_eq!(render(&sb, &input, &items), ["2", "❄️ COLD", "low", "first"]);
+    sb.write(&path, jsonl(&[title("new"), user(old)]));
+    assert_eq!(render(&sb, &input, &items), ["0", "🔥 HOT", "default", "new"]);
+}
+
+#[test]
+fn combined_transcript_preserves_title_errors_and_stdin_effort() {
+    let sb = Sandbox::new();
+    let items = [widget("tokens-total", json!({})), widget("thinking-effort", json!({})), widget("session-name", json!({}))];
+    let input = transcript(&sb, "with-title.jsonl", "{\"type\":\"custom-title\",\"customTitle\":\"T\"}\n");
+    assert_eq!(render(&sb, &with(input, json!({"effort":{"level":"max"}})), &items), ["合计: 0", "思考: max", "会话: T"]);
+    let out = sb.run(&stdin_for(&sb.work));
+    assert_eq!((out.code(), out.stdout.as_str()), (1, ""));
+    assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn shared_metadata_handles_split_markers_and_configuration_changes() {
+    let sb = Sandbox::new();
+    let path = sb.work.join("metadata.jsonl");
+    let input = stdin_for(&path);
+    let split = |suffix: &str, marker: &str| {
+        let prefix = r#"{"pad":""#;
+        let pad = 65_536 - prefix.len() - suffix.find(marker).unwrap() - 3;
+        format!("{prefix}{}{suffix}\n", "x".repeat(pad))
+    };
+    let title = split(r#"","type":"custom-title","customTitle":"old"}"#, "custom-title");
+    let effort =
+        split(r#"","message":{"content":"<local-command-stdout>Set effort level to high</local-command-stdout>"}}"#, "local-command");
+    sb.write(&path, format!("{title}{effort}{}\n", user(now_ms())));
+    let raw = |kind| widget(kind, json!({"rawValue":true}));
+    let items = [raw("tokens-total"), raw("session-name"), raw("thinking-effort")];
+    assert_eq!(show(&sb, &input, items[0].clone()), "0");
+    let root = sb.home.join(".cache/statusline");
+    let saved = files_in(&root.join("transcript")).remove(0);
+    assert!(!fs::read_to_string(&saved).unwrap().contains("old"));
+    assert_eq!(render(&sb, &input, &items[..2]), ["0", "old"]);
+    assert_eq!(render(&sb, &input, &items), ["0", "old", "high"]);
+    let explicit = with(input.clone(), json!({"effort":{"level":null}}));
+    assert_eq!(render(&sb, &explicit, &items), ["0", "old", "default"]);
+    assert_eq!(render(&sb, &input, &items[1..]), ["old", "high"]);
+    let metadata = files_in(&root.join("transcript-details")).remove(0);
+    assert!(!fs::read_to_string(metadata).unwrap().contains("speed"));
+    let pair = [raw("cache-timer"), raw("session-name"), raw("thinking-effort")];
+    assert_eq!(render(&sb, &input, &pair), ["🔥 HOT", "old", "high"]);
+    append(&path, r#"{"message":{"content":"<local-command-stdout>Set model to Opus</local-command-stdout>"}}"#);
+    assert_eq!(render(&sb, &input, &pair), ["🔥 HOT", "old", "default"]);
+    append(&path, "broken\n");
+    assert_eq!(render(&sb, &input, &pair), ["🔥 HOT", "old", "high"]);
+    for dir in ["effort", "session-name", "cache-timer"] {
+        assert!(files_in(&root.join(dir)).is_empty(), "{dir}");
+    }
+}
+
+#[test]
 fn transcript_appended_between_runs() {
     let sb = Sandbox::new();
     let t = now_ms() - HOUR;
@@ -923,7 +1023,44 @@ fn cache_timer_tail_scan_rules() {
     for (i, (what, content, want)) in rows.into_iter().enumerate() {
         let stdin = transcript(&sb, &format!("t{i}.jsonl"), content);
         assert_eq!(show(&sb, &stdin, timer(json!({}))), want, "{what}");
+        let shared = render(&sb, &stdin, &[timer(json!({})), speed("tokens-total")]);
+        assert_eq!(shared[0], want, "组合扫描 {what}");
     }
+}
+
+#[test]
+fn large_timer_only_reuses_negative_scan_and_detects_changes() {
+    let sb = Sandbox::new();
+    let old = now_ms() - HOUR;
+    let body = jsonl(&[cache_asst(old, 0, 0)]).repeat(1000);
+    let path = sb.write(sb.work.join("long.jsonl"), &body);
+    let input = stdin_for(&path);
+    let show_timer = || show(&sb, &input, timer(json!({"rawValue":true})));
+    assert_eq!(show_timer(), "n/a");
+    let root = sb.home.join(".cache/statusline");
+    assert!(files_in(&root.join("transcript")).is_empty());
+    let saved = files_in(&root.join("cache-timer")).remove(0);
+    let version = fs::metadata(&saved).unwrap().ino();
+    assert_eq!(show_timer(), "n/a");
+    assert_eq!(fs::metadata(&saved).unwrap().ino(), version);
+    // 等长改写中间一条，首尾指纹仍然一样。
+    let (first, second) = body.split_at(body.len() / 2);
+    let changed = first.to_owned() + &second.replacen(&cache_asst(old, 0, 0).to_string(), &cache_asst(old, 1, 0).to_string(), 1);
+    assert_eq!(changed.len(), body.len());
+    assert_ne!(changed, body);
+    sb.write(&path, &changed);
+    assert_eq!(show_timer(), "❄️ COLD");
+    let replacement = sb.write(sb.work.join("replace.jsonl"), &body);
+    fs::rename(replacement, &path).unwrap();
+    assert_eq!(show_timer(), "n/a");
+    append(&path, &user(old).to_string());
+    assert_eq!(show_timer(), "🔥 HOT");
+    append(&path, "broken\n");
+    assert_eq!(show_timer(), "n/a");
+    append(&path, &jsonl(&[user(old), cache_asst(old, 1, 0)]));
+    assert_eq!(show_timer(), "❄️ COLD");
+    sb.write(&path, jsonl(&[user(old)]));
+    assert_eq!(show_timer(), "🔥 HOT");
 }
 
 #[test]

@@ -65,7 +65,7 @@ pub fn range_reader<'a>(file: &'a File, start: u64, end: u64, buf: &'a mut [u8])
 }
 
 /// 逐字节查找固定字节串的 KMP 匹配器
-struct Kmp {
+pub(super) struct Kmp {
     needle: &'static [u8],
     /// 失配表：table[i] 为 needle[..=i] 最长的相等真前缀与后缀的长度
     table: Vec<usize>,
@@ -73,7 +73,7 @@ struct Kmp {
 }
 
 impl Kmp {
-    fn new(needle: &'static [u8]) -> Self {
+    pub(super) fn new(needle: &'static [u8]) -> Self {
         assert!(!needle.is_empty(), "标记不能为空");
         let mut table = vec![0usize; needle.len()];
         let mut k = 0;
@@ -90,7 +90,7 @@ impl Kmp {
     }
 
     /// 送入一个字节，刚好匹配完整个标记时为 true
-    fn feed(&mut self, b: u8) -> bool {
+    pub(super) fn feed(&mut self, b: u8) -> bool {
         while self.state > 0 && b != self.needle[self.state] {
             self.state = self.table[self.state - 1];
         }
@@ -146,21 +146,33 @@ pub fn for_each_marked_line(
     Ok(line_start)
 }
 
-/// 用 seed 解析文件区间 [start, end) 的一行。不超过一个块的行整行读入，与原版一样先 JS trim 再解析；
-/// 更长的行流式解析（只跳过 JSON 空白与开头的 BOM）。I/O 错误向上报告，JSON 无效时为 Ok(None)。
-/// buf 是调用方复用的读缓冲，首次使用时才分配
-pub fn read_line_json<T, S>(file: &File, start: u64, end: u64, buf: &mut Vec<u8>, seed: S) -> io::Result<Option<T>>
-where
-    S: for<'de> DeserializeSeed<'de, Value = T>,
-{
-    let len = (end - start) as usize;
-    buf.resize(CHUNK, 0);
-    if len <= CHUNK {
-        file.read_exact_at(&mut buf[..len], start)?;
-        let text = String::from_utf8_lossy(&buf[..len]);
-        return json::parse(serde_json::Deserializer::from_str(js_trim(&text)), seed);
+/// 组合扫描直接借用块内的候选行；单独筛选和超长行按文件区间读取。
+pub enum LineJson<'a> {
+    Slice(&'a [u8]),
+    Range(&'a File, u64, u64, &'a mut Vec<u8>),
+}
+
+impl LineJson<'_> {
+    /// 不超过一个块的行与原版一样先 JS trim 再解析；更长的行流式解析（只跳过 JSON 空白与开头的 BOM）。
+    pub fn parse<T, S>(&mut self, seed: S) -> io::Result<Option<T>>
+    where
+        S: for<'de> DeserializeSeed<'de, Value = T>,
+    {
+        let bytes = match self {
+            Self::Slice(bytes) => *bytes,
+            Self::Range(file, start, end, buf) => {
+                let len = (*end - *start) as usize;
+                buf.resize(CHUNK, 0);
+                if len > CHUNK {
+                    return json::parse(serde_json::Deserializer::from_reader(range_reader(file, *start, *end, buf)?), seed);
+                }
+                file.read_exact_at(&mut buf[..len], *start)?;
+                &buf[..len]
+            }
+        };
+        let text = String::from_utf8_lossy(bytes);
+        json::parse(serde_json::Deserializer::from_str(js_trim(&text)), seed)
     }
-    json::parse(serde_json::Deserializer::from_reader(range_reader(file, start, end, buf)?), seed)
 }
 
 #[cfg(test)]
@@ -212,7 +224,7 @@ mod tests {
         let file = File::open(dir.write("t.jsonl", &content)).unwrap();
         let mut buf = Vec::new();
         let keys: &[&str] = &["a"];
-        let mut read = |s: usize, e: usize| read_line_json(&file, s as u64, e as u64, &mut buf, json::PickSeed(keys)).unwrap();
+        let mut read = |s: usize, e: usize| LineJson::Range(&file, s as u64, e as u64, &mut buf).parse(json::PickSeed(keys)).unwrap();
         let first = content.find('\n').unwrap();
         let second = first + 1 + long.len();
         assert_eq!(read(0, first), Some(Some(vec![Some(serde_json::json!(2))])));

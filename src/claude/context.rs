@@ -99,6 +99,8 @@ pub struct RenderContext<'a> {
     pub cache_dir: PathBuf,
     /// 状态数据的来源，`new` 设为 Claude
     pub source: Source<'a>,
+    /// 仅常驻的 Codex 进程提供，按工作目录隔离。
+    pub git_cache: Option<&'a widgets::git::Cache>,
     pub widgets: widgets::State,
 }
 
@@ -112,6 +114,7 @@ impl<'a> RenderContext<'a> {
             now_ms,
             cache_dir,
             source: Source::Claude,
+            git_cache: None,
             widgets: widgets::State::default(),
         }
     }

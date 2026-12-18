@@ -215,6 +215,14 @@ impl TurnRate {
                 self.paused_until = self.lookup_at;
                 return Ok(());
             };
+            // 只对上次读取成功且文件未变的记录走捷径。变化时以重新打开的文件为准，
+            // 包括 stat 与 open 之间路径被替换的情况。stat 失败交给 open 处理缺失和错误。
+            if let Some(progress) = &self.progress
+                && progress.offset == self.offset
+                && std::fs::metadata(path).is_ok_and(|meta| progress.unchanged(path, &meta))
+            {
+                return Ok(());
+            }
             match File::open(path) {
                 Ok(file) => break (path.clone(), file),
                 Err(e) if !lookup && e.kind() == io::ErrorKind::NotFound => lookup = true,
@@ -227,6 +235,8 @@ impl TurnRate {
             self.reset_scan();
         }
         if self.offset == size {
+            // 空文件同样是一次有效读取。首次有内容时仍由历史库确定本轮起点。
+            self.progress = Some(Progress::new(path, &file, &meta, size)?);
             return Ok(());
         }
         // 恢复长会话时直接定位到最后一轮。后续只读取新写入的完整记录。

@@ -116,15 +116,6 @@ fn ago(secs: u64) -> SystemTime {
     SystemTime::now() - Duration::from_secs(secs)
 }
 
-fn hash16(parts: &[&[u8]]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
 fn path_str(p: &Path) -> &str {
     p.to_str().unwrap()
 }
@@ -1286,6 +1277,28 @@ fn review_unavailable_when_no_provider_is_authenticated() {
         (calls(&sb, "glab"), calls(&sb, "gh")),
         (vec!["auth status --hostname work".to_string()], vec!["auth status --hostname work".to_string()])
     );
+}
+
+#[test]
+fn hidden_review_still_refreshes_without_listing_remotes() {
+    let sb = Sandbox::new();
+    review_repo(&sb, Some("https://gitlab.com/acme/w.git"));
+    fake_clis(&sb, "exit 1", "echo 'no merge requests found' >&2; exit 1", "exit 1");
+    sb.script(
+        "git",
+        r#"if [ "$*" = "remote -v" ]; then echo "$*" >> "$HOME/git.log"; fi
+exec /usr/bin/git "$@""#,
+    );
+    let path = review_cache(&sb, &sb.work, "branch:main");
+    let hidden = [wm("git-review", json!({ "hideNoGit": "true" }))];
+    let render = |items: &[Value]| render_items(&sb, &cwd_stdin(&sb.work), items, &json!({}), false);
+    assert_eq!(render(&hidden), [""]);
+    wait_refresh(&path);
+    assert_eq!(render(&hidden), [""]);
+    assert_eq!(calls(&sb, "glab").len(), 1);
+    assert!(calls(&sb, "git").is_empty());
+    assert_eq!(render(&[w("git-review")]), ["(无 MR)"]);
+    assert_eq!(calls(&sb, "git"), ["remote -v"]);
 }
 
 #[test]

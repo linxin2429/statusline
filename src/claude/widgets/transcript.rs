@@ -2,7 +2,7 @@
 // 以及 transcript 统计（token、会话时长、速度、压缩次数、5 小时块）。功能参考 docs/ccstatusline/05。
 //
 // 主 transcript 一次流式扫描同时得到 token、首末时间戳、速度、压缩次数和子代理引用，扫描状态按文件增量缓存
-// （见 transcript/scan.rs），每次只解析新增的行。cache-timer 从文件末尾向前读到决定性的记录为止。
+// （见 transcript/scan.rs），每次只解析新增的行。标题、思考力度和缓存计时按需共用同一次扫描。
 //
 // Codex 模式没有 Claude transcript：token 统计来自 `codex.tokens`，output-speed 显示 `codex.rate`，
 // 其余 widget 与 5 小时块不读取任何文件、不显示。
@@ -12,13 +12,15 @@ mod entry;
 mod jsonl;
 mod scan;
 
+use crate::claude::cache::Incremental;
 use crate::claude::context::{CodexRate, CodexTokens, RenderContext, RenderError, lazy};
 use crate::claude::fmt;
+use crate::claude::jsonl::CHUNK;
 use crate::claude::paths;
-use crate::claude::settings::Item;
-use crate::claude::widgets::Widget;
+use crate::claude::settings::{FlexMode, Item};
 use crate::claude::widgets::common::{raw_or_labeled, slot_symbol, with_symbol};
-use scan::{MainState, SpeedState, SubagentState};
+use crate::claude::widgets::{Widget, context, misc};
+use scan::{Details, MainState, SpeedState, SubagentState};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -99,8 +101,11 @@ pub struct BlockMetrics {
 /// 本组在一次渲染内的缓存与统计数据（其他组通过本组的数据函数读取）
 #[derive(Default)]
 pub struct State {
-    /// 主 transcript 的扫描结果；无 transcript_path 或文件无法读取时为 None
-    main: OnceCell<Option<MainState>>,
+    plan: OnceCell<Plan>,
+    /// 先渲染统计时也要保留错误，供后面的标题组件报告。
+    main: OnceCell<Result<Option<MainState>, RenderError>>,
+    /// 只查标题、力度、计时器的组合不构造和持久化统计。
+    details: OnceCell<Result<Option<Details>, RenderError>>,
     /// cache-timer 的尾部状态
     tail: OnceCell<TailState>,
     /// [`token_metrics`]；None 表示 stdin 没有 transcript_path
@@ -138,8 +143,96 @@ fn transcript_path<'c>(ctx: &'c RenderContext) -> Option<&'c str> {
     if ctx.codex().is_some() { None } else { ctx.data.transcript_path() }
 }
 
+#[derive(Default)]
+struct Plan {
+    stats: bool,
+    speed: bool,
+    title: bool,
+    effort: bool,
+    timer: bool,
+}
+
+impl Plan {
+    fn shared(&self) -> bool {
+        self.stats || (self.title && self.effort) || (self.timer && (self.title || self.effort))
+    }
+}
+
+/// 按实际输入决定是否需要回读 transcript，不依赖 widget 的排列顺序。
+fn plan<'c>(ctx: &'c RenderContext) -> &'c Plan {
+    ctx.widgets.transcript.plan.get_or_init(|| {
+        let mut p = Plan::default();
+        for item in ctx.settings.items() {
+            match item.widget() {
+                Some(Widget::Misc(misc::Kind::SessionName)) => p.title = true,
+                Some(Widget::Context(context::Kind::ThinkingEffort)) => p.effort = context::effort::from_stdin(ctx.data).is_none(),
+                Some(Widget::Context(kind)) => p.stats |= context::needs_transcript(kind, item, ctx),
+                Some(Widget::Transcript(Kind::CacheTimer)) => p.timer = true,
+                Some(Widget::Transcript(Kind::SessionClock)) => p.stats |= status_duration(ctx).is_none(),
+                Some(Widget::Transcript(kind)) => {
+                    p.stats = true;
+                    p.speed |= kind.is_speed();
+                }
+                _ => {}
+            }
+        }
+        if ctx.settings.flex_mode == FlexMode::FullUntilCompact && ctx.terminal_width.is_some_and(|w| w != 0) {
+            p.stats |= context::needs_percentage_fallback(ctx);
+        }
+        p
+    })
+}
+
+fn main_result<'c>(ctx: &'c RenderContext) -> Result<Option<&'c MainState>, RenderError> {
+    ctx.widgets
+        .transcript
+        .main
+        .get_or_init(|| {
+            let Some(path) = transcript_path(ctx) else { return Ok(None) };
+            let p = plan(ctx);
+            let fields = jsonl::Fields { entries: true, agents: p.speed, title: p.title, effort: p.effort };
+            scan::scan_with(Path::new(path), &ctx.cache_dir, fields).map_err(|e| RenderError::new(e.to_string()))
+        })
+        .as_ref()
+        .map(Option::as_ref)
+        .map_err(Clone::clone)
+}
+
 fn main_state<'c>(ctx: &'c RenderContext) -> Option<&'c MainState> {
-    ctx.widgets.transcript.main.get_or_init(|| scan::scan(Path::new(transcript_path(ctx)?), &ctx.cache_dir)).as_ref()
+    main_result(ctx).ok().flatten()
+}
+
+fn details<'c>(ctx: &'c RenderContext, path: &Path) -> Result<Option<&'c Details>, RenderError> {
+    let p = plan(ctx);
+    if p.stats {
+        return main_result(ctx).map(|s| s.map(|m| &m.details));
+    }
+    ctx.widgets
+        .transcript
+        .details
+        .get_or_init(|| {
+            let fields = jsonl::Fields { entries: p.timer, agents: false, title: p.title, effort: p.effort };
+            scan::scan_with(path, &ctx.cache_dir, fields).map_err(|e| RenderError::new(e.to_string()))
+        })
+        .as_ref()
+        .map(Option::as_ref)
+        .map_err(Clone::clone)
+}
+
+pub(super) fn session_title(ctx: &RenderContext, path: &Path) -> Result<Option<String>, RenderError> {
+    let p = plan(ctx);
+    if p.title && p.shared() {
+        return Ok(details(ctx, path)?.and_then(|d| d.title.clone()));
+    }
+    misc::session_name::latest_title(path, &ctx.cache_dir).map_err(|e| RenderError::new(e.to_string()))
+}
+
+pub(super) fn effort_level(ctx: &RenderContext, path: &Path) -> Option<String> {
+    let p = plan(ctx);
+    if p.effort && p.shared() {
+        return details(ctx, path).ok().flatten()?.effort.clone();
+    }
+    context::effort::transcript_effort(path, &ctx.cache_dir)
 }
 
 /// 主会话 token 统计；stdin 没有 transcript_path 时为 None，文件不存在或无法读取时全为 0。
@@ -261,12 +354,12 @@ fn subagent_paths(transcript: &Path, ids: &BTreeSet<String>) -> Vec<PathBuf> {
 /// getSpeedMetricsCollection：主文件（跳过 sidechain）与被引用的子代理文件合并统计。
 /// 主文件无法读取时全会话与各窗口都是空指标；单个子代理文件无法读取时跳过
 fn collect_speed(transcript: &Path, main: Option<&MainState>, windows: &[u32], cache_root: &Path) -> SpeedMetricsCollection {
-    let Some(main) = main else {
+    let Some((main, speed)) = main.and_then(|m| m.speed.as_ref().map(|s| (m, s))) else {
         return scan::speed_collection(&[&SpeedState::default()], windows);
     };
     let subs: Vec<SubagentState> =
         subagent_paths(transcript, &main.agents).iter().filter_map(|p| scan::scan::<SubagentState>(p, cache_root)).collect();
-    let parts: Vec<&SpeedState> = std::iter::once(&main.speed).chain(subs.iter().map(|s| &s.0)).collect();
+    let parts: Vec<&SpeedState> = std::iter::once(speed).chain(subs.iter().map(|s| &s.0)).collect();
     scan::speed_collection(&parts, windows)
 }
 
@@ -329,9 +422,12 @@ fn format_duration_en(ms: i64) -> String {
     }
 }
 
+fn status_duration(ctx: &RenderContext) -> Option<f64> {
+    ctx.data.cost.as_ref().and_then(|c| c.total_duration_ms).filter(|ms| ms.is_finite() && *ms >= 0.0)
+}
+
 fn session_clock(item: &Item, ctx: &RenderContext) -> String {
-    let from_status = ctx.data.cost.as_ref().and_then(|c| c.total_duration_ms).filter(|ms| ms.is_finite() && *ms >= 0.0);
-    let value = match from_status {
+    let value = match status_duration(ctx) {
         Some(ms) => format_duration_cn(ms),
         None => session_duration_ms(ctx).map_or_else(|| "0分".into(), format_duration_en),
     };
@@ -387,7 +483,7 @@ fn compaction_counter(item: &Item, ctx: &RenderContext) -> Option<String> {
 // ---------- 缓存计时器 ----------
 
 /// transcript 尾部的状态（CacheTimer.ts `getTranscriptState`）
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum TailState {
     /// 最后的主链记录是 user（回合进行中）
     Working,
@@ -395,26 +491,38 @@ enum TailState {
     Idle(Option<i64>),
 }
 
+fn cache_activity(e: &entry::Entry) -> Option<i64> {
+    if e.api_error_true || !e.usage().is_none_or(|u| u.cache_read.unwrap_or(0.0) + u.cache_creation.unwrap_or(0.0) > 0.0) {
+        return None;
+    }
+    e.ts.valid()
+}
+
 /// 从文件末尾向前：跳过 sidechain；遇到 assistant 即回合结束，其中第一条非 API 错误、有缓存活动（无 usage 也算）
 /// 且时间戳有效的就是结果；回合结束前遇到 user 为工作中。文件打不开、为空或读取出错时为 Idle(None)
-fn tail_state(path: &Path) -> TailState {
+fn tail_state(path: &Path, cache_root: &Path) -> TailState {
     let Ok(file) = File::open(path) else { return TailState::Idle(None) };
     let Ok(meta) = file.metadata() else { return TailState::Idle(None) };
     if !meta.is_file() || meta.len() == 0 {
         return TailState::Idle(None);
     }
+    let inc = (meta.len() > CHUNK as u64)
+        .then(|| paths::absolute(path).ok())
+        .flatten()
+        .map(|abs| Incremental::new(cache_root, "cache-timer", &abs, &file, &meta, 1));
+    let (from, mut state) = match inc.as_ref().and_then(Incremental::resume) {
+        Some((offset, tail)) if offset == meta.len() => return tail,
+        // Working 没有上一轮活动时间，后续无缓存用量的回复可能仍需回看更早的记录。
+        Some((offset, idle @ TailState::Idle(_))) => (offset, idle),
+        _ => (0, TailState::Idle(None)),
+    };
     let mut turn_finished = false;
-    let mut state = TailState::Idle(None);
-    let read = jsonl::for_each_line_rev(&file, meta.len(), |e| {
+    let read = jsonl::for_each_line_rev(&file, from, meta.len(), |e| {
         let Some(e) = e.filter(|e| !e.sidechain) else { return ControlFlow::Continue(()) };
         match e.kind {
             entry::Kind::Assistant => {
                 turn_finished = true;
-                let cache_activity = e.usage().is_none_or(|u| u.cache_read.unwrap_or(0.0) + u.cache_creation.unwrap_or(0.0) > 0.0);
-                if !e.api_error_true
-                    && cache_activity
-                    && let Some(ts) = e.ts.valid()
-                {
+                if let Some(ts) = cache_activity(&e) {
                     state = TailState::Idle(Some(ts));
                     return ControlFlow::Break(());
                 }
@@ -427,7 +535,16 @@ fn tail_state(path: &Path) -> TailState {
             _ => ControlFlow::Continue(()),
         }
     });
-    if read.is_err() { TailState::Idle(None) } else { state }
+    let Ok((earliest, complete)) = read else { return TailState::Idle(None) };
+    // 一个块内已确定结果时保留只读路径。长距离回扫只缓存完整记录及时间戳，显示的倒计时每次重算。
+    if complete
+        && meta.len() - earliest > CHUNK as u64
+        && let Some(inc) = inc
+        && let Err(e) = inc.commit(from, meta.len(), &state)
+    {
+        eprintln!("statusline: 校验缓存计时器进度失败: {e}");
+    }
+    state
 }
 
 /// TTL：`parseInt` 后大于 5 秒的安全余量才采用，否则 300
@@ -451,7 +568,15 @@ fn cache_timer(item: &Item, ctx: &RenderContext) -> Option<String> {
     };
     let no_data = || (!item.metadata_flag("hideWhenEmpty")).then(|| raw_or_labeled(item, LABEL, &localize("n/a")));
     let Some(path) = ctx.data.transcript_path() else { return no_data() };
-    let text = match *ctx.widgets.transcript.tail.get_or_init(|| tail_state(Path::new(path))) {
+    let text = match *ctx.widgets.transcript.tail.get_or_init(|| {
+        let path = Path::new(path);
+        let p = plan(ctx);
+        if p.timer && p.shared() {
+            details(ctx, path).ok().flatten().map_or(TailState::Idle(None), Details::tail)
+        } else {
+            tail_state(path, &ctx.cache_dir)
+        }
+    }) {
         TailState::Working => with_symbol(slot_symbol(item, "symbolHot", "🔥"), &localize("HOT")),
         TailState::Idle(None) => return no_data(),
         TailState::Idle(Some(last)) => {
@@ -762,7 +887,7 @@ mod tests {
         assert_eq!(speed_metrics(&ctx), None);
         assert_eq!(compaction_stats(&ctx), &CompactionStats::default());
         assert_eq!(block_metrics(&ctx).unwrap(), None);
-        assert!(ctx.widgets.transcript.main.get().unwrap().is_none());
+        assert!(ctx.widgets.transcript.main.get().unwrap().as_ref().unwrap().is_none());
         // 同样的输入在 Claude 模式会读取 transcript
         assert_eq!(render_one(&f.ctx(), r#"{"type":"session-clock"}"#), "会话: 1分");
         assert!(token_metrics(&f.ctx()).is_some_and(|m| m.output_tokens == 100.0));

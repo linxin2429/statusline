@@ -692,6 +692,34 @@ fn config_option() {
 }
 
 #[test]
+fn speed_collection_follows_config() {
+    let (sb, home) = sandbox();
+    let ready = snapshot(&sb.work, "ready");
+    let hidden = codex_settings(json!([[widget("run-state", json!({"rawValue": true}))]]));
+    sb.settings(&hidden);
+    fs::remove_file(home.join("state_5.sqlite")).unwrap();
+    let mut server = Server::start(&sb);
+    assert_eq!(server.render(&ready), ["ready"]);
+    assert_eq!(server.render(&snapshot(&sb.work, "working")), ["working"]);
+    assert_eq!(server.finish(), "");
+
+    databases(&home);
+    let rollout = sb.write("turn.jsonl", started("one") + &message("m", 30, 0, 1500));
+    register(&home, THREAD, &rollout, &[("one", Some(0))]);
+    let mut server = Server::start(&sb);
+    assert_eq!(server.render(&ready), ["ready"]);
+    speed_settings(&sb);
+    assert_eq!(speed(server.render(&ready)).as_deref(), Some("20.0"));
+    sb.settings(&hidden);
+    append(&rollout, "bad record\n");
+    assert_eq!(server.render(&ready), ["ready"]);
+    fs::write(&rollout, started("one") + &message("m", 60, 0, 1500)).unwrap();
+    speed_settings(&sb);
+    assert_eq!(speed(server.render(&ready)).as_deref(), Some("40.0"));
+    assert!(log(&server.finish()).is_empty());
+}
+
+#[test]
 fn settings_reloaded_when_changed() {
     let (sb, _) = sandbox();
     let working = snapshot(&sb.work, "working");
@@ -731,10 +759,96 @@ fn invalid_codex_lines_show_badge() {
 }
 
 #[test]
+fn review_cache_tracks_replacements_and_reports_errors_once() {
+    let (sb, _) = sandbox();
+    sb.git_repo();
+    sb.sh("git remote add origin https://gitlab.com/acme/demo.git");
+    let review = widget("git-review", json!({"metadata": {"hideNoGit": "true"}}));
+    sb.settings(&codex_settings(json!([[review]])));
+    let hash = hash16(&[sb.work.as_os_str().as_encoded_bytes(), b"\0branch:main"]);
+    let file = sb.home.join(format!(".cache/ccstatusline/git-review/git-review-{hash}.json"));
+    let store = |v: Value| {
+        let tmp = sb.write(file.with_extension("tmp"), v.to_string());
+        if let Ok(m) = file.metadata() {
+            File::options().write(true).open(&tmp).unwrap().set_modified(m.modified().unwrap()).unwrap();
+        }
+        fs::rename(tmp, &file).unwrap();
+    };
+    let mut server = Server::start(&sb);
+    let ready = snapshot(&sb.work, "ready");
+    let failure = json!({"version":2, "error":"offline"});
+    store(failure.clone());
+    for _ in 0..3 {
+        assert_eq!(server.render(&ready), ["(MR 不可用)"]);
+    }
+    for number in [1, 2] {
+        store(json!({"version":1, "checksQueried":true, "data":{"number":number, "provider":"glab", "url":"https://example.org/mr"}}));
+        assert_eq!(server.render(&ready), [format!("MR #{number}")]);
+    }
+    store(failure);
+    assert_eq!(server.render(&ready), ["(MR 不可用)"]);
+    let stderr = server.finish();
+    assert_eq!(log(&stderr), ["statusline: PR 查询失败: offline"; 2]);
+}
+
+#[test]
+fn visible_remote_follows_common_config_in_linked_worktrees() {
+    let (sb, _) = sandbox();
+    sb.git_repo();
+    sb.sh("git remote add origin https://example.org/acme/one.git && git worktree add -q -b other ../other");
+    sb.script(
+        "git",
+        r#"if [ "$*" = "remote -v" ]; then echo query >> "$HOME/remote.log"; fi
+exec /usr/bin/git "$@""#,
+    );
+    sb.settings(&codex_settings(json!([[widget("git-origin-owner-repo", json!({}))]])));
+    let main = snapshot(&sb.work, "ready");
+    let other = snapshot(&sb.root.join("other"), "ready");
+    let mut server = Server::start(&sb);
+    for input in [&main, &other, &main, &other] {
+        assert_eq!(server.render(input), ["acme/one"]);
+    }
+    assert_eq!(sb.read(sb.home.join("remote.log")).lines().count(), 2);
+    sb.sh("git remote set-url origin https://example.org/acme/two.git");
+    for input in [&main, &other] {
+        assert_eq!(server.render(input), ["acme/two"]);
+    }
+    assert_eq!(sb.read(sb.home.join("remote.log")).lines().count(), 4);
+    assert_eq!(server.finish(), "");
+}
+
+#[test]
+fn git_cache_follows_external_writes_and_workspace_changes() {
+    let (sb, _) = sandbox();
+    sb.git_repo();
+    let other = sb.root.join("other");
+    sb.git_repo_in(&other);
+    sb.sh_in(&other, "git checkout -qb other");
+    let settings = codex_settings(json!([[widget("git-branch", json!({"rawValue": true}))]]));
+    sb.settings(&settings);
+    let mut server = Server::start(&sb);
+    let ready = snapshot(&sb.work, "ready");
+    assert_eq!(server.render(&ready), ["main"]);
+    let hash = hash16(&[sb.work.as_os_str().as_encoded_bytes()]);
+    let file = sb.home.join(format!(".cache/statusline/git/{hash}.json"));
+    let mut data: Value = serde_json::from_str(&sb.read(&file)).unwrap();
+    data["entries"]["branch"]["v"] = json!("mark");
+    let new = sb.write(file.with_extension("new"), data.to_string());
+    File::options().write(true).open(&new).unwrap().set_modified(file.metadata().unwrap().modified().unwrap()).unwrap();
+    fs::rename(new, &file).unwrap();
+    assert_eq!(server.render(&ready), ["mark"]);
+    assert_eq!(server.render(&snapshot(&other, "ready")), ["other"]);
+    assert_eq!(server.render(&ready), ["mark"]);
+    sb.sh("git checkout -qb feature");
+    assert_eq!(server.render(&ready), ["feature"]);
+    assert!(log(&server.finish()).is_empty());
+}
+
+#[test]
 fn render_error_shows_message() {
     let (sb, _) = sandbox();
     sb.git_repo();
-    // git 结果只缓存 1 毫秒，每次渲染都运行 git（0 表示永不过期）
+    // 失败结果不缓存，成功结果保留 1 毫秒（0 表示永不过期）。
     let mut settings = codex_settings(json!([[{"id": "b", "type": "git-branch"}]]));
     settings["gitCacheTtlSeconds"] = json!(0.001);
     sb.settings(&settings);
@@ -749,7 +863,9 @@ fn render_error_shows_message() {
     fs::remove_file(&fake).unwrap();
     let lines = server.render(&working);
     assert!(lines.len() == 1 && lines[0].contains("main"), "{lines:?}");
+    let rendered = now_ms();
     sb.script("git", "exit 128");
+    wait_until("上一次成功的 Git 查询过期", RUN_TIMEOUT, || now_ms() > rendered + 1);
     assert!(server.render(&working)[0].contains("git rev-parse"));
     let stderr = server.finish();
     let log = log(&stderr);

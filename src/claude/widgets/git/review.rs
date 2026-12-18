@@ -8,6 +8,7 @@ use super::repo::{Repo, RepoOptions};
 use crate::claude::fmt::{self, is_js_space};
 use crate::claude::status::number_value;
 use crate::claude::{cache, paths};
+use crate::progress::FileStamp;
 use crate::sys;
 use serde::Serialize;
 use serde_json::Value;
@@ -167,10 +168,23 @@ pub enum ReviewStatus {
     Unavailable,
 }
 
+#[derive(Clone)]
 struct Cached {
     data: Lookup,
     checks_queried: bool,
-    stale: bool,
+    stamp: FileStamp,
+}
+
+impl Cached {
+    fn stale(&self, now_ms: i64) -> bool {
+        now_ms - self.stamp.mtime_ms() > CACHE_TTL_MS
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Memory {
+    last: Option<(PathBuf, Cached)>,
+    error: Option<(String, String)>,
 }
 
 fn is_review_data(v: &Value) -> bool {
@@ -219,40 +233,74 @@ fn decode(content: &str) -> Option<(Option<ReviewData>, bool)> {
 }
 
 /// 从同一个文件描述符获取时间戳和内容，避免后台原子替换时读取两个版本。
-fn read_cache(path: &Path, now_ms: i64) -> io::Result<Option<Cached>> {
+fn read_cache(path: &Path) -> io::Result<Option<Cached>> {
     let mut file = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let meta = file.metadata()?;
-    let stale = now_ms - cache::mtime_ms(&meta) > CACHE_TTL_MS;
+    let stamp = FileStamp::of(&file.metadata()?);
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     let content = content.trim_matches(is_js_space);
     if let Some((data, checks_queried)) = decode(content) {
-        return Ok(Some(Cached { data: Ok(data), checks_queried, stale }));
+        return Ok(Some(Cached { data: Ok(data), checks_queried, stamp }));
     }
     if let Ok(failure) = serde_json::from_str::<Value>(content)
         && failure["version"] == 2
         && let Some(reason) = failure["error"].as_str()
     {
-        return Ok(Some(Cached { data: Err(reason.to_owned()), checks_queried: true, stale }));
+        return Ok(Some(Cached { data: Err(reason.to_owned()), checks_queried: true, stamp }));
     }
     Ok(None)
 }
 
-/// 缓存缺失、过期或缺少 checks 时安排后台刷新（日志写在 `log_dir` 下），过期的状态不再显示。
-pub fn get_cached(cwd: &str, reference: &str, include_checks: bool, now_ms: i64, log_dir: &Path) -> Result<ReviewStatus, String> {
-    let path = cache_path(cwd, reference);
-    let cached = read_cache(&path, now_ms).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
-    let needs_refresh = cached.as_ref().is_none_or(|c| c.stale || (include_checks && !c.checks_queried));
-    if needs_refresh {
-        schedule_refresh(cwd, reference, &path, include_checks, now_ms, log_dir)?;
+fn load(path: &Path, memory: Option<&mut Memory>) -> io::Result<Option<Cached>> {
+    let Some(memory) = memory else { return read_cache(path) };
+    if let Some((key, cached)) = &memory.last
+        && key == path
+        && FileStamp::read(path)? == Some(cached.stamp)
+    {
+        return Ok(Some(cached.clone()));
     }
-    match cached.filter(|c| !c.stale) {
-        Some(c) => c.data.map(ReviewStatus::Ready),
-        None => Ok(ReviewStatus::Pending),
+    let cached = read_cache(path)?;
+    memory.last = cached.as_ref().map(|c| (path.to_owned(), c.clone()));
+    Ok(cached)
+}
+
+/// 缓存缺失、过期或缺少 checks 时安排后台刷新。命中内存也要重新判断有效期和所需字段。
+pub(super) fn get_cached(
+    cwd: &str,
+    reference: &str,
+    include_checks: bool,
+    now_ms: i64,
+    log_dir: &Path,
+    mut memory: Option<&mut Memory>,
+) -> ReviewStatus {
+    let path = cache_path(cwd, reference);
+    let result = load(&path, memory.as_deref_mut()).map_err(|e| format!("读取 {} 失败: {e}", path.display())).and_then(|cached| {
+        let fresh = cached.filter(|c| !c.stale(now_ms));
+        if fresh.as_ref().is_none_or(|c| include_checks && !c.checks_queried) {
+            schedule_refresh(cwd, reference, &path, include_checks, now_ms, log_dir)?;
+        }
+        fresh.map_or(Ok(ReviewStatus::Pending), |c| c.data.map(ReviewStatus::Ready))
+    });
+    match result {
+        Ok(status) => {
+            if let Some(m) = memory {
+                m.error = None;
+            }
+            status
+        }
+        Err(error) => {
+            if memory.as_ref().and_then(|m| m.error.as_ref()).is_none_or(|(r, e)| r != reference || e != &error) {
+                eprintln!("statusline: PR 查询失败: {error}");
+                if let Some(m) = memory {
+                    m.error = Some((reference.to_string(), error));
+                }
+            }
+            ReviewStatus::Unavailable
+        }
     }
 }
 
@@ -341,7 +389,10 @@ pub(crate) fn refresh_from_cli(args: &[String]) -> ExitCode {
     };
     let path = cache_path(cwd, reference);
     // 刷新不读写 git 的持久缓存，每个 git 命令都现查
-    let repo = Repo::open(Some(cwd.clone()), RepoOptions { ttl_ms: 0.0, status_planned: false, now_ms: sys::now_ms(), cache_dir: None });
+    let repo = Repo::open(
+        Some(cwd.clone()),
+        RepoOptions { ttl_ms: 0.0, status_planned: false, now_ms: sys::now_ms(), cache_dir: None, memory: None },
+    );
     let result = fetch(&repo, reference, &path, include_checks);
     if let Err(e) = fs::remove_file(lock_path(&path))
         && e.kind() != std::io::ErrorKind::NotFound
@@ -568,8 +619,8 @@ fn query_review(repo: &Repo, reference: &str, include_checks: bool) -> Lookup {
 }
 
 fn fetch(repo: &Repo, reference: &str, path: &Path, include_checks: bool) -> Result<(), String> {
-    if let Some(c) = read_cache(path, sys::now_ms()).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?
-        && !c.stale
+    if let Some(c) = read_cache(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?
+        && !c.stale(sys::now_ms())
         && (!include_checks || c.checks_queried)
     {
         return Ok(());
@@ -711,6 +762,24 @@ mod tests {
     }
 
     #[test]
+    fn memory_cache_keeps_file_expiry_and_observes_deletion() {
+        let dir = crate::testing::TempDir::new("review-memory");
+        let path = dir.write("review.json", r#"{"number":9,"url":"x"}"#);
+        let mut memory = Memory::default();
+        let mut read = || load(&path, Some(&mut memory)).unwrap();
+        let written = cache::mtime_ms(&path.metadata().unwrap());
+        let first = read().unwrap();
+        assert!(!first.checks_queried);
+        assert!(!first.stale(written + 30_000));
+        assert!(read().unwrap().stale(written + 30_001));
+        fs::remove_file(&path).unwrap();
+        assert!(read().is_none());
+        cache::write_atomic(&path, encode(None, true).as_bytes()).unwrap();
+        let next = read().unwrap();
+        assert_eq!((next.data, next.checks_queried), (Ok(None), true));
+    }
+
+    #[test]
     fn cache_written_atomically_and_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::testing::TempDir::new("review");
@@ -718,7 +787,7 @@ mod tests {
         cache::write_atomic(&path, encode(None, false).as_bytes()).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir.join("sub")), mode(&path)), (0o700, 0o600));
-        assert_eq!(read_cache(&path, sys::now_ms()).unwrap().map(|c| (c.data, c.checks_queried, c.stale)), Some((Ok(None), true, false)));
+        assert_eq!(read_cache(&path).unwrap().map(|c| (c.stale(sys::now_ms()), c.data, c.checks_queried)), Some((false, Ok(None), true)));
         assert_eq!(fs::read_dir(dir.join("sub")).unwrap().count(), 1);
     }
 

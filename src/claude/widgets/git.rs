@@ -13,7 +13,8 @@ use crate::claude::hyperlink::{build_ide_file_url, encode_path_segments, render_
 use crate::claude::settings::Item;
 use repo::{Repo, RepoOptions};
 use review::{Provider, ReviewData, ReviewStatus};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 kinds! {
     pub enum Kind {
@@ -58,6 +59,13 @@ impl Kind {
     }
 }
 
+/// 一个工作目录的跨渲染缓存，随 Codex 的 LRU 一起淘汰。
+#[derive(Default)]
+pub struct Cache {
+    repo: Rc<repo::Memory>,
+    review: RefCell<review::Memory>,
+}
+
 /// 本组在一次渲染内的缓存：仓库访问（含 git 结果）与 PR/MR 数据，惰性填充
 #[derive(Default)]
 pub struct State {
@@ -74,6 +82,7 @@ impl<'a> RepoOptions<'a> {
             status_planned: ctx.settings.items().any(|i| matches!(i.widget(), Some(Widget::Git(k)) if k.needs_status())),
             now_ms: ctx.now_ms,
             cache_dir: Some(&ctx.cache_dir),
+            memory: ctx.git_cache.map(|c| Rc::clone(&c.repo)),
         }
     }
 }
@@ -259,10 +268,8 @@ fn review_data<'a>(ctx: &'a RenderContext) -> Result<&'a ReviewStatus, RenderErr
         let repo = repo(ctx);
         let reference = repo.review_ref()?;
         let include_checks = ctx.settings.has(Widget::Git(Kind::CiStatus));
-        Ok(review::get_cached(&repo.cwd(), &reference, include_checks, ctx.now_ms, &ctx.cache_dir).unwrap_or_else(|e| {
-            eprintln!("statusline: PR 查询失败: {e}");
-            ReviewStatus::Unavailable
-        }))
+        let mut memory = ctx.git_cache.map(|c| c.review.borrow_mut());
+        Ok(review::get_cached(&repo.cwd(), &reference, include_checks, ctx.now_ms, &ctx.cache_dir, memory.as_deref_mut()))
     })
 }
 
@@ -284,14 +291,19 @@ fn review_widget(item: &Item, ctx: &RenderContext) -> Result<Option<String>, Ren
     let pr = if repo.inside()? {
         match review_data(ctx)? {
             ReviewStatus::Ready(data) => data.as_ref(),
-            ReviewStatus::Pending => return Ok(no_git(item, &format!("({} 查询中)", review_noun(None, repo)?))),
+            // 先安排后台刷新，仅当提示可见时才需要查远程仓库来区分 PR/MR。
+            ReviewStatus::Pending if item.metadata_flag("hideNoGit") => return Ok(None),
+            ReviewStatus::Pending => return Ok(Some(format!("({} 查询中)", review_noun(None, repo)?))),
             ReviewStatus::Unavailable => return Ok(Some(format!("({} 不可用)", review_noun(None, repo)?))),
         }
     } else {
         None
     };
     let Some(pr) = pr else {
-        return Ok(no_git(item, &format!("(无 {})", review_noun(None, repo)?)));
+        if item.metadata_flag("hideNoGit") {
+            return Ok(None);
+        }
+        return Ok(Some(format!("(无 {})", review_noun(None, repo)?)));
     };
     let number = fmt::num(pr.number);
     let link_text = if item.raw_value() { format!("#{number}") } else { format!("{} #{number}", review_noun(Some(pr), repo)?) };

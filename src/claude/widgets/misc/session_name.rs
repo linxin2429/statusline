@@ -11,14 +11,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-const NEEDLE: &[u8] = b"custom-title";
+pub const NEEDLE: &[u8] = b"custom-title";
 const KEYS: [&str; 2] = ["type", "customTitle"];
 /// 扫描缓存的格式版本，结构变化时递增
 const CACHE_VERSION: u32 = 1;
 
 /// 一行的标题：JSON 对象、`type === "custom-title"`、customTitle 为真值
-fn line_title(file: &File, start: u64, end: u64, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
-    let Some(Some(fields)) = jsonl::read_line_json(file, start, end, buf, PickSeed(&KEYS))? else {
+pub fn line_title(line: &mut jsonl::LineJson) -> io::Result<Option<String>> {
+    let Some(Some(fields)) = line.parse(PickSeed(&KEYS))? else {
         return Ok(None);
     };
     match (&fields[0], &fields[1]) {
@@ -43,7 +43,7 @@ pub fn latest_title(transcript: &Path, cache_root: &Path) -> io::Result<Option<S
     // 候选行的读缓冲，遇到第一条候选行时才分配
     let mut line_buf = Vec::new();
     let offset = jsonl::for_each_marked_line(&file, start, NEEDLE, |s, e, complete| {
-        if let Some(t) = line_title(&file, s, e, &mut line_buf)? {
+        if let Some(t) = line_title(&mut jsonl::LineJson::Range(&file, s, e, &mut line_buf))? {
             if complete { title = Some(t) } else { trailing = Some(t) }
         }
         Ok(())

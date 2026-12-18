@@ -3,11 +3,21 @@
 
 use super::entry::{AgentScan, Entry};
 use crate::claude::json;
-use crate::claude::jsonl::{BOM, CHUNK, range_reader, read_full_at};
+use crate::claude::jsonl::{BOM, CHUNK, Kmp, LineJson, range_reader, read_full_at};
+use crate::claude::widgets::{context::effort, misc::session_name};
 use std::fs::File;
 use std::io;
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
+
+/// 只读取调用方需要的字段。仅标题和力度时，普通行不解析 JSON。
+#[derive(Clone, Copy, Default)]
+pub struct Fields {
+    pub entries: bool,
+    pub agents: bool,
+    pub title: bool,
+    pub effort: bool,
+}
 
 /// 正向读取到的一行
 pub struct Line {
@@ -15,6 +25,8 @@ pub struct Line {
     pub entry: Option<Entry>,
     /// 行内收集到的 agentId（只在要求收集且 JSON 有效时非空）
     pub agents: Vec<String>,
+    pub title: Option<String>,
+    pub effort: Option<Option<String>>,
     /// 下一行的起始偏移
     pub next: u64,
     /// 以换行结尾；false 表示文件末尾没有换行的最后一行（可能正在写入）
@@ -42,23 +54,33 @@ fn parse_range(file: &File, start: u64, end: u64, buf: &mut [u8]) -> io::Result<
     json::parse(serde_json::Deserializer::from_reader(range_reader(file, start, end, buf)?), PhantomData::<Entry>)
 }
 
-/// 从 start 起正向逐行读取到文件末尾。agents 为 true 时同时收集 agentId
-pub fn for_each_line(file: &File, start: u64, agents: bool, mut f: impl FnMut(Line)) -> io::Result<()> {
+fn short_line(bytes: &[u8], start: u64, complete: bool, fields: Fields) -> io::Result<Line> {
+    let (entry, agents) = if fields.entries { parse_slice(bytes, start, fields.agents) } else { (None, Vec::new()) };
+    let mut raw = LineJson::Slice(bytes);
+    let title = if fields.title && memchr::memmem::find(bytes, session_name::NEEDLE).is_some() {
+        session_name::line_title(&mut raw)?
+    } else {
+        None
+    };
+    let effort = if fields.effort && memchr::memmem::find(bytes, effort::MARKER).is_some() { effort::decision(&mut raw)? } else { None };
+    Ok(Line { entry, agents, title, effort, next: start + bytes.len() as u64 + u64::from(complete), complete })
+}
+
+/// 从 start 起正向逐行读取到文件末尾。
+pub fn for_each_line(file: &File, start: u64, fields: Fields, mut f: impl FnMut(Line)) -> io::Result<()> {
     let mut buf = vec![0u8; CHUNK];
     // buf[..len] 对应文件区间 [buf_start, buf_start + len)，pos 是当前行首
     let (mut buf_start, mut len, mut pos, mut eof) = (start, 0usize, start, false);
     loop {
         let rel = (pos - buf_start) as usize;
         if let Some(i) = memchr::memchr(b'\n', &buf[rel..len]) {
-            let (entry, agents) = parse_slice(&buf[rel..rel + i], pos, agents);
+            f(short_line(&buf[rel..rel + i], pos, true, fields)?);
             pos += i as u64 + 1;
-            f(Line { entry, agents, next: pos, complete: true });
             continue;
         }
         if eof {
             if rel < len {
-                let (entry, agents) = parse_slice(&buf[rel..len], pos, agents);
-                f(Line { entry, agents, next: buf_start + len as u64, complete: false });
+                f(short_line(&buf[rel..len], pos, false, fields)?);
             }
             return Ok(());
         }
@@ -66,7 +88,7 @@ pub fn for_each_line(file: &File, start: u64, agents: bool, mut f: impl FnMut(Li
         len -= rel;
         buf_start = pos;
         if len == CHUNK {
-            let line = long_line(file, pos, &mut buf, agents)?;
+            let line = long_line(file, pos, &mut buf, fields)?;
             pos = line.next;
             let complete = line.complete;
             f(line);
@@ -84,14 +106,24 @@ pub fn for_each_line(file: &File, start: u64, agents: bool, mut f: impl FnMut(Li
     }
 }
 
-/// 超过一个块的行：先找到行尾（同时扫描 agentId），再流式解析。buf 进入时是该行的前 CHUNK 字节
-fn long_line(file: &File, start: u64, buf: &mut [u8], agents: bool) -> io::Result<Line> {
-    let mut scan = agents.then(AgentScan::default);
+/// 超长行先定位行尾，同时收集 agentId 和跨块的候选标记，再复用同一块缓冲流式解析。
+fn long_line(file: &File, start: u64, buf: &mut Vec<u8>, fields: Fields) -> io::Result<Line> {
+    let mut scan = fields.agents.then(AgentScan::default);
+    let mut title = fields.title.then(|| Kmp::new(session_name::NEEDLE));
+    let mut effort = fields.effort.then(|| Kmp::new(effort::MARKER));
+    let (mut has_title, mut has_effort) = (false, false);
     let (mut off, mut n) = (start, buf.len());
     let (end, complete) = loop {
         let nl = memchr::memchr(b'\n', &buf[..n]);
+        let bytes = &buf[..nl.unwrap_or(n)];
         if let Some(s) = scan.as_mut() {
-            s.feed(&buf[..nl.unwrap_or(n)]);
+            s.feed(bytes);
+        }
+        if !has_title && let Some(m) = &mut title {
+            has_title = bytes.iter().any(|&b| m.feed(b));
+        }
+        if !has_effort && let Some(m) = &mut effort {
+            has_effort = bytes.iter().any(|&b| m.feed(b));
         }
         if let Some(i) = nl {
             break (off + i as u64, true);
@@ -102,20 +134,29 @@ fn long_line(file: &File, start: u64, buf: &mut [u8], agents: bool) -> io::Resul
             break (off, false);
         }
     };
-    let entry = parse_range(file, start, end, buf)?;
+    let entry = if fields.entries { parse_range(file, start, end, buf)? } else { None };
+    let mut raw = LineJson::Range(file, start, end, buf);
+    let title = if has_title { session_name::line_title(&mut raw)? } else { None };
+    let effort = if has_effort { effort::decision(&mut raw)? } else { None };
     let agents = match (&entry, scan) {
         (Some(_), Some(s)) => s.found,
         _ => Vec::new(),
     };
-    Ok(Line { entry, agents, next: if complete { end + 1 } else { end }, complete })
+    Ok(Line { entry, agents, title, effort, next: end + u64::from(complete), complete })
 }
 
-/// 从文件末尾（size）向前逐行解析，f 返回 Break 时停止
-pub fn for_each_line_rev(file: &File, size: u64, mut f: impl FnMut(Option<Entry>) -> ControlFlow<()>) -> io::Result<()> {
+/// 从文件末尾向前解析到已知的完整行边界，返回最早读到的行首，以及末行是否以换行结尾。
+pub fn for_each_line_rev(
+    file: &File,
+    from: u64,
+    size: u64,
+    mut f: impl FnMut(Option<Entry>) -> ControlFlow<()>,
+) -> io::Result<(u64, bool)> {
     let mut buf = vec![0u8; CHUNK];
     // buf 中缓存的文件区间 [ws, we)
     let mut window: Option<(u64, u64)> = None;
     let mut end = size;
+    let mut complete = false;
     loop {
         let (start, long) = loop {
             if let Some((ws, _)) = window.filter(|&(ws, we)| ws <= end && end <= we) {
@@ -123,18 +164,17 @@ pub fn for_each_line_rev(file: &File, size: u64, mut f: impl FnMut(Option<Entry>
                 if let Some(i) = memchr::memrchr(b'\n', &buf[..rel]) {
                     break (ws + i as u64 + 1, false);
                 }
-                if ws == 0 {
-                    break (0, false);
+                if ws == from {
+                    break (from, false);
                 }
                 if rel == CHUNK {
-                    break (find_line_start(file, ws, &mut buf)?, true);
+                    break (find_line_start(file, from, ws, &mut buf)?, true);
                 }
             }
-            let ws = end.saturating_sub(CHUNK as u64);
+            let ws = end.saturating_sub(CHUNK as u64).max(from);
             let want = (end - ws) as usize;
             if read_full_at(file, &mut buf[..want], ws)? < want {
-                // 读取期间文件被截短
-                return Ok(());
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "读取期间文件被截短"));
             }
             window = Some((ws, end));
         };
@@ -145,18 +185,19 @@ pub fn for_each_line_rev(file: &File, size: u64, mut f: impl FnMut(Option<Entry>
             let ws = window.map_or(0, |w| w.0);
             parse_slice(&buf[(start - ws) as usize..(end - ws) as usize], start, false).0
         };
-        if f(entry).is_break() || start == 0 {
-            return Ok(());
+        complete |= start == size;
+        if f(entry).is_break() || start == from {
+            return Ok((start, complete));
         }
         end = start - 1;
     }
 }
 
 /// 已知 [before, …) 一段没有换行，向前找到所在行的行首
-fn find_line_start(file: &File, before: u64, buf: &mut [u8]) -> io::Result<u64> {
+fn find_line_start(file: &File, from: u64, before: u64, buf: &mut [u8]) -> io::Result<u64> {
     let mut pos = before;
-    while pos > 0 {
-        let ws = pos.saturating_sub(buf.len() as u64);
+    while pos > from {
+        let ws = pos.saturating_sub(buf.len() as u64).max(from);
         let want = (pos - ws) as usize;
         if read_full_at(file, &mut buf[..want], ws)? < want {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "读取期间文件被截短"));
@@ -166,7 +207,7 @@ fn find_line_start(file: &File, before: u64, buf: &mut [u8]) -> io::Result<u64> 
         }
         pos = ws;
     }
-    Ok(0)
+    Ok(from)
 }
 
 #[cfg(test)]
@@ -194,7 +235,8 @@ mod tests {
     fn forward_handles_long_lines_and_partial_tail() {
         let (_dir, f) = temp("fwd", &content());
         let mut seen = Vec::new();
-        for_each_line(&f, 0, true, |l| seen.push((l.entry.map(|e| e.kind), l.agents, l.complete))).unwrap();
+        let fields = Fields { entries: true, agents: true, ..Fields::default() };
+        for_each_line(&f, 0, fields, |l| seen.push((l.entry.map(|e| e.kind), l.agents, l.complete))).unwrap();
         use super::super::entry::Kind::*;
         assert_eq!(
             seen,
@@ -210,7 +252,7 @@ mod tests {
         // 从中间偏移继续
         let mut kinds = Vec::new();
         let offset = memchr::memmem::find(&content(), b"{\"type\":\"system\"").unwrap() as u64;
-        for_each_line(&f, offset, false, |l| kinds.push(l.entry.map(|e| e.kind))).unwrap();
+        for_each_line(&f, offset, Fields { entries: true, ..Fields::default() }, |l| kinds.push(l.entry.map(|e| e.kind))).unwrap();
         assert_eq!(kinds, vec![Some(System), None]);
     }
 
@@ -220,7 +262,7 @@ mod tests {
         c.extend_from_slice(b",\"x\":1}\n");
         let (_dir, f) = temp("rev", &c);
         let mut kinds = Vec::new();
-        for_each_line_rev(&f, c.len() as u64, |e| {
+        for_each_line_rev(&f, 0, c.len() as u64, |e| {
             kinds.push(e.map(|e| e.kind));
             ControlFlow::Continue(())
         })
@@ -228,7 +270,7 @@ mod tests {
         use super::super::entry::Kind::*;
         assert_eq!(kinds, vec![None, Some(User), Some(System), Some(Assistant), None, None, Some(User)]);
         let mut first = Vec::new();
-        for_each_line_rev(&f, c.len() as u64, |e| {
+        for_each_line_rev(&f, 0, c.len() as u64, |e| {
             first.push(e.is_some());
             if e.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         })

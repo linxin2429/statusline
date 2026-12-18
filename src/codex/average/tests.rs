@@ -315,6 +315,25 @@ fn large_records_are_skipped_without_parsing_text() {
 }
 
 #[test]
+fn unchanged_incomplete_first_record_waits_for_new_bytes() {
+    let rollout = Rollout::new();
+    rollout.register(&[("one", Some(0))]);
+    let mut rate = TurnRate::new("a".into());
+    let head = record(&task_started("one"));
+    rollout.write(&head[..head.len() - 3]);
+    for _ in 0..3 {
+        update(&mut rate, &rollout, READY);
+        assert_eq!(rate.offset, 0);
+    }
+    // 首条尚未写完，offset 仍为零，文件不变时也不重新查起点。
+    assert_eq!(rate.lookups, 2);
+    rollout.append(&head[head.len() - 3..]);
+    rollout.append(&record(&message("m", Some(20), Some(0), Some(1000))));
+    update(&mut rate, &rollout, READY);
+    assert_eq!(label(&rate), "20.0 tok/s avg");
+}
+
+#[test]
 fn half_written_large_record_waits() {
     let rollout = Rollout::new();
     let mut rate = TurnRate::new("a".into());

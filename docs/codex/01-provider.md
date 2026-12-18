@@ -8,8 +8,8 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 - 每个工作目录一个状态栏进程，没有共享服务。每个进程自己维护观察端并分词。
 - o200k_base 词表在编译时由 `build.rs` 转换为紧凑表，嵌入可执行文件的只读段。多个进程共享同一份页缓存，不占私有内存，不需要释放逻辑。
-- 每个会话一个条目（`Session`），包含平均值状态（`TurnRate`）和观察端（`Observer`），合并为一个最多 12 项的 LRU。被淘汰的观察端线程在租约到期后自行退出。
-- 观察端每个连接一个线程，栈大小 256 KiB（`THREAD_STACK`，经 `spawn` 创建）。git、PR 等数据由 git 组 widget 读取，使用磁盘缓存（`gitCacheTtlSeconds`）与 git-review 缓存，Codex 侧不再单独查询。
+- 速率按会话保留最多 12 个条目（`Session`），每项包含平均值状态（`TurnRate`）和观察端（`Observer`）。淘汰会话或关闭速率组件会结束观察端租约，线程下次唤醒时按原协议退出。
+- 观察端每个连接一个线程，栈大小 256 KiB（`THREAD_STACK`，经 `spawn` 创建）。git 组使用独立的 LRU，最多保留 12 个工作目录的 Git 和 PR/MR 数据。
 - 源码结构：`mod.rs` 是参数、stdio 循环、进程状态（`State`）、去重日志（`Log`）、小容量 LRU 与 `AgentState`；`mcp.rs` 是 JSON-RPC 分发和 -32602 的消息格式；`snapshot.rs` 校验快照并转换为 `StatusJson` 与 `Codex`；`status.rs` 计算速率、渲染并生成 UI 树；`config.rs` 缓存配置；`tree.rs` 把 ANSI 行转换为 UI 树；速率的数据来源只返回数据：`average.rs`（`Average`，记录格式在 `average/rollout.rs`）、`live/`（`Live`）。进程启动时调用 glibc `mallopt`：`M_ARENA_MAX=1`、`M_MMAP_THRESHOLD=65536`、`M_TRIM_THRESHOLD=131072`，避免线程 arena 和动态阈值把释放的内存留在进程里。
 
 ## 启动参数
@@ -80,7 +80,7 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 
 ## 速率
 
-每次读取都按 `thread.id` 取会话条目，先续租观察端（`Observer::sample`），再更新平均值状态（`TurnRate::update`）。`working`、`thinking`、`waiting` 为生成中。
+生效的行包含 `output-speed` 时，按 `thread.id` 取会话条目，先续租观察端（`Observer::sample`），再更新平均值状态（`TurnRate::update`）。`working`、`thinking`、`waiting` 为生成中。没有该组件时不查询计时数据库、不读 rollout、不启动或续租观察端，清除已有速率状态。重新启用时按当前快照和会话记录重新取数。
 
 | 情况 | `Codex.rate` |
 | --- | --- |
@@ -98,11 +98,18 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 ## 配置与渲染
 
 - 配置用 `claude::settings::load_settings` 读取，再由 `Settings::into_codex` 把 `lines` 换成 `codex.lines`（没有时为内置的 Codex 默认行）。其他设置（颜色级别、powerline、分隔符、覆盖色等）两边共用。
-- 配置按文件元数据缓存：设备号、inode、大小和修改时间（纳秒）都不变时沿用上次的解析结果，不重新读取文件；读取元数据失败（包括文件不存在）时按失败原因缓存。先取元数据再读取，两者之间文件发生变化时下次读取会重新加载。配置无效时 stderr 的报错只在文件变化后出现一次。
+- 配置按文件元数据缓存。设备号、inode、大小、mtime 和 ctime（纳秒）都不变时沿用上次的解析结果，读取元数据失败（包括文件不存在）时按失败原因缓存。先取元数据再读取，两者之间文件发生变化时下次读取会重新加载。配置无效时 stderr 的报错只在文件变化后出现一次。
 - 每次读取：`RenderContext::new(&data, &settings, None, sys::now_ms(), paths::cache_dir())`，`source` 设为 `Source::Codex`，颜色用 `Colors::for_codex`，经 `render::render_lines` 得到 ANSI 行。Codex 不提供 footer 宽度，所以不探测终端宽度。
 - `Colors::for_codex`：命名颜色（cyan、bgBlue 等）在任何颜色级别都输出 16 色序列，UI 树中 8 个标准色成为 Codex 的颜色名，跟随终端主题；亮色 Codex 没有颜色名，按 xterm 调色板换算为 `#RRGGBB`。`hex:`、`ansi256:` 与渐变仍按颜色级别输出。
 - 配置无效时与 Claude Code 一样在第一行前加 `⚠ invalid config | `（`claude::with_config_badge`），然后由 `tree::ui_tree` 转换为 UI 树。
 - 渲染返回 `RenderError`（如 git 意外失败）或 UI 树超出 Codex 的限制时不返回错误响应，状态栏显示 `tree::error_tree` 的红色说明，同时写去重日志 `状态栏渲染失败 <说明>`；恢复正常后再出现时重新记录。
+
+## Git 和 PR/MR
+
+- 按原始工作目录隔离。每次检查实际 Git 目录的身份、HEAD、index 和共享缓存的文件元数据。关联工作树的 `.git` 指针未变时复用路径。其他进程替换或删除磁盘缓存后，下次刷新重新加载。
+- Git 查询沿用 `gitCacheTtlSeconds`，默认 5 秒，0 表示仅随仓库和缓存变化失效。过期重查后，结果相同只在内存中续期。写回磁盘前检查共享缓存是否仍为读入的版本，避免晚完成的查询覆盖新结果。
+- 原始远程 URL 不落盘。解析结果只在内存中保留，最长 5 秒，仓库配置或工作树配置变更会使其失效。隐藏无 PR 和查询中提示时仍安排后台刷新，省去为提示文字执行的 `git remote -v`。
+- 复用 PR/MR 缓存时仍按分支或 detached HEAD、30 秒有效期和 CI 字段需求判断是否刷新。同一目录和引用连续出现相同失败时只报告一次，恢复后再次失败会重新记录。
 
 ## 平均值（`TurnRate`）
 
@@ -110,7 +117,7 @@ Codex 状态栏由 `statusline codex [--config <路径>]` 提供，源码在 `sr
 - 读取 rollout 时不整行读入内存：用 `serde_json::StreamDeserializer` 从 `offset` 读到 stat 得到的 `size` 为止，逐条反序列化。记录和 `payload` 都用自定义 visitor，要求 `type` 键在 `payload` 之前出现（Codex 序列化顺序为 timestamp、ordinal、type、payload；payload 内 type 在首位），否则报格式错误。只有 `event_msg` 的 `task_started` 和 `item_completed` 读取所需字段，其余值用 `IgnoredAny` 跳过，不分配大字符串。
 - 末尾不完整的记录（EOF 错误）停止读取，不前移 offset，其他解析错误按读取出错处理。读到末尾只剩空白时 offset 直接移到 `size`。
 - ready 与生成中每次读取都增量读取 rollout，其他状态（如 starting）不读取。快照不带轮次 id：从非生成状态进入生成后，读到新一轮的 `task_started` 之前平均值为空，不沿用上一轮；生成状态之间切换不清空。
-- 每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。每次增量读取前校验文件身份、大小、变更时间和已读前缀首尾指纹。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
+- 每 10 秒复查 rollout 路径，状态变化或旧文件消失时立即复查。成功读取后，路径、设备号、inode、大小、mtime 和 ctime 均未变化时直接复用结果，含未完成的尾记录。文件变化时重新打开，以描述符上的元数据和已读前缀首尾各 64 字节的指纹校验追加。路径或内容失效时清除上轮消息并从 SQLite 重新取得最近一轮偏移。
 - 读取出错（格式、SQLite、IO）后暂停 10 秒再重试，期间沿用这次的错误，不重复解析同一条坏记录；状态变化时清除错误并立即重试。
 - 记录字段类型不符（如 `turn_id` 不是字符串、`item` 为 null）一律按格式错误处理。
 - 只计入当前会话、当前轮次的 `AgentMessage`：`content_token_count` 为 0 的消息跳过；计时缺失或结束早于开始的消息让平均值变为缺少计时；时长不足 1000 ms 的消息多为整段一次到达，不计入。消息按 item id 保持插入顺序，同一 id 以最后一次为准。

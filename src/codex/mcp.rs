@@ -193,7 +193,7 @@ mod tests {
     fn unexpected_error_keeps_serving() {
         let mut state = state();
         // 容量为 0 的 LRU 插入时越界 panic，模拟渲染中的意外错误。
-        state.sessions = super::super::Lru::new(0);
+        state.rates.sessions = super::super::Lru::new(0);
         let snapshot = crate::codex::snapshot::example();
         let request = json!({"id": 1, "method": "resources/read",
                              "params": {"uri": URI, "_meta": {STATE_KEY: snapshot}}});

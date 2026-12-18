@@ -4,7 +4,7 @@
 // Codex 模式：会话数据来自 stdin 结构的 StatusJson；没有逐条消息的上下文长度，也不按 Claude 模型名推断窗口大小；
 // cache-* 只有会话累计，命中率以全部输入为分母；model 附上 service tier；thinking-effort 只看 effort.level。
 
-mod effort;
+pub(super) mod effort;
 mod window;
 
 use crate::claude::context::{RenderContext, RenderError};
@@ -51,6 +51,23 @@ fn metrics<'c>(ctx: &'c RenderContext) -> &'c WindowMetrics {
     ctx.widgets.context.window.get_or_init(|| window_metrics(ctx.data))
 }
 
+/// 判断哪些 Claude 组件需要会话累计或缺少 stdin 数据，需要与其他组件共用统计。
+pub(super) fn needs_transcript(kind: Kind, item: &Item, ctx: &RenderContext) -> bool {
+    use Kind::*;
+    match kind {
+        TokensInput | TokensOutput | TokensCached | TokensTotal => true,
+        CacheHitRate | CacheRead | CacheWrite => item.metadata_flag("cacheScopeSession"),
+        ContextLength | ContextPercentageUsable => metrics(ctx).context_length_tokens.is_none(),
+        ContextPercentage => needs_percentage_fallback(ctx),
+        ContextBar => metrics(ctx).context_length_tokens.is_none() || metrics(ctx).window_size.is_none(),
+        _ => false,
+    }
+}
+
+pub(super) fn needs_percentage_fallback(ctx: &RenderContext) -> bool {
+    metrics(ctx).used_percentage.is_none()
+}
+
 fn config<'c>(ctx: &'c RenderContext) -> &'c ContextConfig {
     ctx.widgets
         .context
@@ -85,7 +102,7 @@ pub fn render(kind: Kind, item: &Item, ctx: &RenderContext) -> Result<Option<Str
         ThinkingEffort => {
             let e = ctx.widgets.context.effort.get_or_init(|| match ctx.codex() {
                 Some(_) => effort::resolve_codex(ctx.data),
-                None => effort::resolve(ctx.data, &ctx.cache_dir),
+                None => effort::resolve(ctx),
             });
             Some(raw_or_labeled(item, "思考: ", &effort::format(e.as_ref())))
         }

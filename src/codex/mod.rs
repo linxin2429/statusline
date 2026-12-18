@@ -21,7 +21,7 @@ use std::time::Instant;
 use average::TurnRate;
 use live::Observer;
 
-use crate::claude::paths;
+use crate::claude::{paths, widgets::git};
 
 const SOCKET: &str = "app-server-control/app-server-control.sock";
 // 平均值状态与观察端合并为一项，按会话保留最近使用的若干项。
@@ -105,17 +105,23 @@ pub(crate) fn spawn<T: Send + 'static>(name: &str, stack: usize, f: impl FnOnce(
 }
 
 pub(crate) struct State {
+    rates: Rates,
+    git: Lru<Option<String>, git::Cache>,
+    log: Log,
+    config: config::Cached<config::Loaded>,
+}
+
+struct Rates {
     home: PathBuf,
     socket: PathBuf,
-    log: Log,
     sessions: Lru<String, Session>,
-    config: config::Cached<config::Loaded>,
 }
 
 impl State {
     /// `home` 是 CODEX_HOME，`settings` 是 ccstatusline 配置文件的绝对路径
     fn new(home: PathBuf, settings: PathBuf) -> Self {
-        State { socket: home.join(SOCKET), home, log: Log::default(), sessions: Lru::new(SESSIONS), config: config::Cached::new(settings) }
+        let rates = Rates { socket: home.join(SOCKET), home, sessions: Lru::new(SESSIONS) };
+        State { rates, git: Lru::new(SESSIONS), log: Log::default(), config: config::Cached::new(settings) }
     }
 }
 

@@ -1,7 +1,7 @@
 // 仓库数据：在指定目录执行 git，解析出各 widget 需要的结果，按 TTL 缓存。渲染与 git-review 后台刷新共用。
 //
 // 持久缓存放在 `<cache_dir>/git/<sha256(cwd) 前 16 位>.json`，只保存解析后的小结果；没有 cache_dir 时不读写磁盘。
-// 失效规则与原版相同：gitdir 下 HEAD 或 index 的 mtime 变化即全部失效；TTL 为 0 时只按 mtime 失效。
+// 仓库、HEAD 或 index 变化即全部失效；TTL 为 0 时不按时间过期。Codex 跨渲染复用结果，仅在值变化后落盘。
 // 有文件状态类 widget 时（status_planned），分支、领先落后和冲突数都从同一次 `git status --porcelain=v2 --branch -z` 取得。
 
 use super::remote::{RemoteInfo, parse_remote_url};
@@ -10,19 +10,21 @@ use crate::claude::context::RenderError;
 use crate::claude::fmt::{is_js_line_terminator, is_js_space};
 use crate::claude::paths;
 use crate::claude::widgets::common::{Sep, count_before_word};
+use crate::progress::FileStamp;
 use crate::sys;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Duration;
+use std::{fs, io};
 
 /// 单个 git 命令的期限（原版不设超时），超时按失败处理
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
-const CACHE_VERSION: u8 = 2;
+const CACHE_VERSION: u8 = 3;
 type Query<T> = Result<T, RenderError>;
 
 /// `git status --porcelain=v2 --branch -z` 的汇总
@@ -47,8 +49,8 @@ pub struct Probe {
     pub git_dir: Option<String>,
 }
 
-/// 仅在渲染期间使用，原始 URL 可能含凭据
-#[derive(Debug, PartialEq)]
+/// 仅在内存中使用解析结果，原始 URL 可能含凭据
+#[derive(Clone, Debug, PartialEq)]
 struct Remote {
     name: String,
     info: Option<RemoteInfo>,
@@ -63,38 +65,112 @@ struct Timed<T> {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Entries {
+    #[serde(skip_serializing_if = "Option::is_none")]
     probe: Option<Timed<Probe>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<Timed<Option<StatusSummary>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     branch: Option<Timed<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     sha: Option<Timed<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     changes: Option<Timed<(u64, u64)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ahead_behind: Option<Timed<Option<(i64, i64)>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     conflicts: Option<Timed<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     tracking: Option<Timed<Option<String>>>,
 }
 
-/// 文件 mtime（秒, 纳秒）；文件不存在为 None
-type Stamp = Option<(i64, i64)>;
+struct GitDir {
+    path: PathBuf,
+    /// 普通仓库在发现 .git 目录时已取得，避免每次渲染重复 stat。
+    identity: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct RepoStamp {
+    git_dir: (u64, u64),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head: Option<FileStamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<FileStamp>,
+}
+
+impl RepoStamp {
+    fn read(dir: &GitDir) -> io::Result<Self> {
+        let git_dir = match dir.identity {
+            Some(id) => id,
+            None => {
+                let meta = fs::metadata(&dir.path)?;
+                (meta.dev(), meta.ino())
+            }
+        };
+        Ok(Self { git_dir, head: FileStamp::read(&dir.path.join("HEAD"))?, index: FileStamp::read(&dir.path.join("index"))? })
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
     #[serde(default)]
     version: u8,
     cwd: String,
-    head: Stamp,
-    index: Stamp,
+    #[serde(default)]
+    repo: Option<RepoStamp>,
     entries: Entries,
 }
 
 struct Persist {
     path: PathBuf,
     key: String,
-    head: Stamp,
-    index: Stamp,
+    git_dir: PathBuf,
+    repo: RepoStamp,
+    disk: Option<FileStamp>,
 }
 
-fn mtime(path: &Path) -> Stamp {
-    fs::metadata(path).ok().map(|m| (m.mtime(), m.mtime_nsec()))
+/// Git 缓存按工作目录隔离。进入一次渲染时取出 entries，结束时交还。
+#[derive(Default)]
+pub(super) struct Memory {
+    entries: RefCell<Option<(Persist, Entries)>>,
+    location: RefCell<Option<Location>>,
+    remotes: RefCell<Option<RemoteCache>>,
+}
+
+struct Location {
+    cwd: PathBuf,
+    marker: FileStamp,
+    git_dir: PathBuf,
+}
+
+struct RemoteCache {
+    repo: RepoStamp,
+    config: RemoteConfig,
+    remotes: Timed<Vec<Remote>>,
+}
+
+/// 关联工作树的 config 位于 commondir 指向的目录，config.worktree 属于各自的 gitdir。
+#[derive(PartialEq)]
+struct RemoteConfig {
+    link: Option<FileStamp>,
+    path: PathBuf,
+    shared: Option<FileStamp>,
+    local: Option<FileStamp>,
+}
+
+impl RemoteConfig {
+    fn read(dir: &Path, previous: Option<&Self>) -> io::Result<Self> {
+        let pointer = dir.join("commondir");
+        let link = FileStamp::read(&pointer)?;
+        let path = match link {
+            None => dir.join("config"),
+            Some(_) => match previous.filter(|c| c.link == link) {
+                Some(c) => c.path.clone(),
+                None => dir.join(fs::read_to_string(pointer)?.trim_end_matches(['\r', '\n'])).join("config"),
+            },
+        };
+        Ok(Self { link, shared: FileStamp::read(&path)?, path, local: FileStamp::read(&dir.join("config.worktree"))? })
+    }
 }
 
 /// `.git` 文件中的 `gitdir: <path>`（整个内容 trim 后必须是单行），相对路径按 `.git` 所在目录解析
@@ -117,17 +193,37 @@ fn looks_like_git_dir(dir: &Path) -> bool {
 }
 
 /// 从目录向上查找 gitdir：第一个存在的 `.git`（目录直接用，文件读 `gitdir:` 指针且不再向上），或本身就是 gitdir 的目录（bare 仓库）
-fn discover_git_dir(start: &Path) -> Option<PathBuf> {
+fn discover_git_dir(start: &Path, memory: Option<&Memory>) -> Option<GitDir> {
     let mut current = start.to_path_buf();
+    let mut physical = false;
     loop {
         let dot_git = current.join(".git");
-        match fs::metadata(&dot_git) {
-            Ok(m) if m.is_dir() => return Some(dot_git),
-            Ok(m) if m.is_file() => return read_git_file(&dot_git),
-            _ => {}
+        let meta = fs::metadata(&dot_git).ok();
+        if let Some(m) = meta.as_ref().filter(|m| m.is_dir()) {
+            return Some(GitDir { path: dot_git, identity: Some((m.dev(), m.ino())) });
+        }
+        // 在普通仓库根目录直接使用 .git。解析相对指针或向上查找前才需要逐级解析符号链接。
+        if !physical {
+            current = fs::canonicalize(start).ok()?;
+            physical = true;
+        }
+        if let Some(m) = meta.filter(|m| m.is_file()) {
+            let marker = FileStamp::of(&m);
+            if let Some(memory) = memory
+                && let Some(loc) = &*memory.location.borrow()
+                && loc.cwd == current
+                && loc.marker == marker
+            {
+                return Some(GitDir { path: loc.git_dir.clone(), identity: None });
+            }
+            let git_dir = read_git_file(&current.join(".git"))?;
+            if let Some(memory) = memory {
+                memory.location.replace(Some(Location { cwd: current, marker, git_dir: git_dir.clone() }));
+            }
+            return Some(GitDir { path: git_dir, identity: None });
         }
         if looks_like_git_dir(&current) {
-            return Some(current);
+            return Some(GitDir { path: current, identity: None });
         }
         if !current.pop() {
             return None;
@@ -137,13 +233,14 @@ fn discover_git_dir(start: &Path) -> Option<PathBuf> {
 
 /// [`Repo::open`] 的选项
 pub struct RepoOptions<'a> {
-    /// 缓存结果的有效期；0 表示只按 HEAD/index 的 mtime 失效
+    /// 缓存结果的有效期；0 表示只按仓库和 HEAD/index 的变化失效
     pub ttl_ms: f64,
     /// 用一次 `git status` 取分支、领先落后与冲突数
     pub status_planned: bool,
     pub now_ms: i64,
     /// 持久缓存的根目录；None 时不读写持久缓存
     pub cache_dir: Option<&'a Path>,
+    pub(super) memory: Option<Rc<Memory>>,
 }
 
 /// 一次渲染（或一次后台刷新）内的仓库访问：每个查询最多执行一次 git，结果写回持久缓存（结束前统一写一次）
@@ -156,6 +253,7 @@ pub struct Repo {
     ttl_ms: f64,
     now_ms: i64,
     persist: Option<Persist>,
+    memory: Option<Rc<Memory>>,
     entries: RefCell<Entries>,
     remotes: OnceCell<Query<Vec<Remote>>>,
     dirty: Cell<bool>,
@@ -163,24 +261,21 @@ pub struct Repo {
 
 impl Repo {
     pub fn open(cwd: Option<String>, opts: RepoOptions) -> Repo {
-        // git 在 chdir 后从物理路径向上查找仓库，这里同样先让操作系统解析符号链接与 `..`
         let dir = match &cwd {
-            Some(c) => fs::canonicalize(c).ok(),
+            Some(c) => Some(PathBuf::from(c)),
             None => std::env::current_dir().ok(),
         };
         // cwd 不存在或不是目录时 git 无法启动，与原版一样按失败处理
         let dir = dir.filter(|d| d.is_dir());
-        let git_dir = dir.as_deref().and_then(discover_git_dir);
+        let git_dir = dir.as_deref().and_then(|d| discover_git_dir(d, opts.memory.as_deref()));
         let runnable = dir.is_some() && (git_dir.is_some() || std::env::var_os("GIT_DIR").is_some());
-        let persist = match (&dir, &git_dir, opts.cache_dir) {
-            (Some(d), Some(g), Some(cache_dir)) if runnable => {
-                let key = cwd.clone().unwrap_or_else(|| d.to_string_lossy().into_owned());
-                let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
-                Some(Persist { path, key, head: mtime(&g.join("HEAD")), index: mtime(&g.join("index")) })
+        let (persist, entries, dirty) = match (dir, git_dir, opts.cache_dir) {
+            (Some(d), Some(g), Some(cache_dir)) => {
+                let key = cwd.as_deref().map(Cow::Borrowed).unwrap_or_else(|| d.to_string_lossy());
+                load_entries(&key, g, cache_dir, opts.memory.as_deref())
             }
-            _ => None,
+            _ => Default::default(),
         };
-        let (entries, dirty) = persist.as_ref().map(load_entries).unwrap_or_default();
         Repo {
             cwd,
             runnable,
@@ -188,6 +283,7 @@ impl Repo {
             ttl_ms: opts.ttl_ms,
             now_ms: opts.now_ms,
             persist,
+            memory: opts.memory,
             entries: RefCell::new(entries),
             remotes: OnceCell::new(),
             dirty: Cell::new(dirty),
@@ -215,15 +311,24 @@ impl Repo {
         self.git_text(&["remote", "get-url", "--", name]).map(nonempty)
     }
 
-    fn cached<T: Clone>(&self, slot: fn(&mut Entries) -> &mut Option<Timed<T>>, compute: impl FnOnce() -> Query<T>) -> Query<T> {
+    fn cached<T: Clone + PartialEq>(
+        &self,
+        slot: fn(&mut Entries) -> &mut Option<Timed<T>>,
+        compute: impl FnOnce() -> Query<T>,
+    ) -> Query<T> {
         if let Some(t) = slot(&mut self.entries.borrow_mut())
             && (self.ttl_ms == 0.0 || (self.now_ms - t.at) as f64 <= self.ttl_ms)
         {
             return Ok(t.v.clone());
         }
         let v = compute()?;
-        *slot(&mut self.entries.borrow_mut()) = Some(Timed { at: self.now_ms, v: v.clone() });
-        self.dirty.set(true);
+        let mut entries = self.entries.borrow_mut();
+        let entry = slot(&mut entries);
+        // Claude 的下一次渲染是新进程，仍需写入新时刻。Codex 可以仅更新内存中的时刻。
+        if self.memory.is_none() || entry.as_ref().is_none_or(|old| old.v != v) {
+            self.dirty.set(true);
+        }
+        *entry = Some(Timed { at: self.now_ms, v: v.clone() });
         Ok(v)
     }
 
@@ -356,7 +461,29 @@ impl Repo {
         if !self.runnable {
             return Ok(&[]);
         }
-        self.remotes.get_or_init(|| Ok(parse_remotes(&self.git_text(&["remote", "-v"])?))).as_deref().map_err(Clone::clone)
+        self.remotes.get_or_init(|| self.load_remotes()).as_deref().map_err(Clone::clone)
+    }
+
+    fn load_remotes(&self) -> Query<Vec<Remote>> {
+        let query = || self.git_text(&["remote", "-v"]).map(|s| parse_remotes(&s));
+        let (Some(memory), Some(p)) = (&self.memory, &self.persist) else { return query() };
+        // 远程还可能来自全局配置或 include，最多保留 5 秒，不沿用 TTL=0 的永久缓存。
+        let ttl = if self.ttl_ms > 0.0 { self.ttl_ms.min(5000.0) } else { 5000.0 };
+        let config = {
+            let stored = memory.remotes.borrow();
+            let previous = stored.as_ref().filter(|c| c.repo == p.repo);
+            let Ok(config) = RemoteConfig::read(&p.git_dir, previous.map(|c| &c.config)) else { return query() };
+            if let Some(c) = previous
+                && c.config == config
+                && (0.0..=ttl).contains(&((self.now_ms - c.remotes.at) as f64))
+            {
+                return Ok(c.remotes.v.clone());
+            }
+            config
+        };
+        let result = query()?;
+        memory.remotes.replace(Some(RemoteCache { repo: p.repo, config, remotes: Timed { at: self.now_ms, v: result.clone() } }));
+        Ok(result)
     }
 
     /// 当前分支 upstream 的简写（如 `origin/main`）
@@ -392,23 +519,58 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        if !self.dirty.get() {
-            return;
+        let Some(mut p) = self.persist.take() else { return };
+        let mut entries = self.entries.take();
+        if self.dirty.get() {
+            let file = CacheFile { version: CACHE_VERSION, cwd: p.key.clone(), repo: Some(p.repo), entries };
+            match cache::store_if_current(&p.path, p.disk, &file) {
+                Ok(Some(stamp)) => p.disk = Some(stamp),
+                Ok(None) => return,
+                Err(e) => {
+                    eprintln!("statusline: 写入缓存 {} 失败: {e}", p.path.display());
+                    return;
+                }
+            }
+            entries = file.entries;
         }
-        if let Some(p) = &self.persist {
-            let file = CacheFile { version: CACHE_VERSION, cwd: p.key.clone(), head: p.head, index: p.index, entries: self.entries.take() };
-            cache::store(&p.path, &file);
+        if let Some(memory) = &self.memory {
+            memory.entries.replace(Some((p, entries)));
         }
     }
 }
 
-/// 读取持久缓存；cwd 或 HEAD/index 的 mtime 不一致时整份作废。读取失败按未命中处理（与原版相同）
-fn load_entries(p: &Persist) -> (Entries, bool) {
-    match cache::load::<CacheFile>(&p.path) {
+/// 内存条目也校验共享文件的身份。其他进程更新或删除缓存时，下次渲染即生效。
+fn load_entries(key: &str, dir: GitDir, cache_dir: &Path, memory: Option<&Memory>) -> (Option<Persist>, Entries, bool) {
+    let repo = match RepoStamp::read(&dir) {
+        Ok(stamp) => stamp,
+        Err(e) => {
+            eprintln!("statusline: 无法校验 Git 仓库 {}: {e}", dir.path.display());
+            return Default::default();
+        }
+    };
+    let git_dir = dir.path;
+    if let Some((p, entries)) = memory.and_then(|m| m.entries.take())
+        && p.key == key
+        && p.git_dir == git_dir
+        && p.repo == repo
+        && FileStamp::read(&p.path).is_ok_and(|s| s == p.disk)
+    {
+        return (Some(p), entries, false);
+    }
+    let path = cache_dir.join(format!("git/{}.json", cache::sha256_hex16(&[key.as_bytes()])));
+    let (disk, file) = match cache::read_stamped::<CacheFile>(&path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("statusline: 读取缓存 {} 失败: {e}", path.display());
+            return Default::default();
+        }
+    };
+    let p = Persist { path, key: key.to_owned(), git_dir, repo, disk };
+    match file {
         // 旧版可能含远程凭据或错误计数，即使本次只查询远程也重写。
-        Some(f) if f.version != CACHE_VERSION => (Entries::default(), true),
-        Some(f) if f.cwd == p.key && f.head == p.head && f.index == p.index => (f.entries, false),
-        _ => (Entries::default(), false),
+        Some(f) if f.version != CACHE_VERSION => (Some(p), Entries::default(), true),
+        Some(f) if f.cwd == key && f.repo == Some(repo) => (Some(p), f.entries, false),
+        _ => (Some(p), Entries::default(), false),
     }
 }
 
@@ -622,7 +784,7 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
     }
 
     fn options(cache_dir: Option<&Path>, ttl_ms: f64, status_planned: bool, now_ms: i64) -> RepoOptions<'_> {
-        RepoOptions { ttl_ms, status_planned, now_ms, cache_dir }
+        RepoOptions { ttl_ms, status_planned, now_ms, cache_dir, memory: None }
     }
 
     /// 持久缓存：TTL 内命中；HEAD 或 index 的 mtime 变化即整份失效；TTL 为 0 时不按时间过期
@@ -664,6 +826,51 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
         assert_eq!(sha(0, NOW_MS), "cached");
         touch("index");
         assert_eq!(sha(0, NOW_MS), real);
+    }
+
+    #[test]
+    fn memory_renews_ttl_without_replacing_unchanged_results() {
+        let dir = crate::testing::TempDir::new("git-memory");
+        let work = init_repo(&dir, "");
+        let cwd = work.to_str().unwrap();
+        let memory = Rc::new(Memory::default());
+        let cache = dir.join("cache");
+        let path = cache.join(format!("git/{}.json", cache::sha256_hex16(&[cwd.as_bytes()])));
+        let changes = |now| {
+            let opts = RepoOptions { memory: Some(memory.clone()), ..options(Some(&cache), 5000.0, false, now) };
+            Repo::open(Some(cwd.into()), opts).changes().unwrap()
+        };
+        assert_eq!(changes(1), (0, 0));
+        let stamp = FileStamp::read(&path).unwrap().unwrap();
+        assert_eq!(changes(5002), (0, 0));
+        assert_eq!(FileStamp::read(&path).unwrap(), Some(stamp));
+        fs::write(work.join("a"), "hi\nmore\n").unwrap();
+        // 磁盘里的时刻已过期，仍在内存有效期内。
+        assert_eq!(changes(10002), (0, 0));
+        assert_eq!(changes(10003), (1, 0));
+        assert_ne!(FileStamp::read(&path).unwrap(), Some(stamp));
+        assert_eq!(cache::load::<CacheFile>(&path).unwrap().entries.changes.unwrap().v, (1, 0));
+    }
+
+    #[test]
+    fn late_writer_cannot_overwrite_newer_results() {
+        let dir = crate::testing::TempDir::new("git-writers");
+        let work = init_repo(&dir, "");
+        let cache = dir.join("cache");
+        let memory = Rc::new(Memory::default());
+        let open = |now, memory| {
+            let opts = RepoOptions { memory, ..options(Some(&cache), 5000.0, false, now) };
+            Repo::open(Some(work.to_str().unwrap().into()), opts)
+        };
+        let old = open(1, Some(memory.clone()));
+        assert_eq!(old.changes().unwrap(), (0, 0));
+        fs::write(work.join("a"), "hi\nmore\n").unwrap();
+        assert_eq!(open(2, None).changes().unwrap(), (1, 0));
+        fs::write(work.join("a"), "hi\nmore\nmore\n").unwrap();
+        drop(old);
+        // 旧进程有未提交的 0，新进程写入 1，现场已经是 2。
+        assert_eq!(open(3, Some(memory)).changes().unwrap(), (1, 0));
+        assert_eq!(open(3, None).changes().unwrap(), (1, 0));
     }
 
     /// 没有 cache_dir 时不读写持久缓存（后台刷新用）；有 cache_dir 时只写在它下面
@@ -716,9 +923,18 @@ u UU N... 100644 100644 100644 100644 a b c x.txt\0\
     fn git_file_pointer() {
         let dir = crate::testing::TempDir::new("gitfile");
         fs::create_dir(dir.join("sub")).unwrap();
-        dir.write(".git", "  GitDir:  ../store/g \n");
-        assert_eq!(discover_git_dir(&dir.join("sub")), Some(paths::absolute(&dir.join("../store/g")).unwrap()));
+        let memory = Memory::default();
+        let discover = || discover_git_dir(&dir.join("sub"), Some(&memory)).map(|d| d.path);
+        let marker = dir.write(".git", "  GitDir:  ../store/g \n");
+        let first = paths::absolute(&dir.join("../store/g")).unwrap();
+        assert_eq!(discover(), Some(first.clone()));
+        assert_eq!(discover(), Some(first));
+        // 工具可能保留原修改时间并原子替换等长指针。
+        let next = dir.write("new", "  GitDir:  ../store/h \n");
+        fs::File::options().write(true).open(&next).unwrap().set_modified(marker.metadata().unwrap().modified().unwrap()).unwrap();
+        fs::rename(next, marker).unwrap();
+        assert_eq!(discover(), Some(paths::absolute(&dir.join("../store/h")).unwrap()));
         dir.write(".git", "gitdir: a\nextra");
-        assert_eq!(discover_git_dir(&dir), None);
+        assert_eq!(discover(), None);
     }
 }

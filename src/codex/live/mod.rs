@@ -107,6 +107,13 @@ pub(super) struct Observer {
     worker: Option<JoinHandle<()>>,
 }
 
+impl Drop for Observer {
+    fn drop(&mut self) {
+        // 关闭速率或淘汰会话后，连接在下次唤醒时按原协议取消订阅。
+        self.shared.deadline.set(0.0);
+    }
+}
+
 impl Observer {
     pub(super) fn new(thread_id: String) -> Self {
         Self::with_timing(thread_id, TIMING)
@@ -176,6 +183,17 @@ mod tests {
 
     fn idle(observer: &Observer) {
         observer.shared.retry_at.set(f64::INFINITY);
+    }
+
+    #[test]
+    fn dropping_observer_ends_lease() {
+        let mut observer = Observer::new("a".into());
+        idle(&observer);
+        observer.sample(Path::new("/none"), false, "1", now());
+        let shared = observer.shared.clone();
+        assert!(shared.deadline.get() > now());
+        drop(observer);
+        assert_eq!(shared.deadline.get(), 0.0);
     }
 
     #[test]

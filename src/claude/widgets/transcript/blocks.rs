@@ -150,7 +150,7 @@ fn collect_jsonl(dir: &Path, visited: &mut HashSet<(u64, u64)>, out: &mut Vec<Js
 /// 文件中带 usage（input/output_tokens 都是数字）、非 sidechain、时间戳为有效字符串的记录时间。
 fn file_timestamps(path: &Path, out: &mut Vec<i64>) -> io::Result<()> {
     let file = File::open(path)?;
-    jsonl::for_each_line(&file, 0, false, |line| {
+    jsonl::for_each_line(&file, 0, jsonl::Fields { entries: true, ..Default::default() }, |line| {
         let Some(e) = line.entry else { return };
         let Some(u) = e.usage() else { return };
         if u.input.is_none() || u.output.is_none() || e.sidechain {

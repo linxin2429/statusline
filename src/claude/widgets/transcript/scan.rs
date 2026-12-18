@@ -4,17 +4,18 @@
 
 use super::entry::{Entry, Kind, Stop};
 use super::jsonl;
-use super::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TokenMetrics};
+use super::{CompactionStats, SpeedMetrics, SpeedMetricsCollection, TailState, TokenMetrics, cache_activity};
 use crate::claude::cache::Incremental;
 use crate::claude::paths;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::io;
 use std::path::Path;
 
 /// 缓存格式版本，结构变化时递增
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// 速度窗口上限（毫秒）：早于最新时间戳这么久的请求不会落进任何窗口
 const MAX_WINDOW_MS: i64 = 120_000;
 /// Invalid Date 在缓存中的编码（有效日期的范围是 ±8.64e15）
@@ -26,7 +27,10 @@ pub trait Sink: Default + Clone + Serialize + DeserializeOwned {
     const DIR: &'static str;
     /// 是否收集 agentId
     const AGENTS: bool;
-    fn feed(&mut self, entry: &Entry, agents: Vec<String>);
+    fn start(_fields: jsonl::Fields) -> Self {
+        Self::default()
+    }
+    fn feed(&mut self, line: jsonl::Line);
     /// 写缓存前丢弃不再需要的数据
     fn compact(&mut self) {}
 }
@@ -35,35 +39,50 @@ pub trait Sink: Default + Clone + Serialize + DeserializeOwned {
 /// （原版捕获异常后按无数据处理）。文件按原路径交给操作系统解析（`..` 跟在符号链接后时与字面规范化结果不同）；
 /// 字面规范化的路径只用作缓存键，缓存另外校验 inode 与内容指纹
 pub fn scan<S: Sink>(path: &Path, cache_root: &Path) -> Option<S> {
-    let file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    scan_with(path, cache_root, jsonl::Fields { entries: true, agents: S::AGENTS, ..Default::default() }).ok().flatten()
+}
+
+/// 标题组件需要区分文件尚未创建和其他读取失败。
+pub fn scan_with<S: Sink>(path: &Path, cache_root: &Path, fields: jsonl::Fields) -> io::Result<Option<S>> {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
     if !meta.is_file() {
-        return None;
+        return Err(io::Error::other(format!("{} 不是普通文件", path.display())));
     }
-    let abs = paths::absolute(path).ok()?;
-    let inc = Incremental::new(cache_root, S::DIR, &abs, &file, &meta, VERSION);
-    let (start, mut state) = inc.resume::<S>().unwrap_or_default();
+    let abs = paths::absolute(path)?;
+    // 高位区分参与扫描的字段，启用新组件时不能沿用缺少该字段的前缀。
+    let version = VERSION
+        | (u32::from(fields.title) << 16)
+        | (u32::from(fields.effort) << 17)
+        | (u32::from(!fields.entries) << 18)
+        | (u32::from(fields.agents != S::AGENTS) << 19);
+    let inc = Incremental::new(cache_root, S::DIR, &abs, &file, &meta, version);
+    let (start, mut state) = inc.resume::<S>().unwrap_or_else(|| (0, S::start(fields)));
+    if start == meta.len() {
+        return Ok(Some(state));
+    }
     let mut committed = start;
     // 末尾不完整的行计入前的状态，即写入缓存的状态
     let mut before_partial: Option<S> = None;
-    let read = jsonl::for_each_line(&file, start, S::AGENTS, |line| {
+    jsonl::for_each_line(&file, start, fields, |line| {
         if line.complete {
             committed = line.next;
         } else {
             before_partial = Some(state.clone());
         }
-        if let Some(e) = &line.entry {
-            state.feed(e, line.agents);
-        }
-    });
-    read.ok()?;
+        state.feed(line);
+    })?;
     state.compact();
     let mut saved = before_partial;
     if let Some(s) = saved.as_mut() {
         s.compact();
     }
-    inc.commit(start, committed, saved.as_ref().unwrap_or(&state)).ok()?;
-    Some(state)
+    inc.commit(start, committed, saved.as_ref().unwrap_or(&state))?;
+    Ok(Some(state))
 }
 
 fn enc_date(d: Option<i64>) -> i64 {
@@ -374,16 +393,62 @@ impl Compaction {
     }
 }
 
+/// 标题、力度与计时器可独立于统计聚合。工作中仍保留前一轮缓存活动，下一条回复可能没有缓存用量。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Details {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    working: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_activity: Option<i64>,
+}
+
+impl Details {
+    pub fn tail(&self) -> TailState {
+        if self.working { TailState::Working } else { TailState::Idle(self.last_activity) }
+    }
+}
+
+impl Sink for Details {
+    const DIR: &'static str = "transcript-details";
+    const AGENTS: bool = false;
+
+    fn feed(&mut self, line: jsonl::Line) {
+        if line.title.is_some() {
+            self.title = line.title;
+        }
+        if let Some(effort) = line.effort {
+            self.effort = effort;
+        }
+        let Some(e) = line.entry.filter(|e| !e.sidechain) else { return };
+        match e.kind {
+            Kind::User => self.working = true,
+            Kind::Assistant => {
+                self.working = false;
+                if let Some(ts) = cache_activity(&e) {
+                    self.last_activity = Some(ts);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 主 transcript 的全部聚合
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MainState {
+    pub details: Details,
     tokens: TokenState,
     /// 第一个和最后一个为真值的 timestamp（编码见 INVALID_DATE）
     first: Option<i64>,
     last: Option<i64>,
-    pub speed: SpeedState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedState>,
     compaction: Compaction,
     /// 被引用的子代理 id
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub agents: BTreeSet<String>,
 }
 
@@ -391,23 +456,39 @@ impl Sink for MainState {
     const DIR: &'static str = "transcript";
     const AGENTS: bool = true;
 
-    fn feed(&mut self, e: &Entry, agents: Vec<String>) {
-        self.agents.extend(agents);
+    fn start(fields: jsonl::Fields) -> Self {
+        // 主文件的请求区间、滑动窗口与子代理引用只服务于速度组件。
+        Self { speed: fields.agents.then(SpeedState::default), ..Self::default() }
+    }
+
+    fn feed(&mut self, mut line: jsonl::Line) {
+        if let Some(e) = &line.entry {
+            self.agents.extend(line.agents.drain(..));
+            self.feed_entry(e);
+        }
+        self.details.feed(line);
+    }
+
+    fn compact(&mut self) {
+        if let Some(speed) = &mut self.speed {
+            speed.prune();
+        }
+    }
+}
+
+impl MainState {
+    fn feed_entry(&mut self, e: &Entry) {
         self.tokens.feed(e);
         if let Some(d) = e.ts.date() {
             self.first.get_or_insert(enc_date(d));
             self.last = Some(enc_date(d));
         }
-        self.speed.feed(e, true);
+        if let Some(speed) = &mut self.speed {
+            speed.feed(e, true);
+        }
         self.compaction.feed(e);
     }
 
-    fn compact(&mut self) {
-        self.speed.prune();
-    }
-}
-
-impl MainState {
     pub fn token_metrics(&self) -> TokenMetrics {
         self.tokens.metrics()
     }
@@ -431,8 +512,10 @@ impl Sink for SubagentState {
     const DIR: &'static str = "subagent";
     const AGENTS: bool = false;
 
-    fn feed(&mut self, e: &Entry, _agents: Vec<String>) {
-        self.0.feed(e, false);
+    fn feed(&mut self, line: jsonl::Line) {
+        if let Some(e) = &line.entry {
+            self.0.feed(e, false);
+        }
     }
 
     fn compact(&mut self) {
@@ -447,10 +530,10 @@ mod tests {
     use std::fs;
 
     fn feed_all<S: Sink>(lines: &str) -> S {
-        let mut s = S::default();
+        let mut s = S::start(jsonl::Fields { entries: true, agents: S::AGENTS, ..Default::default() });
         for l in lines.lines() {
             if let Ok(e) = serde_json::from_str::<Entry>(l) {
-                s.feed(&e, Vec::new());
+                s.feed(jsonl::Line { entry: Some(e), agents: Vec::new(), title: None, effort: None, next: 0, complete: true });
             }
         }
         s
@@ -522,7 +605,7 @@ mod tests {
 {"type":"assistant","timestamp":"2026-01-01T00:00:50.000Z","message":{"usage":{"input_tokens":0,"output_tokens":300}}}
 {"type":"system","timestamp":"2026-01-01T00:00:55.000Z"}"#,
         );
-        let c = speed_collection(&[&s.speed], &[30, 10]);
+        let c = speed_collection(&[s.speed.as_ref().unwrap()], &[30, 10]);
         assert_eq!((c.session_average.total_duration_ms, c.session_average.output_tokens), (40000.0, 1300.0));
         assert_eq!((c.windowed[0].1.total_duration_ms, c.windowed[0].1.output_tokens), (20000.0, 300.0));
         assert_eq!((c.windowed[1].1.total_duration_ms, c.windowed[1].1.output_tokens), (5000.0, 300.0));
@@ -570,12 +653,12 @@ mod tests {
         let meta = file.metadata().unwrap();
         let resumed = Incremental::new(&root, MainState::DIR, &path, &file, &meta, VERSION).resume::<MainState>();
         assert_eq!(resumed.map(|r| r.0), Some(written.len() as u64));
-        let duration = |s: &MainState| speed_collection(&[&s.speed], &[]).session_average.total_duration_ms;
+        let duration = |s: &MainState| speed_collection(&[s.speed.as_ref().unwrap()], &[]).session_average.total_duration_ms;
         assert_eq!(duration(&last), 40000.0);
         // 同样长度但改写了内容（结尾附近）、以及截短后都从头扫描
         fs::write(&path, written.replace(r#""output_tokens":2}"#, r#""output_tokens":9}"#)).unwrap();
         let s: MainState = scan(&path, &root).unwrap();
-        assert_eq!(speed_collection(&[&s.speed], &[]).session_average.output_tokens, 16.0);
+        assert_eq!(speed_collection(&[s.speed.as_ref().unwrap()], &[]).session_average.output_tokens, 16.0);
         fs::write(&path, &written[..full.find('\n').unwrap() + 1]).unwrap();
         assert_eq!(duration(&scan(&path, &root).unwrap()), 0.0);
         assert!(scan::<MainState>(&home.join("missing.jsonl"), &root).is_none());

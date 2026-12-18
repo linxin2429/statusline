@@ -1,42 +1,33 @@
-// 状态栏配置的缓存：Codex 进程常驻并每秒读取状态栏，配置文件的元数据（设备号、inode、大小、修改时间，
+// 状态栏配置的缓存：Codex 进程常驻并每秒读取状态栏，配置文件的元数据（设备号、inode、大小、修改和变更时间，
 // 或读取元数据失败的原因，包括文件不存在）不变时沿用上次的解析结果，不重新读取文件。
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::claude::settings::{Settings, load_settings};
+use crate::claude::widgets::{Widget, transcript};
+use crate::progress::FileStamp;
 
 /// Codex 模式的配置与是否显示 `⚠ invalid config` 徽标
 pub(super) struct Loaded {
     pub(super) settings: Settings,
     pub(super) invalid: bool,
+    pub(super) speed: bool,
+    pub(super) git: bool,
 }
 
 /// `load_settings` 的结果换成 Codex 的行
 pub(super) fn load(path: &Path) -> Loaded {
     let loaded = load_settings(path);
-    Loaded { settings: loaded.settings.into_codex(), invalid: loaded.error.is_some() }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stamp {
-    File { dev: u64, ino: u64, size: u64, mtime: (i64, i64) },
-    Unavailable(io::ErrorKind),
-}
-
-impl Stamp {
-    fn of(path: &Path) -> Stamp {
-        match fs::metadata(path) {
-            Ok(meta) => Stamp::File { dev: meta.dev(), ino: meta.ino(), size: meta.size(), mtime: (meta.mtime(), meta.mtime_nsec()) },
-            Err(error) => Stamp::Unavailable(error.kind()),
-        }
-    }
+    let settings = loaded.settings.into_codex();
+    let speed = settings.has(Widget::Transcript(transcript::Kind::OutputSpeed));
+    let git = settings.items().any(|i| matches!(i.widget(), Some(Widget::Git(_))));
+    Loaded { settings, invalid: loaded.error.is_some(), speed, git }
 }
 
 pub(super) struct Cached<T> {
     path: PathBuf,
-    entry: Option<(Stamp, T)>,
+    entry: Option<(Result<FileStamp, io::ErrorKind>, T)>,
 }
 
 impl<T> Cached<T> {
@@ -47,7 +38,7 @@ impl<T> Cached<T> {
     /// 元数据与上次相同时返回缓存，否则用 `load` 重新读取。先取元数据再读取：两者之间文件变化时，
     /// 缓存的是新内容、记下的是旧元数据，下次读取会再加载一次，不会沿用过期内容
     pub(super) fn get(&mut self, load: impl FnOnce(&Path) -> T) -> &T {
-        let stamp = Stamp::of(&self.path);
+        let stamp = fs::metadata(&self.path).map(|m| FileStamp::of(&m)).map_err(|e| e.kind());
         if self.entry.as_ref().is_none_or(|(cached, _)| *cached != stamp) {
             self.entry = Some((stamp, load(&self.path)));
         }

@@ -2,8 +2,8 @@
 // 缓存只用来加速，读写失败写 stderr 日志后按未命中或跳过处理，不影响渲染结果。
 // 缓存可能含有从受保护文件复制出的内容（账户邮箱、会话标题），目录按 0700、文件按 0600 创建。
 
-use crate::progress::Progress;
 pub use crate::progress::fnv1a;
+use crate::progress::{FileStamp, Progress};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,11 +92,23 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    match File::open(path) {
+        Ok(f) => parse_json(f),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// 用同一描述符取版本和内容，损坏的 JSON 也保留版本用于有条件地替换。
+pub fn read_stamped<T: DeserializeOwned>(path: &Path) -> io::Result<(Option<FileStamp>, Option<T>)> {
+    match File::open(path) {
+        Ok(f) => Ok((Some(FileStamp::of(&f.metadata()?)), parse_json(f)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((None, None)),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_json<T: DeserializeOwned>(file: File) -> io::Result<Option<T>> {
     match serde_json::from_reader(io::BufReader::new(file)) {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.is_io() => Err(e.into()),
@@ -106,16 +118,34 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// 原子写入 JSON 缓存（流式序列化），失败写日志后跳过。新建缓存文件时顺带清理同目录下长期未更新的缓存
 pub fn store<T: Serialize>(path: &Path, value: &T) {
-    let fresh = fs::symlink_metadata(path).is_err();
-    match write_with(path, |w| serde_json::to_writer(w, value).map_err(io::Error::from)) {
-        Err(e) => eprintln!("statusline: 写入缓存 {} 失败: {e}", path.display()),
-        Ok(()) if fresh => {
-            if let Some(dir) = path.parent() {
-                prune_stale(dir, path);
-            }
-        }
-        Ok(()) => {}
+    if let Err(e) = store_json(path, value, fs::symlink_metadata(path).is_err()) {
+        eprintln!("statusline: 写入缓存 {} 失败: {e}", path.display());
     }
+}
+
+fn store_json<T: Serialize>(path: &Path, value: &T, fresh: bool) -> io::Result<File> {
+    let file = write_with(path, |w| serde_json::to_writer(w, value).map_err(io::Error::from))?;
+    if fresh && let Some(dir) = path.parent() {
+        prune_stale(dir, path);
+    }
+    Ok(file)
+}
+
+/// Git 查询可能跨越另一次刷新。只在提交时对目录加锁，其他进程已换过文件则放弃这次写入。
+pub fn store_if_current<T: Serialize>(path: &Path, expected: Option<FileStamp>, value: &T) -> io::Result<Option<FileStamp>> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("缓存路径没有上级目录"))?;
+    ensure_private_dir(dir)?;
+    let guard = File::open(dir)?;
+    match guard.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(fs::TryLockError::Error(e)) => return Err(e),
+    }
+    if FileStamp::read(path)? != expected {
+        return Ok(None);
+    }
+    let file = store_json(path, value, expected.is_none())?;
+    Ok(Some(FileStamp::of(&file.metadata()?)))
 }
 
 /// 原子写入任意内容，失败写日志后跳过；不清理同目录的其他文件
@@ -127,28 +157,25 @@ pub fn store_bytes(path: &Path, bytes: &[u8]) {
 
 /// 原子写入任意内容，错误由调用方处理
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_with(path, |w| w.write_all(bytes))
+    write_with(path, |w| w.write_all(bytes)).map(drop)
 }
 
 /// 创建上级目录（新建的各级目录为 0700），写 0600 的临时文件后 rename
-fn write_with(path: &Path, write: impl FnOnce(&mut io::BufWriter<File>) -> io::Result<()>) -> io::Result<()> {
+fn write_with(path: &Path, write: impl FnOnce(&mut io::BufWriter<&File>) -> io::Result<()>) -> io::Result<File> {
     let dir = path.parent().ok_or_else(|| io::Error::other(format!("缓存路径没有上级目录: {}", path.display())))?;
     ensure_private_dir(dir)?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
     // 同 pid 的旧进程异常退出时可能留下临时文件；删除失败时由下面的 create_new 报告
     let _ = fs::remove_file(&tmp);
-    let result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|f| {
-            let mut w = io::BufWriter::new(f);
-            write(&mut w)?;
-            w.flush()
-        })
-        .and_then(|()| fs::rename(&tmp, path));
+    let result = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|f| {
+        let mut w = io::BufWriter::new(&f);
+        write(&mut w)?;
+        w.flush()?;
+        drop(w);
+        fs::rename(&tmp, path)?;
+        Ok(f)
+    });
     if result.is_err() {
         // 清理失败不影响原始错误
         let _ = fs::remove_file(&tmp);
@@ -209,6 +236,27 @@ pub mod tests {
         let p = tmp.write("c", "").join("x.json");
         store(&p, &1);
         assert_eq!(load::<i32>(&p), None);
+    }
+
+    #[test]
+    fn failed_write_or_rename_cleans_up_and_allows_retry() {
+        let dir = TempDir::new("cache-retry");
+        let path = dir.write("cache", "old");
+        let error = write_with(&path, |w| {
+            w.write_all(&[b'x'; 16384])?;
+            Err(io::Error::other("interrupted"))
+        });
+        assert_eq!(error.unwrap_err().to_string(), "interrupted");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(store_if_current(&path, FileStamp::read(&path).unwrap(), &2).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(&path).unwrap();
+        let stamp = store_if_current(&path, None, &3).unwrap().unwrap();
+        assert_eq!(read_stamped::<i32>(&path).unwrap(), (Some(stamp), Some(3)));
     }
 
     #[test]

@@ -63,6 +63,8 @@ Codex 从插件缓存启动状态栏进程。实时速率需要 Codex 共享 App
 ```
 
 - Codex `/statusline` 中选择的显示项不再起作用，只需在其中选择本状态栏作为提供者。
+- 只有生效的 `codex.lines` 包含 `output-speed` 时，状态栏才为速率查询 SQLite、读取 rollout、连接共享 App Server。移除该组件后，下一次刷新就停止采集，已有观察端在唤醒或租约到期时退出。
+- 常驻进程按工作目录复用 Git 和 PR/MR 查询结果。Git 默认有效期为 5 秒，可用 `gitCacheTtlSeconds` 调整。仓库、HEAD、index 或共享缓存变化后会重新检查。刷新后结果相同时，Codex 只在内存中续期。
 - ccstatusline-zh 的配置界面保存时会删掉它不认识的 `codex` 键，所以 `codex.lines` 只能直接编辑 JSON。
 - 如需单独指定 Codex 配置，在 `plugins/statusline/codex.mcp.json` 中设置 `"args": ["codex", "--config", "/绝对路径/settings.json"]`，重新安装。
 - custom-command 在会话工作目录执行，收到的 JSON 与 Claude Code 的结构相同（会话、模型、上下文等由 Codex 快照转换而来），原始快照在顶层 `codex` 键中。
@@ -85,8 +87,9 @@ Codex 从插件缓存启动状态栏进程。实时速率需要 Codex 共享 App
 
 旧版本配置只在内存中迁移，不写回文件。配置无效时使用默认配置，状态栏第一行前显示 `⚠ invalid config`，原因（带 JSON 路径，如 `lines[1][2].color: expected string`）写到 stderr。
 
-- Git 和 transcript 缓存放在 `~/.cache/statusline/`。远程 URL 仅在渲染时解析，不写入磁盘缓存。访问旧 Git 缓存时会重写该文件。Git 查询或活动块扫描失败会向 stderr 报告错误并非零退出。
-- PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR，查询失败时显示不可用，失败原因记在 `~/.cache/statusline/git-review.log`。查询结果和失败状态均保留 30 秒。
+- Git 和 transcript 缓存放在 `~/.cache/statusline/`。远程 URL 不写入磁盘缓存。访问旧 Git 缓存时会重写该文件。Git 查询或活动块扫描失败会向 stderr 报告错误并非零退出。
+- 会话统计、标题、思考力度和缓存计时需要读取同一份 transcript 时共用增量扫描。只计入完整行的缓存进度，未换行的末条记录仍参与当次显示。单独使用 `cache-timer` 时优先从末尾查找，回扫超过 64 KiB 且末行完整时才保存结果，剩余时间按当次时钟计算。
+- PR/MR 与用量沿用 `~/.cache/ccstatusline/`。PR/MR 在后台查询，首次查询和过期刷新时显示查询中，确认没有结果后显示无 PR/MR。`hideNoGit` 隐藏这两种提示，仍会安排刷新。失败时显示不可用，失败原因记在 `~/.cache/statusline/git-review.log`。查询结果和失败状态均保留 30 秒。
 - 用量优先使用 stdin 中的 `rate_limits`。读取用量缓存前必须验证当前凭据的指纹，无凭据时不会显示其他账户的缓存数据。
 
 使用 `skills` widget 时，在同一个 `settings.json` 中加入 hook：
